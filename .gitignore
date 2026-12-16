@@ -1,0 +1,43 @@
+# Rust
+/core/target/
+**/*.rs.bk
+*.pdb
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+dist/
+build/
+
+# Secrets, API keys & local configs
+.secrets
+.secrets/
+**/.secrets
+**/.secrets/**
+secrets.*
+*.secret
+*.key
+*.pem
+.env
+.env.*
+brain/config.toml
+*.local.toml
+config.local.*
+
+# Logs & runtime outputs
+logs/
+*.log
+*_report.json
+
+# OS & Editors
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

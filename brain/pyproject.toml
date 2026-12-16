@@ -1,0 +1,35 @@
+[build-system]
+requires = ["setuptools>=68.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "skydive-brain"
+version = "0.1.0"
+description = "Asynchronous multimodal agent brain for the Windows Skydive-style screen control engine"
+readme = "../README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+dependencies = [
+    "httpx>=0.27.0",
+    "pillow>=10.0.0",
+    "pydantic>=2.6.0",
+    "websockets>=13.0",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest>=8.0.0",
+    "pytest-asyncio>=0.24.0",
+]
+
+[project.scripts]
+skydive-brain = "skydive_brain.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["skydive_brain*"]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]

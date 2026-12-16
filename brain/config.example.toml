@@ -1,0 +1,45 @@
+# Copy this file to `brain/config.toml` and fill in your API key or local endpoint.
+
+[ipc]
+host = "127.0.0.1"
+port = 18765
+token = "skydive-local-dev-token"
+request_timeout_sec = 10.0
+
+[model]
+# Supported providers:
+#   "openai"     -> OpenAI (gpt-4o, gpt-5, etc.) via OPENAI_API_KEY
+#   "gemini"     -> Google Gemini (gemini-2.5-flash, gemini-2.5-pro) via GEMINI_API_KEY
+#   "qwen-vl"    -> Alibaba Qwen-VL (qwen2.5-vl-72b-instruct / qwen3-vl-plus) via DASHSCOPE_API_KEY
+#   "ui-tars"    -> Local or hosted UI-TARS (vLLM/SGLang OpenAI-compatible server)
+#   "ollama"     -> Local Ollama multimodal model (e.g. qwen2.5vl:7b)
+#   "openrouter" -> OpenRouter via OPENROUTER_API_KEY
+#   "custom"     -> Any OpenAI-compatible /v1/chat/completions endpoint
+provider = "openai"
+model = "gpt-4o"
+# api_key = ""          # Prefer env vars (OPENAI_API_KEY / GEMINI_API_KEY / DASHSCOPE_API_KEY)
+# base_url = ""         # Optional override, e.g. "http://127.0.0.1:8000/v1" for UI-TARS or "http://127.0.0.1:11434/v1" for Ollama
+temperature = 0.1
+max_tokens = 1024
+timeout_sec = 30.0
+
+[agent]
+# "control" = execute actions with overlay highlights | "guide" = annotate screen only, never inject input
+mode = "control"
+# Safety default: even if core runs live, setting dry_run=true keeps brain in dry-run simulation
+dry_run = true
+max_steps = 25
+enable_uia_snapping = true
+enable_crop_refinement = true
+low_confidence_threshold = 0.72
+crop_radius_norm = 160
+step_cooldown_ms = 250
+
+[safety]
+# High-risk actions pause and display a countdown bar on the click-through overlay
+confirmation_countdown_ms = 4000
+# In headless/unattended tests, high-risk actions auto-deny unless explicitly approved
+auto_approve_high_risk = false
+enable_prompt_injection_shield = true
+extra_blacklisted_processes = []
+extra_blacklisted_titles = []
