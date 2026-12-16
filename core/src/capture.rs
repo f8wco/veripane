@@ -640,7 +640,7 @@ mod gdi_impl {
             }
             let hdc_mem = CreateCompatibleDC(hdc_screen);
             let hbm = CreateCompatibleBitmap(hdc_screen, width, height);
-            let old_obj = SelectObject(hdc_mem, hbm.into());
+            let old_obj = SelectObject(hdc_mem, hbm);
 
             let blt_res = BitBlt(
                 hdc_mem,
@@ -683,7 +683,7 @@ mod gdi_impl {
             };
 
             SelectObject(hdc_mem, old_obj);
-            let _ = DeleteObject(hbm.into());
+            let _ = DeleteObject(hbm);
             let _ = DeleteDC(hdc_mem);
             ReleaseDC(None, hdc_screen);
 

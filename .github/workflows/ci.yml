@@ -27,7 +27,7 @@ jobs:
           workspaces: core -> target
 
       - name: Run Rust unit & non-invasive IPC integration tests
-        run: cargo test --verbose
+        run: cargo test
 
       - name: Build release skydive-core.exe
         run: cargo build --release --locked || cargo build --release

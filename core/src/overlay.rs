@@ -450,7 +450,7 @@ mod win32_overlay {
             std::ptr::copy_nonoverlapping(pixels.as_ptr(), bits_ptr as *mut u8, pixels.len());
         }
 
-        let old = SelectObject(hdc_mem, hbm.into());
+        let old = SelectObject(hdc_mem, hbm);
         let pt_dst = POINT {
             x: monitor.left,
             y: monitor.top,
@@ -478,7 +478,7 @@ mod win32_overlay {
         );
 
         SelectObject(hdc_mem, old);
-        let _ = DeleteObject(hbm.into());
+        let _ = DeleteObject(hbm);
         let _ = DeleteDC(hdc_mem);
         ReleaseDC(None, hdc_screen);
     }

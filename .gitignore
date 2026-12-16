@@ -17,6 +17,8 @@ dist/
 build/
 
 # Secrets, API keys & local configs
+github_token.txt
+**/github_token.txt
 .secrets
 .secrets/
 **/.secrets
