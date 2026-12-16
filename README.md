@@ -1,6 +1,8 @@
-# Skydive-Win (Working Title)
+# Skydive-Win-Agent (Private)
 
-> Open-source, safety-first **Windows real-time screen-control AI agent** built on a hybrid **Rust Native Engine + Python Multimodal Brain** architecture, inspired by real-time visual desktop agents (such as OpenAI's Skydive).
+> Safety-first **Windows Real-Human Computer-Use MCP Plugin** built on a hybrid **Rust Native Engine + Python ctypes Core + Multimodal Brain** architecture. External AI tools (Claude / Codex / Gemini / Antigravity / 甜豆) connect via **MCP (`stdio` / `sse` / `streamable-http`)** to see the live screen, inspect Windows `IUIAutomation` trees, and operate existing desktop software under **4-tier authorization** and a **hardware-level kill-switch**.
+
+See [docs/mcp-setup.md](docs/mcp-setup.md) for MCP client configuration and tool documentation.
 
 ---
 

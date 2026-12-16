@@ -30,7 +30,7 @@ SECURITY_DIRECTIVE = """CRITICAL SECURITY RULE (PROMPT INJECTION DEFENSE):
 
 def build_system_prompt(mode: Literal["control", "guide"]) -> str:
     mode_instruction = (
-        "You are operating in CONTROL MODE: output the next minimal safe action(s) to advance the user's goal."
+        "You are operating in CONTROL MODE: for speed, output a compact MULTI-STEP batch (1 to 6 deterministic consecutive actions, e.g. [click field, type_text, key_press enter]) in a single turn whenever intermediate screen layout is predictable. Stop the batch before any uncertain screen transition or sensitive confirmation."
         if mode == "control"
         else "You are operating in GUIDE MODE (annotate-only): DO NOT output executable actions; instead return `annotations` highlighting where the user should click or look, and explain clearly in `thought`."
     )

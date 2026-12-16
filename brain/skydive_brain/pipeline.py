@@ -76,7 +76,7 @@ class SkydivePipeline:
         self.gatekeeper = gatekeeper or PreActionGatekeeper(config.safety)
         self._confirm_callback = confirm_callback
 
-    async def run(self, goal: str) -> RunResult:
+    async def run(self, goal: str, *, session_id: str = "") -> RunResult:
         history: list[str] = []
         records: list[StepRecord] = []
         last_frame_id = 0
@@ -266,14 +266,16 @@ class SkydivePipeline:
                     if grounded.snapped_via_uia:
                         rec.snapped_via_uia = True
 
-                # Layer 2: Pre-Action Gatekeeper Audit
+                # Layer 2 & 4-Tier Authorization: Pre-Action Gatekeeper Audit
                 decision = self.gatekeeper.evaluate(
                     action=action,
                     foreground=uia_snap.foreground,
                     matched_uia=matched_uia,
                     target_text=step.target_text,
+                    session_id=session_id,
+                    screen_uia=uia_snap.elements,
                 )
-                rec.gate_verdict = decision.verdict.value
+                rec.gate_verdict = f"{decision.tier.value}:{decision.verdict.value}"
 
                 if decision.verdict == GateVerdict.DENY:
                     await self._show_paused_overlay(f"Denied: {decision.reason}")
