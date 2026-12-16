@@ -22,6 +22,7 @@ from skydive_brain.protocol import ClickAction, TypeTextAction
 
 from skydive_core_py.config import EngineConfig
 from skydive_core_py.ipc import CoreEngineServer
+from skydive_core_py.protocol import ForegroundWindowInfo, UiaElementInfo
 
 
 class _ScriptedAdapter(VisionModelAdapter):
@@ -39,7 +40,25 @@ class _ScriptedAdapter(VisionModelAdapter):
         return CropRefinement(x=500, y=500, confidence=0.95)
 
 
-async def test_core_py_rejects_bad_token_and_runs_full_brain_pipeline_dry_run():
+async def test_core_py_rejects_bad_token_and_runs_full_brain_pipeline_dry_run(monkeypatch):
+    # Ensure deterministic harmless foreground context even on CI runners focused on WindowsTerminal.exe
+    monkeypatch.setattr(
+        "skydive_core_py.ipc.capture_uia_snapshot",
+        lambda _mon, _limit: (
+            ForegroundWindowInfo(hwnd=1, pid=100, process_name="notepad.exe", window_title="Untitled - Notepad"),
+            [
+                UiaElementInfo(
+                    name="Text Editor",
+                    control_type="Edit",
+                    automation_id="Edit",
+                    bbox_norm=(100, 150, 900, 850),
+                    bbox_px=(192, 162, 1728, 918),
+                    is_enabled=True,
+                )
+            ],
+        ),
+    )
+
     core_cfg = EngineConfig(
         host="127.0.0.1",
         port=0,
