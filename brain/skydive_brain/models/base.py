@@ -12,6 +12,8 @@ from skydive_brain.protocol import (
     UiaElementInfo,
 )
 
+PlanStatus = Literal["continue", "done", "unsupported", "needs_model", "failed", "blocked"]
+
 
 class PlannedStep(BaseModel):
     """Normalized structured step returned by any VisionModelAdapter."""
@@ -23,7 +25,9 @@ class PlannedStep(BaseModel):
     zoom_box_norm: tuple[int, int, int, int] | None = None
     annotations: list[OverlayAnnotation] = Field(default_factory=list)
     done: bool = False
+    status: PlanStatus = "continue"
     done_summary: str = ""
+    readback_value: str = ""
     raw_text: str = ""
 
 
@@ -38,6 +42,10 @@ class CropRefinement(BaseModel):
 
 class VisionModelAdapter(ABC):
     """Unified interface for OpenAI, Gemini, Qwen-VL, UI-TARS, Ollama, and custom VLMs."""
+
+    def reset_task_state(self) -> None:
+        """Clears any per-task transient state before starting a new goal."""
+        return None
 
     @abstractmethod
     async def plan_step(

@@ -541,7 +541,9 @@ def capture_uia_snapshot(
     if fg is None or not IS_WINDOWS or user32 is None:
         return (fg, [])
 
-    limit = max(1, min(200, max_elements))
+    if max_elements <= 0:
+        return (fg, [])
+    limit = min(200, int(max_elements))
 
     # Primary: real Windows IUIAutomation ControlView tree (sees Calculator, Paint, WinUI, Edge, etc.)
     com_elements = _walk_com_uia_tree(fg.hwnd, monitor, limit)

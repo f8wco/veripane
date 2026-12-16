@@ -50,6 +50,7 @@ DEFAULT_BLACKLISTED_PROCESSES: tuple[str, ...] = (
 
 DEFAULT_BLACKLISTED_TITLE_PATTERNS: tuple[str, ...] = (
     r"skydive 本地安全授权确认",
+    r"skydive 本地急停控制条",
     r"user account control",
     r"用户帐户控制",
     r"windows security",
@@ -90,6 +91,11 @@ HIGH_RISK_HOTKEYS: tuple[frozenset[str], ...] = (
     frozenset({"ctrl", "alt", "delete"}),
 )
 
+# Read-only viewing/history navigation labels excluded from Tier-2 false positives (Item #21)
+READONLY_HISTORY_LABEL_PATTERNS: tuple[str, ...] = (
+    r"^(查看|浏览|打开|显示|历史|view|show|open|browse)\s*(已发送|发件箱|付款记录|支付记录|交易记录|已删除|回收站|发布记录|发布历史|sent|payment history|deleted items|publish history)",
+    r"^(已发送邮件|付款记录|支付记录|已删除项目|发布记录|sent mail|sent items|payment history|deleted items|publish history)$",
+)
 # Send / Delete / Pay / Publish (Chinese + English)
 HIGH_RISK_TARGET_PATTERNS: tuple[str, ...] = (
     r"\bsend\b|发送|群发|回复并发送",
@@ -144,6 +150,7 @@ class PreActionGatekeeper:
         self._captcha_patterns = [re.compile(p, re.IGNORECASE) for p in NEVER_TOUCH_CAPTCHA_PATTERNS]
         self._pay_pwd_patterns = [re.compile(p, re.IGNORECASE) for p in NEVER_TOUCH_PAYMENT_PASSWORD_PATTERNS]
         self._login_patterns = [re.compile(p, re.IGNORECASE) for p in TIER1_LOGIN_PATTERNS]
+        self._readonly_history_labels = [re.compile(p, re.IGNORECASE) for p in READONLY_HISTORY_LABEL_PATTERNS]
         self._high_risk_targets = [re.compile(p, re.IGNORECASE) for p in HIGH_RISK_TARGET_PATTERNS]
         self._high_risk_typed = [re.compile(p, re.IGNORECASE) for p in HIGH_RISK_TYPED_PATTERNS]
         self._injection_patterns = [re.compile(p, re.IGNORECASE) for p in PROMPT_INJECTION_PATTERNS]
@@ -350,7 +357,7 @@ class PreActionGatekeeper:
                 target_text,
             ]
             combined = " ".join(s for s in candidate_labels if s).strip()
-            if combined:
+            if combined and not any(rx.search(combined) for rx in self._readonly_history_labels):
                 for rx in self._high_risk_targets:
                     if rx.search(combined):
                         return GateDecision(

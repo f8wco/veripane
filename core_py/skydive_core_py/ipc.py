@@ -318,7 +318,7 @@ class CoreEngineServer:
             return
 
         if isinstance(cmd, RequestUiaCommand):
-            limit = cmd.max_elements or 80
+            limit = 80 if cmd.max_elements is None else max(0, min(200, int(cmd.max_elements)))
             fg, elements = await asyncio.to_thread(capture_uia_snapshot, self.monitor, limit)
             await self._safe_send(
                 ws,

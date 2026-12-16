@@ -78,6 +78,21 @@ class SessionGrant:
             "note": self.note,
         }
 
+    def to_masked_history_dict(self) -> dict:
+        """Minimal-disclosure summary for historical (revoked or expired) sessions."""
+        now = time.time()
+        sid = self.session_id
+        masked_id = f"{sid[:5]}****{sid[-4:]}" if len(sid) > 9 else "****"
+        return {
+            "session_id_masked": masked_id,
+            "client_name": self.client_name,
+            "allowed_apps_count": len(self.allowed_apps),
+            "active": False,
+            "revoked": self.revoked,
+            "expired": now >= self.expires_at,
+            "actions_executed": self.actions_executed,
+        }
+
 
 class AuthorizationManager:
     """Manages user-opened Tier-1 session grants for external AI tools (MCP clients)."""
@@ -147,6 +162,23 @@ class AuthorizationManager:
     def list_sessions(self) -> list[dict]:
         with self._lock:
             return [g.to_public_dict() for g in self._sessions.values()]
+
+    def list_active_sessions(self) -> list[dict]:
+        now = time.time()
+        with self._lock:
+            return [g.to_public_dict() for g in self._sessions.values() if g.is_active(now)]
+
+    def list_historical_sessions(self, *, masked: bool = True, limit: int = 20) -> list[dict]:
+        now = time.time()
+        lim = max(0, min(200, int(limit)))
+        with self._lock:
+            hist = [g for g in self._sessions.values() if not g.is_active(now)]
+            hist.sort(key=lambda g: g.created_at, reverse=True)
+            sliced = hist[:lim] if lim > 0 else []
+            return [
+                g.to_masked_history_dict() if masked else g.to_public_dict()
+                for g in sliced
+            ]
 
     def check_tier1_access(
         self,

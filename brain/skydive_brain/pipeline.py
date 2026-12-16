@@ -50,6 +50,8 @@ class RunResult:
     stopped_by_emergency: bool
     blocked_by_safety: bool
     summary: str
+    status: str = "completed"  # "completed" | "unsupported" | "needs_model" | "failed" | "blocked" | "emergency_stop"
+    readback_value: str = ""
     steps: list[StepRecord] = field(default_factory=list)
 
 
@@ -79,6 +81,7 @@ class SkydivePipeline:
         self._confirm_callback = confirm_callback
 
     async def run(self, goal: str, *, session_id: str = "") -> RunResult:
+        self.model.reset_task_state()
         history: list[str] = []
         records: list[StepRecord] = []
         last_frame_id = 0
@@ -169,6 +172,27 @@ class SkydivePipeline:
                     steps=records,
                 )
 
+            if step.status in ("unsupported", "needs_model", "failed", "blocked"):
+                await self.ipc.clear_overlay()
+                records.append(
+                    StepRecord(
+                        step_index=step_idx,
+                        frame_id=frame.frame_id,
+                        thought=step.thought,
+                        confidence=step.confidence,
+                        gate_verdict=step.status,
+                    )
+                )
+                return RunResult(
+                    completed=False,
+                    stopped_by_emergency=False,
+                    blocked_by_safety=(step.status == "blocked"),
+                    status=step.status,
+                    summary=step.done_summary or step.thought or f"Task {step.status}",
+                    readback_value=step.readback_value,
+                    steps=records,
+                )
+
             if step.done:
                 await self.ipc.clear_overlay()
                 records.append(
@@ -183,7 +207,9 @@ class SkydivePipeline:
                     completed=True,
                     stopped_by_emergency=False,
                     blocked_by_safety=False,
+                    status="completed",
                     summary=step.done_summary or step.thought or "Goal achieved",
+                    readback_value=step.readback_value,
                     steps=records,
                 )
 
@@ -361,9 +387,11 @@ class SkydivePipeline:
                     await self.ipc.request_frame()
                     after_frame = await self.ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
                     if after_frame is None:
-                        after_frame = self.ipc.frames.peek()
+                        # Retry once to avoid stale/missing frame
+                        await self.ipc.request_frame()
+                        after_frame = await self.ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
                     after_uia = await self.ipc.request_uia(max_elements=40)
-                    verifier = PostActionVerifier(ActionExpectation())
+                    verifier = PostActionVerifier(ActionExpectation(require_visual_evidence=True))
                     vrep = verifier.verify(
                         action=action,
                         before_fg=before_fg,
@@ -379,6 +407,7 @@ class SkydivePipeline:
                             completed=False,
                             stopped_by_emergency=False,
                             blocked_by_safety=True,
+                            status="failed",
                             summary=f"[POST-ACTION VERIFICATION FAILED: {vrep.deviation_kind}] {vrep.reason}",
                             steps=records,
                         )

@@ -2,7 +2,8 @@
 
 Exposes live desktop vision, Windows IUIAutomation control inspection, 4-tier session
 authorization, multi-step / fast-path / action-memory execution, voice command entry,
-hardware kill-switch control, and structured JSONL audit logs over MCP (stdio / SSE / Streamable HTTP).
+hardware kill-switch control, interactive local desktop reset HUD, and structured JSONL
+audit logs over MCP (stdio / SSE / Streamable HTTP).
 """
 
 from __future__ import annotations
@@ -11,13 +12,17 @@ import argparse
 import asyncio
 import json
 import logging
-import os
 import sys
 import time
+import uuid
+from contextlib import asynccontextmanager
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
+from pydantic import Field, ValidationError
+
+from skydive_brain import get_build_version
 from skydive_brain.audit import AuditLogger
 from skydive_brain.auth import AuthTier, AuthorizationManager
 from skydive_brain.config import BrainConfig
@@ -28,8 +33,10 @@ from skydive_brain.local_consent import (
     ConsentHandler,
     build_reset_consent_request,
     build_session_consent_request,
+    get_current_windows_session_id,
     prompt_local_desktop_consent,
 )
+from skydive_brain.local_hud import LocalDesktopResetHud
 from skydive_brain.memory import ActionMemoryStore
 from skydive_brain.models.factory import create_model_adapter
 from skydive_brain.protocol import (
@@ -37,14 +44,144 @@ from skydive_brain.protocol import (
     Action,
     ClickAction,
     DragAction,
-    HotkeyAction,
+    ForegroundWindowInfo,
     OverlayState,
+    TypeTextAction,
 )
-from skydive_brain.verifier import ActionExpectation, PostActionVerifier
+from skydive_brain.verifier import (
+    ActionExpectation,
+    PostActionVerifier,
+    parse_expectation,
+)
 from skydive_brain.vision_brain import LocalVisualGroundingAdapter
 from skydive_brain.voice import VoiceCommander
 
 logger = logging.getLogger(__name__)
+
+# Friendly app name aliases for desktop_read_result target binding (Item #11)
+_APP_PROCESS_ALIASES: dict[str, set[str]] = {
+    "calculator": {"calculatorapp.exe", "calc.exe", "applicationframehost.exe"},
+    "calculatorapp": {"calculatorapp.exe", "calc.exe", "applicationframehost.exe"},
+    "calculatorapp.exe": {"calculatorapp.exe", "calc.exe", "applicationframehost.exe"},
+    "calc": {"calculatorapp.exe", "calc.exe", "applicationframehost.exe"},
+    "calc.exe": {"calculatorapp.exe", "calc.exe", "applicationframehost.exe"},
+    "计算器": {"calculatorapp.exe", "calc.exe", "applicationframehost.exe"},
+    "notepad": {"notepad.exe"},
+    "notepad.exe": {"notepad.exe"},
+    "记事本": {"notepad.exe"},
+    "edge": {"msedge.exe"},
+    "msedge": {"msedge.exe"},
+    "msedge.exe": {"msedge.exe"},
+    "paint": {"mspaint.exe"},
+    "mspaint": {"mspaint.exe"},
+    "mspaint.exe": {"mspaint.exe"},
+    "画图": {"mspaint.exe"},
+}
+
+_CALCULATOR_TITLE_HINTS = ("calculator", "计算器")
+
+_INTERACTIVE_UIA_TYPES = frozenset(
+    {
+        "Button",
+        "Edit",
+        "MenuItem",
+        "TabItem",
+        "Hyperlink",
+        "CheckBox",
+        "RadioButton",
+        "ComboBox",
+        "ListItem",
+        "Slider",
+        "TreeItem",
+        "SplitButton",
+    }
+)
+
+_ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
+    "oneOf": [
+        {
+            "title": "ClickAction",
+            "type": "object",
+            "required": ["kind", "x", "y"],
+            "properties": {
+                "kind": {"const": "click"},
+                "x": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "y": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+            },
+        },
+        {
+            "title": "DragAction",
+            "type": "object",
+            "required": ["kind", "from_x", "from_y", "to_x", "to_y"],
+            "properties": {
+                "kind": {"const": "drag"},
+                "from_x": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "from_y": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "to_x": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "to_y": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                "duration_ms": {"type": "integer", "minimum": 50, "maximum": 5000, "default": 250},
+            },
+        },
+        {
+            "title": "TypeTextAction",
+            "type": "object",
+            "required": ["kind", "text"],
+            "properties": {
+                "kind": {"const": "type_text"},
+                "text": {"type": "string"},
+                "submit": {"type": "boolean", "default": False},
+            },
+        },
+        {
+            "title": "HotkeyAction",
+            "type": "object",
+            "required": ["kind", "keys"],
+            "properties": {
+                "kind": {"const": "hotkey"},
+                "keys": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+            },
+        },
+        {
+            "title": "ScrollAction",
+            "type": "object",
+            "required": ["kind", "delta_y"],
+            "properties": {
+                "kind": {"const": "scroll"},
+                "x": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "y": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "delta_y": {"type": "integer", "minimum": -5000, "maximum": 5000},
+            },
+        },
+        {
+            "title": "WaitAction",
+            "type": "object",
+            "required": ["kind", "ms"],
+            "properties": {
+                "kind": {"const": "wait"},
+                "ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+            },
+        },
+    ]
+}
+
+_EXPECT_JSON_SCHEMA: dict[str, Any] = {
+    "type": "object",
+    "additionalProperties": False,
+    "properties": {
+        "keep_process": {"type": "string", "description": "Expected foreground process name (e.g. mspaint.exe)."},
+        "allow_window_switch": {"type": "boolean", "default": False},
+        "allow_same_process_window_switch": {"type": "boolean", "default": False},
+        "require_visual_evidence": {"type": "boolean", "default": True},
+        "max_click_change_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.35},
+        "max_white_canvas_loss_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.45},
+        "max_dominant_fill_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.65},
+        "min_drag_change_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.0005},
+        "max_drag_change_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.45},
+    },
+}
 
 
 def _load_mcp_server_class():
@@ -58,6 +195,81 @@ def _load_mcp_server_class():
         return FastMCP
 
 
+def _as_tool_result(
+    payload: dict[str, Any],
+    *,
+    image_base64: str | None = None,
+    mime_type: str | None = None,
+):
+    """Wraps a JSON payload into an MCP CallToolResult with structured_content and single ImageContent.
+
+    Eliminates base64 image duplication (Codex #33) while preserving `content[0].text` JSON
+    compatibility for older clients AND direct `structuredContent` access for modern clients.
+    """
+    try:
+        from mcp.types import CallToolResult, ImageContent, TextContent
+
+        content: list[Any] = [TextContent(type="text", text=json.dumps(payload, ensure_ascii=False))]
+        if image_base64:
+            content.append(
+                ImageContent(
+                    type="image",
+                    data=image_base64,
+                    mime_type=mime_type or "image/jpeg",
+                )
+            )
+        return CallToolResult(content=content, structured_content=payload)
+    except Exception:
+        return json.dumps(payload, ensure_ascii=False)
+
+
+def _foreground_matches_requested_app(app: str, fg: ForegroundWindowInfo | None) -> bool:
+    """Checks whether `fg` genuinely matches requested `app` (Item #11)."""
+    req = app.strip().lower()
+    if not req or req == "foreground":
+        return True
+    if fg is None or not fg.process_name.strip():
+        return False
+
+    fg_proc = fg.process_name.strip().lower()
+    fg_stem = fg_proc[:-4] if fg_proc.endswith(".exe") else fg_proc
+    fg_title = (fg.window_title or "").strip().lower()
+    req_stem = req[:-4] if req.endswith(".exe") else req
+
+    if req in _APP_PROCESS_ALIASES:
+        allowed = _APP_PROCESS_ALIASES[req]
+        if fg_proc in allowed:
+            # Windows UWP apps host under ApplicationFrameHost.exe — verify window title matches!
+            if fg_proc == "applicationframehost.exe":
+                if req in ("calculator", "calculatorapp", "calculatorapp.exe", "calc", "calc.exe", "计算器"):
+                    return any(h in fg_title for h in _CALCULATOR_TITLE_HINTS)
+                return req_stem in fg_title
+            return True
+        return False
+
+    if fg_proc == req or fg_stem == req_stem:
+        return True
+    if fg_proc == "applicationframehost.exe" and req_stem and req_stem in fg_title:
+        return True
+    return False
+
+
+def _format_pydantic_validation_error(exc: ValidationError, *, index: int | None = None) -> tuple[str, str]:
+    """Returns `(field_path, human_reason)` from a Pydantic ValidationError (Item #29)."""
+    errs = exc.errors()
+    if not errs:
+        prefix = f"actions[{index}]" if index is not None else "input"
+        return (prefix, str(exc))
+    first = errs[0]
+    loc_parts = [str(p) for p in first.get("loc", ())]
+    if index is not None:
+        field_path = f"actions[{index}]" + ("." + ".".join(loc_parts) if loc_parts else "")
+    else:
+        field_path = ".".join(loc_parts) or "input"
+    msg = str(first.get("msg", "validation error"))
+    return (field_path, f"Validation failed at '{field_path}': {msg}")
+
+
 class SkydivePluginRuntime:
     """Stateful runtime backing the MCP server tools (reusable in-process for tests & stdio/HTTP)."""
 
@@ -69,6 +281,7 @@ class SkydivePluginRuntime:
         core_live: bool = False,
         enable_hooks: bool = True,
         enable_overlay: bool = True,
+        enable_hud: bool = False,
         audit_log_path: str | Path | None = None,
         memory_path: str | Path | None = None,
         consent_handler: ConsentHandler | None = None,
@@ -78,7 +291,9 @@ class SkydivePluginRuntime:
         self.core_live = core_live
         self.enable_hooks = enable_hooks
         self.enable_overlay = enable_overlay
+        self.enable_hud = enable_hud
         self.consent_handler: ConsentHandler = consent_handler or prompt_local_desktop_consent
+        self.server_version: str = get_build_version()
 
         root = Path(__file__).resolve().parents[2]
         log_dir = root / "logs"
@@ -93,13 +308,76 @@ class SkydivePluginRuntime:
         self._orchestrator: CrossAppOrchestrator | None = None
         self._init_lock = asyncio.Lock()
 
+        # Live operational telemetry (Items #18, #19)
+        self._pending_approvals: dict[str, dict[str, Any]] = {}
+        self._last_observed_estop: bool | None = None
+        self._emergency_stop_updated_at_ms: int | None = None
+        self._hud_sync_task: asyncio.Task[None] | None = None
+        self._hud = LocalDesktopResetHud(
+            on_request_reset=self._on_hud_reset_clicked,
+            on_request_estop=self._on_hud_estop_clicked,
+            enabled=enable_hud,
+        )
+
+    def _current_emergency_stop(self) -> bool | None:
+        """Reads live emergency_stop state (True/False if connected, None if not yet started)."""
+        cur: bool | None = None
+        if self._embedded_server is not None:
+            try:
+                cur = bool(self._embedded_server.safety.is_stopped())
+            except Exception:
+                cur = None
+        if cur is None and self._ipc is not None:
+            cur = bool(self._ipc.emergency_stop)
+        if cur is not None and cur != self._last_observed_estop:
+            self._last_observed_estop = cur
+            self._emergency_stop_updated_at_ms = int(time.time() * 1000)
+        return cur
+
+    async def _sync_hud_state(self) -> None:
+        if not self._hud.enabled:
+            return
+        estop = self._current_emergency_stop()
+        await self._hud.update_state(
+            emergency_stop=bool(estop),
+            pending_approvals=len(self._pending_approvals),
+            active_sessions=len(self.auth.list_active_sessions()),
+        )
+
+    async def _hud_sync_loop(self) -> None:
+        try:
+            while True:
+                await self._sync_hud_state()
+                await asyncio.sleep(0.5)
+        except asyncio.CancelledError:
+            return
+
+    async def _on_hud_reset_clicked(self) -> None:
+        await self.local_safety_reset(
+            require_confirm=True,
+            reason="本机桌面悬浮急停控制条点击触发复位",
+        )
+        await self._sync_hud_state()
+
+    async def _on_hud_estop_clicked(self) -> None:
+        await self.tool_safety_emergency_stop()
+        await self._sync_hud_state()
+
+    async def start_background_services(self) -> None:
+        """Eagerly boots embedded core + interactive desktop HUD when running as live daemon."""
+        await self.ensure_connected()
+        if self.enable_hud:
+            await self._hud.start()
+            await self._sync_hud_state()
+            if self._hud_sync_task is None or self._hud_sync_task.done():
+                self._hud_sync_task = asyncio.create_task(self._hud_sync_loop())
+
     async def ensure_connected(self) -> CoreIpcClient:
         async with self._init_lock:
             if self._ipc is not None and self._ipc.hello is not None:
                 return self._ipc
 
             if self.embedded_core and self._embedded_server is None:
-                # Ensure sibling core_py is importable
                 core_py_dir = str(Path(__file__).resolve().parents[2] / "core_py")
                 if core_py_dir not in sys.path:
                     sys.path.insert(0, core_py_dir)
@@ -122,9 +400,8 @@ class SkydivePluginRuntime:
 
             self._ipc = CoreIpcClient(self.config.ipc)
             await self._ipc.connect()
+            self._current_emergency_stop()
 
-            # Choose configured cloud/local VLM if API key or local server is configured;
-            # otherwise fall back to zero-key LocalVisualGroundingAdapter (live screenshot + UIA).
             api_key = self.config.model.resolved_api_key()
             if api_key and self.config.model.provider not in ("ollama", "ui-tars"):
                 model_adapter = create_model_adapter(self.config.model)
@@ -142,6 +419,10 @@ class SkydivePluginRuntime:
             return self._ipc
 
     async def shutdown(self) -> None:
+        if self._hud_sync_task is not None and not self._hud_sync_task.done():
+            self._hud_sync_task.cancel()
+        self._hud_sync_task = None
+        await self._hud.stop()
         if self._ipc is not None:
             await self._ipc.close()
             self._ipc = None
@@ -162,6 +443,21 @@ class SkydivePluginRuntime:
         note: str = "",
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        if not client_name or not client_name.strip():
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            return {
+                "ok": False,
+                "approved": False,
+                "active": False,
+                "status": "invalid_input",
+                "error_code": "invalid_client_name",
+                "field": "client_name",
+                "session_id": None,
+                "reason": "client_name must be a non-empty string",
+                "duration_ms": ms,
+            }
+
+        consent_diag: dict[str, Any] = {}
         if self.config.safety.require_local_session_approval:
             req = build_session_consent_request(
                 client_name=client_name,
@@ -171,7 +467,28 @@ class SkydivePluginRuntime:
                 note=note,
                 timeout_sec=self.config.safety.session_approval_timeout_sec,
             )
-            consent = await self.consent_handler(req)
+            approval_id = f"apr-{uuid.uuid4().hex[:8]}"
+            now_ms = int(time.time() * 1000)
+            self._pending_approvals[approval_id] = {
+                "approval_id": approval_id,
+                "kind": "session_open",
+                "client_name": client_name,
+                "allowed_apps": list(allowed_apps),
+                "allow_login": bool(allow_login),
+                "started_at_ms": now_ms,
+                "expires_at_ms": now_ms + req.timeout_sec * 1000,
+            }
+            await self._sync_hud_state()
+            try:
+                consent = await self.consent_handler(req)
+            finally:
+                self._pending_approvals.pop(approval_id, None)
+                await self._sync_hud_state()
+
+            consent_diag = {
+                "dialog_shown": consent.dialog_shown,
+                "windows_session_id": consent.windows_session_id,
+            }
             if not consent.approved:
                 ms = round((time.perf_counter() - t0) * 1000, 1)
                 self.audit.record(
@@ -188,16 +505,21 @@ class SkydivePluginRuntime:
                         "allow_login": allow_login,
                         "ttl_sec": ttl_sec,
                         "reason": consent.reason,
+                        **consent_diag,
                     },
                 )
                 return {
+                    "ok": False,
                     "approved": False,
                     "active": False,
                     "status": consent.status,
+                    "error_code": f"local_consent_{consent.status}",
                     "session_id": None,
                     "client_name": client_name,
                     "allowed_apps": allowed_apps,
                     "reason": consent.reason or f"Local user consent {consent.status}",
+                    "duration_ms": ms,
+                    **consent_diag,
                 }
             verdict_label = "approved_by_local_user"
         else:
@@ -210,11 +532,16 @@ class SkydivePluginRuntime:
             ttl_sec=ttl_sec,
             note=note,
         )
+        ms = round((time.perf_counter() - t0) * 1000, 1)
         res = {
+            "ok": True,
             **grant.to_public_dict(),
             "approved": True,
             "status": "approved" if self.config.safety.require_local_session_approval else "approved_by_config",
+            "duration_ms": ms,
+            **consent_diag,
         }
+        await self._sync_hud_state()
         self.audit.record(
             event_type="session",
             tool="session_open",
@@ -223,23 +550,49 @@ class SkydivePluginRuntime:
             auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
             verdict=verdict_label,
             ok=True,
-            duration_ms=(time.perf_counter() - t0) * 1000,
-            details={"allowed_apps": res["allowed_apps"], "allow_login": allow_login, "ttl_sec": ttl_sec},
+            duration_ms=ms,
+            details={
+                "allowed_apps": res["allowed_apps"],
+                "allow_login": allow_login,
+                "ttl_sec": ttl_sec,
+                **consent_diag,
+            },
         )
         return res
 
-    async def tool_session_status(self) -> dict[str, Any]:
-        return {
+    async def tool_session_status(self, *, include_history: bool = False) -> dict[str, Any]:
+        estop = self._current_emergency_stop()
+        active_sessions = self.auth.list_active_sessions()
+        hist_sessions = self.auth.list_historical_sessions(masked=True, limit=50)
+        out: dict[str, Any] = {
+            "ok": True,
+            "server_version": self.server_version,
             "dry_run": not self.core_live,
+            "emergency_stop": estop,
+            "emergency_stop_updated_at_ms": self._emergency_stop_updated_at_ms,
+            "operable": (estop is False),
             "require_local_session_approval": self.config.safety.require_local_session_approval,
             "remote_safety_reset_allowed": False,
+            "windows_session_id": get_current_windows_session_id(),
+            "local_reset_hud": self._hud.status_dict(),
+            "pending_approvals_count": len(self._pending_approvals),
+            "pending_approvals": list(self._pending_approvals.values()),
             "guarded_apps": sorted(self.auth.guarded_apps),
-            "sessions": self.auth.list_sessions(),
+            "active_sessions_count": len(active_sessions),
+            "active_sessions": active_sessions,
+            "sessions": active_sessions,  # Default active-only (Item #27 minimal disclosure)
+            "revoked_or_expired_count": len(hist_sessions),
             "memory_stats": self.memory.stats(),
         }
+        if include_history:
+            out["historical_sessions"] = hist_sessions
+        return out
 
     async def tool_session_revoke(self, *, session_id: str) -> dict[str, Any]:
+        t0 = time.perf_counter()
         ok = self.auth.revoke_session(session_id)
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        await self._sync_hud_state()
         self.audit.record(
             event_type="session",
             tool="session_revoke",
@@ -247,36 +600,118 @@ class SkydivePluginRuntime:
             auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
             verdict="revoked" if ok else "not_found",
             ok=ok,
+            duration_ms=ms,
         )
-        return {"revoked": ok, "session_id": session_id}
+        return {
+            "ok": ok,
+            "status": "revoked" if ok else "not_found",
+            "revoked": ok,
+            "session_id": session_id,
+            "duration_ms": ms,
+        }
 
     async def tool_screen_observe(
-        self, *, include_image: bool = False, max_uia: int = 80
+        self,
+        *,
+        include_image: bool = False,
+        max_uia: int = 80,
+        require_fresh: bool = True,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        if not isinstance(max_uia, int) or isinstance(max_uia, bool) or max_uia < 0 or max_uia > 200:
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            return {
+                "ok": False,
+                "status": "invalid_input",
+                "error_code": "invalid_max_uia",
+                "field": "max_uia",
+                "allowed_range": [0, 200],
+                "reason": f"max_uia must be an integer between 0 and 200, got {max_uia!r}",
+                "duration_ms": ms,
+            }
+
         ipc = await self.ensure_connected()
+        prev_f = ipc.frames.peek()
+        prev_fid = prev_f.frame_id if prev_f is not None else 0
+
         await ipc.request_frame()
-        frame = await ipc.frames.wait_next(timeout=3.0)
+        frame = await ipc.frames.wait_next(
+            timeout=2.0, min_frame_id=prev_fid if require_fresh else 0
+        )
+        got_newer = frame is not None and (frame.frame_id > prev_fid or prev_fid == 0)
+        if frame is None and require_fresh:
+            await ipc.request_frame()
+            frame = await ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
+            got_newer = frame is not None and (frame.frame_id > prev_fid or prev_fid == 0)
+        if frame is None:
+            frame = ipc.frames.peek()
+            got_newer = False
+
         uia = await ipc.request_uia(max_elements=max_uia)
+        uia_sampled_at_ms = int(time.time() * 1000)
+        elements = list(uia.elements[:max_uia]) if max_uia > 0 else []
+
+        observed_at_ms = int(time.time() * 1000)
         ms = round((time.perf_counter() - t0) * 1000, 1)
+        estop = self._current_emergency_stop()
+        if estop is None:
+            estop = bool(ipc.emergency_stop)
+
+        frame_meta: dict[str, Any] | None = None
+        if frame is not None:
+            captured_at_ms = int(frame.timestamp_ms or 0)
+            frame_age_ms = max(0, observed_at_ms - captured_at_ms) if captured_at_ms > 0 else None
+            is_fresh = bool(got_newer and (frame_age_ms is None or frame_age_ms <= 3000))
+            stale_warning = ""
+            if not is_fresh:
+                stale_warning = (
+                    "Returned cached frame (no newer frame captured within timeout); "
+                    "do not rely on this frame alone for time-sensitive clicks."
+                )
+            frame_meta = {
+                "frame_id": frame.frame_id,
+                "captured_at_ms": captured_at_ms,
+                "observed_at_ms": observed_at_ms,
+                "frame_age_ms": frame_age_ms,
+                "uia_sampled_at_ms": uia_sampled_at_ms,
+                "is_fresh": is_fresh,
+                "stale_warning": stale_warning,
+                "physical_size": [frame.physical_width, frame.physical_height],
+                "encoded_size": [frame.encoded_width, frame.encoded_height],
+                "capture_latency_ms": frame.capture_latency_ms,
+            }
+
+        interactive_count = sum(
+            1
+            for e in elements
+            if e.is_enabled and e.control_type in _INTERACTIVE_UIA_TYPES and bool(e.name.strip())
+        )
+        named_count = sum(1 for e in elements if bool(e.name.strip()))
+        uia_truncated = bool(max_uia > 0 and len(elements) >= max_uia)
+        locatability = (
+            "high" if interactive_count >= 5 else ("medium" if interactive_count >= 2 else "low")
+        )
 
         out: dict[str, Any] = {
-            "emergency_stop": ipc.emergency_stop,
+            "ok": True,
+            "status": "ok",
+            "emergency_stop": estop,
             "dry_run": ipc.hello.dry_run if ipc.hello else True,
             "monitor": ipc.hello.monitor.model_dump() if ipc.hello else None,
             "foreground": uia.foreground.model_dump() if uia.foreground else None,
-            "uia_element_count": len(uia.elements),
-            "uia_elements": [e.model_dump() for e in uia.elements[:max_uia]],
-            "frame_meta": (
-                {
-                    "frame_id": frame.frame_id,
-                    "physical_size": [frame.physical_width, frame.physical_height],
-                    "encoded_size": [frame.encoded_width, frame.encoded_height],
-                    "capture_latency_ms": frame.capture_latency_ms,
-                }
-                if frame
-                else None
-            ),
+            "uia_sampled_at_ms": uia_sampled_at_ms,
+            "uia_element_count": len(elements),
+            "uia_elements": [e.model_dump() for e in elements],
+            "uia_diagnostics": {
+                "source": "com_uia",
+                "max_uia": max_uia,
+                "truncated": uia_truncated,
+                "named_count": named_count,
+                "interactive_count": interactive_count,
+                "locatability": locatability,
+                "visual_grounding_recommended": (max_uia > 0 and interactive_count < 3),
+            },
+            "frame_meta": frame_meta,
             "duration_ms": ms,
         }
         if include_image and frame is not None:
@@ -292,7 +727,9 @@ class SkydivePluginRuntime:
             duration_ms=ms,
             details={
                 "foreground": uia.foreground.process_name if uia.foreground else "",
-                "uia_count": len(uia.elements),
+                "uia_count": len(elements),
+                "frame_id": frame.frame_id if frame else None,
+                "is_fresh": frame_meta["is_fresh"] if frame_meta else False,
             },
         )
         return out
@@ -307,6 +744,67 @@ class SkydivePluginRuntime:
         allow_memory_replay: bool = True,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        if not goal or not goal.strip():
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            self.audit.record(
+                event_type="execute_goal",
+                tool="desktop_execute_goal",
+                session_id=session_id,
+                auth_tier="mixed",
+                verdict="invalid_input",
+                ok=False,
+                duration_ms=ms,
+                details={"reason": "Empty goal", "mode": mode},
+            )
+            return {
+                "ok": False,
+                "goal": goal,
+                "mode": mode,
+                "status": "invalid_input",
+                "error_code": "empty_goal",
+                "field": "goal",
+                "reason": "goal must be a non-empty instruction string",
+                "all_passed": False,
+                "planned_count": 0,
+                "completed_count": 0,
+                "failed_count": 0,
+                "skipped_count": 0,
+                "total_latency_ms": ms,
+                "subtasks": [],
+                "readback_summary": "Invalid input: goal must be a non-empty instruction string.",
+            }
+
+        if mode not in ("control", "guide"):
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            self.audit.record(
+                event_type="execute_goal",
+                tool="desktop_execute_goal",
+                session_id=session_id,
+                auth_tier="mixed",
+                verdict="invalid_input",
+                ok=False,
+                duration_ms=ms,
+                details={"reason": f"Unsupported mode: {mode!r}", "goal": goal[:80]},
+            )
+            return {
+                "ok": False,
+                "goal": goal,
+                "mode": mode,
+                "status": "invalid_input",
+                "error_code": "invalid_mode",
+                "field": "mode",
+                "allowed_values": ["control", "guide"],
+                "reason": f"Unsupported mode {mode!r}; allowed values: ['control', 'guide']",
+                "all_passed": False,
+                "planned_count": 0,
+                "completed_count": 0,
+                "failed_count": 0,
+                "skipped_count": 0,
+                "total_latency_ms": ms,
+                "subtasks": [],
+                "readback_summary": f"Invalid mode {mode!r}; allowed values are 'control' or 'guide'.",
+            }
+
         await self.ensure_connected()
         assert self._orchestrator is not None
         res = await self._orchestrator.execute_goal(
@@ -318,6 +816,13 @@ class SkydivePluginRuntime:
         )
         ms = round((time.perf_counter() - t0) * 1000, 1)
         payload = asdict(res)
+        payload["ok"] = bool(res.all_passed)
+        if not res.all_passed and not payload.get("reason"):
+            first_fail = next((s for s in res.subtasks if not s.passed), None)
+            if first_fail is not None:
+                payload["reason"] = first_fail.blocked_reason or first_fail.readback or first_fail.status
+                payload["failed_subtask"] = first_fail.kind
+                payload["failed_status"] = first_fail.status
         grant = self.auth.get_session(session_id) if session_id else None
         self.audit.record(
             event_type="execute_goal",
@@ -325,12 +830,18 @@ class SkydivePluginRuntime:
             client_name=grant.client_name if grant else "",
             session_id=session_id,
             auth_tier="mixed",
-            verdict="allow" if res.all_passed else "partial_or_blocked",
+            verdict=res.status if not res.all_passed else "completed",
             ok=res.all_passed,
             duration_ms=ms,
             details={
                 "goal": goal,
+                "mode": mode,
+                "status": res.status,
                 "readback_summary": res.readback_summary,
+                "planned_count": res.planned_count,
+                "completed_count": res.completed_count,
+                "failed_count": res.failed_count,
+                "skipped_count": res.skipped_count,
                 "subtask_count": len(res.subtasks),
             },
         )
@@ -346,6 +857,150 @@ class SkydivePluginRuntime:
         expect: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        grant = self.auth.get_session(session_id) if session_id else None
+
+        # Item #24: Empty actions array is invalid input, never fake success!
+        if not isinstance(actions, list) or len(actions) == 0:
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            reason = "actions must be a non-empty list containing at least 1 action"
+            self.audit.record(
+                event_type="perform_actions",
+                tool="desktop_perform_actions",
+                client_name=grant.client_name if grant else "",
+                session_id=session_id,
+                verdict="invalid_input",
+                ok=False,
+                duration_ms=ms,
+                details={
+                    "error_code": "empty_actions",
+                    "reason": reason,
+                    "requested_count": 0,
+                    "checked_count": 0,
+                    "dispatched_count": 0,
+                    "executed_count": 0,
+                    "blocked_count": 0,
+                    "verified_passed_count": 0,
+                    "skipped_count": 0,
+                },
+            )
+            return {
+                "ok": False,
+                "status": "invalid_input",
+                "error_code": "empty_actions",
+                "field": "actions",
+                "failed_phase": "pre_validation",
+                "failed_step": 0,
+                "reason": reason,
+                "aborted_on_deviation": False,
+                "deviation_kind": "",
+                "metrics": {},
+                "requested_count": 0,
+                "checked_count": 0,
+                "dispatched_count": 0,
+                "executed_count": 0,
+                "blocked_count": 0,
+                "verified_passed_count": 0,
+                "skipped_count": 0,
+                "duration_ms": ms,
+                "results": [],
+            }
+
+        # Item #15 & #29: Pre-validate `expect` and ALL actions BEFORE executing step 0!
+        try:
+            expectation = parse_expectation(expect)
+        except ValueError as exc:
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            reason = str(exc)
+            self.audit.record(
+                event_type="perform_actions",
+                tool="desktop_perform_actions",
+                client_name=grant.client_name if grant else "",
+                session_id=session_id,
+                verdict="invalid_input",
+                ok=False,
+                duration_ms=ms,
+                details={
+                    "error_code": "invalid_expect",
+                    "field": "expect",
+                    "reason": reason,
+                    "requested_count": len(actions),
+                    "executed_count": 0,
+                },
+            )
+            return {
+                "ok": False,
+                "status": "invalid_input",
+                "error_code": "invalid_expect",
+                "field": "expect",
+                "failed_phase": "pre_validation",
+                "failed_step": 0,
+                "reason": reason,
+                "aborted_on_deviation": False,
+                "deviation_kind": "",
+                "metrics": {},
+                "requested_count": len(actions),
+                "checked_count": 0,
+                "dispatched_count": 0,
+                "executed_count": 0,
+                "blocked_count": 0,
+                "verified_passed_count": 0,
+                "skipped_count": len(actions),
+                "duration_ms": ms,
+                "results": [],
+            }
+
+        parsed_actions: list[Action] = []
+        for idx, raw in enumerate(actions):
+            try:
+                parsed_actions.append(ACTION_ADAPTER.validate_python(raw))
+            except ValidationError as exc:
+                field_path, reason = _format_pydantic_validation_error(exc, index=idx)
+                ms = round((time.perf_counter() - t0) * 1000, 1)
+                self.audit.record(
+                    event_type="perform_actions",
+                    tool="desktop_perform_actions",
+                    client_name=grant.client_name if grant else "",
+                    session_id=session_id,
+                    verdict="invalid_input",
+                    ok=False,
+                    duration_ms=ms,
+                    details={
+                        "error_code": "validation_error",
+                        "invalid_index": idx,
+                        "field": field_path,
+                        "reason": reason,
+                        "requested_count": len(actions),
+                        "checked_count": idx,
+                        "dispatched_count": 0,
+                        "executed_count": 0,
+                        "blocked_count": 0,
+                        "verified_passed_count": 0,
+                        "skipped_count": len(actions),
+                    },
+                )
+                return {
+                    "ok": False,
+                    "status": "invalid_input",
+                    "error_code": "validation_error",
+                    "field": field_path,
+                    "invalid_index": idx,
+                    "failed_phase": "pre_validation",
+                    "failed_step": idx + 1,
+                    "reason": reason,
+                    "aborted_on_deviation": False,
+                    "deviation_kind": "",
+                    "metrics": {},
+                    "requested_count": len(actions),
+                    "checked_count": idx,
+                    "dispatched_count": 0,
+                    "executed_count": 0,
+                    "blocked_count": 0,
+                    "verified_passed_count": 0,
+                    "skipped_count": len(actions),
+                    "duration_ms": ms,
+                    "results": [],
+                }
+
         ipc = await self.ensure_connected()
         uia = await ipc.request_uia(max_elements=60)
         results: list[dict[str, Any]] = []
@@ -355,24 +1010,32 @@ class SkydivePluginRuntime:
         deviation_reason = ""
         deviation_metrics: dict[str, Any] = {}
 
-        exp_kwargs = {}
-        if isinstance(expect, dict):
-            for k in (
-                "keep_process",
-                "max_click_change_ratio",
-                "max_white_canvas_loss_ratio",
-                "max_dominant_fill_ratio",
-                "min_drag_change_ratio",
-                "max_drag_change_ratio",
-                "allow_window_switch",
-            ):
-                if k in expect:
-                    exp_kwargs[k] = expect[k]
-        verifier = PostActionVerifier(ActionExpectation(**exp_kwargs))
+        # Hoisted failure diagnostics (Items #20, #22, #30)
+        top_status = "completed"
+        top_error_code = ""
+        failed_step: int | None = None
+        failed_phase = ""
+        failed_tier = ""
+        failed_rule_id = ""
+        top_reason = ""
+        confirmation_required = False
+        confirmation_status = ""
+        confirmation_id = ""
+        confirmation_countdown_ms = 0
+
+        # Accurate counters (Item #16)
+        requested_count = len(parsed_actions)
+        checked_count = 0
+        dispatched_count = 0
+        executed_count = 0
+        blocked_count = 0
+        verified_passed_count = 0
+
+        verifier = PostActionVerifier(expectation)
         is_live = bool(ipc.hello and not ipc.hello.dry_run)
 
-        for idx, raw in enumerate(actions):
-            act: Action = ACTION_ADAPTER.validate_python(raw)
+        for idx, (raw, act) in enumerate(zip(actions, parsed_actions)):
+            checked_count += 1
             decision = self.gatekeeper.evaluate(
                 action=act,
                 foreground=uia.foreground,
@@ -382,17 +1045,45 @@ class SkydivePluginRuntime:
             )
             if decision.verdict != GateVerdict.ALLOW:
                 all_ok = False
-                results.append(
-                    {
-                        "step": idx + 1,
-                        "action": raw,
-                        "ok": False,
-                        "verdict": decision.verdict.value,
-                        "tier": decision.tier.value,
-                        "rule_id": decision.rule_id,
-                        "message": decision.reason,
-                    }
-                )
+                blocked_count += 1
+                failed_step = idx + 1
+                failed_phase = "gatekeeper"
+                failed_tier = decision.tier.value
+                failed_rule_id = decision.rule_id
+                top_reason = decision.reason
+                step_entry: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": False,
+                    "executed": False,
+                    "verdict": decision.verdict.value,
+                    "tier": decision.tier.value,
+                    "rule_id": decision.rule_id,
+                    "message": decision.reason,
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"gatekeeper_{decision.verdict.value}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                if decision.verdict == GateVerdict.REQUIRE_CONFIRMATION:
+                    top_status = "confirmation_required"
+                    top_error_code = "tier2_confirmation_required"
+                    confirmation_required = True
+                    confirmation_status = "confirmation_required_not_prompted"
+                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                    confirmation_countdown_ms = decision.countdown_ms
+                    step_entry["confirmation_required"] = True
+                    step_entry["confirmation_status"] = confirmation_status
+                    step_entry["confirmation_id"] = confirmation_id
+                    step_entry["countdown_ms"] = confirmation_countdown_ms
+                else:
+                    top_status = "denied"
+                    top_error_code = decision.rule_id or "gatekeeper_denied"
+                results.append(step_entry)
                 break
 
             should_verify = verify_after and is_live and isinstance(act, (ClickAction, DragAction))
@@ -401,20 +1092,30 @@ class SkydivePluginRuntime:
             before_fg = uia.foreground
             if should_verify:
                 prev_f = ipc.frames.peek()
-                prev_fid = prev_f.frame_id if prev_f else 0
+                prev_fid = prev_f.frame_id if prev_f is not None else 0
                 await ipc.request_frame()
                 bf = await ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
                 if bf is None:
-                    bf = ipc.frames.peek()
+                    # Item #13: Retry capture once; NEVER fall back to stale cached frame!
+                    await ipc.request_frame()
+                    bf = await ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
                 if bf is not None:
                     before_b64 = bf.image_base64
                     before_fid = bf.frame_id
 
+            dispatched_count += 1
             exec_res = await ipc.execute_action(act)
+            actually_executed = bool(exec_res.ok and not exec_res.blocked_by_emergency_stop)
+            if actually_executed:
+                executed_count += 1
+            elif exec_res.blocked_by_emergency_stop:
+                blocked_count += 1
+
             step_record: dict[str, Any] = {
                 "step": idx + 1,
                 "action": raw,
                 "ok": exec_res.ok,
+                "executed": actually_executed,
                 "dry_run": exec_res.dry_run,
                 "blocked_by_emergency_stop": exec_res.blocked_by_emergency_stop,
                 "tier": decision.tier.value,
@@ -423,6 +1124,24 @@ class SkydivePluginRuntime:
             results.append(step_record)
             if not exec_res.ok:
                 all_ok = False
+                failed_step = idx + 1
+                failed_phase = "execution"
+                failed_tier = decision.tier.value
+                top_reason = exec_res.message
+                if exec_res.blocked_by_emergency_stop:
+                    top_status = "blocked_by_emergency_stop"
+                    top_error_code = "emergency_stop_active"
+                else:
+                    top_status = "execution_failed"
+                    top_error_code = "core_execution_failed"
+                step_record["verification"] = {
+                    "applicable": False,
+                    "ok": None,
+                    "status": "skipped",
+                    "skip_reason": top_error_code,
+                    "deviation_kind": "",
+                    "metrics": {},
+                }
                 break
 
             if should_verify:
@@ -430,17 +1149,22 @@ class SkydivePluginRuntime:
                 await ipc.request_frame()
                 af = await ipc.frames.wait_next(timeout=1.5, min_frame_id=before_fid)
                 if af is None:
-                    af = ipc.frames.peek()
+                    # Item #13: Retry capture once; NEVER silently pass with stale/missing frame!
+                    await ipc.request_frame()
+                    af = await ipc.frames.wait_next(timeout=1.5, min_frame_id=before_fid)
                 after_uia = await ipc.request_uia(max_elements=40)
                 vrep = verifier.verify(
                     action=act,
                     before_fg=before_fg,
                     after_fg=after_uia.foreground,
                     before_frame_b64=before_b64,
-                    after_frame_b64=af.image_base64 if af else None,
+                    after_frame_b64=af.image_base64 if af is not None else None,
                 )
                 step_record["verification"] = {
+                    "applicable": True,
                     "ok": vrep.ok,
+                    "status": vrep.status,
+                    "skip_reason": "",
                     "deviation_kind": vrep.deviation_kind,
                     "metrics": vrep.metrics,
                 }
@@ -450,6 +1174,12 @@ class SkydivePluginRuntime:
                     deviation_kind = vrep.deviation_kind
                     deviation_reason = vrep.reason
                     deviation_metrics = vrep.metrics
+                    top_status = vrep.status
+                    top_error_code = vrep.deviation_kind or "post_action_deviation"
+                    failed_step = idx + 1
+                    failed_phase = "verification"
+                    failed_tier = decision.tier.value
+                    top_reason = vrep.reason
                     step_record["ok"] = False
                     step_record["message"] = vrep.reason
                     try:
@@ -463,53 +1193,160 @@ class SkydivePluginRuntime:
                     except Exception:
                         pass
                     break
+                verified_passed_count += 1
                 uia = after_uia
+            else:
+                # Item #25: Every step explicitly documents why visual verification did/didn't run.
+                if not verify_after:
+                    skip_reason = "verify_after_disabled"
+                elif not is_live:
+                    skip_reason = "dry_run_mode"
+                elif isinstance(act, TypeTextAction):
+                    skip_reason = "text_input_not_pixel_verified"
+                else:
+                    skip_reason = f"action_kind_{act.kind}_not_pixel_verified"
+                step_record["verification"] = {
+                    "applicable": False,
+                    "ok": None,
+                    "status": "skipped",
+                    "skip_reason": skip_reason,
+                    "deviation_kind": "",
+                    "metrics": {},
+                }
 
+        skipped_count = max(0, requested_count - checked_count)
         ms = round((time.perf_counter() - t0) * 1000, 1)
-        grant = self.auth.get_session(session_id) if session_id else None
         verdict = (
             f"aborted_{deviation_kind}"
             if aborted_on_deviation
-            else ("allow" if all_ok else "blocked_or_failed")
+            else ("allow" if all_ok else (top_status or "blocked_or_failed"))
         )
         self.audit.record(
             event_type="perform_actions",
             tool="desktop_perform_actions",
             client_name=grant.client_name if grant else "",
             session_id=session_id,
+            auth_tier=failed_tier,
             verdict=verdict,
             ok=all_ok,
             duration_ms=ms,
             details={
-                "requested_count": len(actions),
-                "executed_count": len(results),
+                "requested_count": requested_count,
+                "checked_count": checked_count,
+                "dispatched_count": dispatched_count,
+                "executed_count": executed_count,
+                "blocked_count": blocked_count,
+                "verified_passed_count": verified_passed_count,
+                "skipped_count": skipped_count,
                 "aborted_on_deviation": aborted_on_deviation,
                 "deviation_kind": deviation_kind,
                 "deviation_reason": deviation_reason,
                 "deviation_metrics": deviation_metrics,
+                "failed_step": failed_step,
+                "failed_phase": failed_phase,
+                "rule_id": failed_rule_id,
+                "confirmation_id": confirmation_id,
                 "results": results,
             },
         )
-        return {
+        out: dict[str, Any] = {
             "ok": all_ok,
+            "status": top_status,
+            "error_code": top_error_code,
+            "failed_step": failed_step,
+            "failed_phase": failed_phase,
+            "tier": failed_tier,
+            "rule_id": failed_rule_id,
             "aborted_on_deviation": aborted_on_deviation,
             "deviation_kind": deviation_kind,
-            "reason": deviation_reason,
+            "reason": top_reason or deviation_reason,
             "metrics": deviation_metrics,
+            "requested_count": requested_count,
+            "checked_count": checked_count,
+            "dispatched_count": dispatched_count,
+            "executed_count": executed_count,
+            "blocked_count": blocked_count,
+            "verified_passed_count": verified_passed_count,
+            "skipped_count": skipped_count,
             "duration_ms": ms,
             "results": results,
         }
+        if confirmation_required:
+            out["confirmation_required"] = True
+            out["confirmation_status"] = confirmation_status
+            out["confirmation_id"] = confirmation_id
+            out["countdown_ms"] = confirmation_countdown_ms
+        return out
 
     async def tool_desktop_read_result(self, *, app: str = "foreground") -> dict[str, Any]:
         t0 = time.perf_counter()
         ipc = await self.ensure_connected()
         uia = await ipc.request_uia(max_elements=80)
+        sampled_at_ms = int(time.time() * 1000)
+        fg = uia.foreground
+        matched = _foreground_matches_requested_app(app, fg)
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+
+        if not matched:
+            fg_proc = fg.process_name if fg else "<none>"
+            reason = (
+                f"Target app mismatch: requested '{app}', but foreground window is '{fg_proc}' "
+                f"(title='{fg.window_title if fg else ''}')"
+            )
+            # Item #26: Audit read_result metadata (redacted: no screen body)
+            self.audit.record(
+                event_type="read_result",
+                tool="desktop_read_result",
+                auth_tier=AuthTier.TIER_0_DEFAULT_OPEN.value,
+                verdict="target_mismatch",
+                ok=False,
+                duration_ms=ms,
+                details={
+                    "requested_app": app,
+                    "foreground_process": fg_proc,
+                    "foreground_hwnd": fg.hwnd if fg else None,
+                    "foreground_pid": fg.pid if fg else None,
+                    "sampled_at_ms": sampled_at_ms,
+                },
+            )
+            return {
+                "ok": False,
+                "status": "target_mismatch",
+                "error_code": "target_mismatch",
+                "reason": reason,
+                "app": app,
+                "foreground": fg.model_dump() if fg else None,
+                "sampled_at_ms": sampled_at_ms,
+                "calculator_result": "",
+                "visible_texts": [],
+                "duration_ms": ms,
+            }
+
         calc_num = parse_calculator_display_number(uia.elements)
         texts = [e.name for e in uia.elements if e.name.strip()][:20]
-        ms = round((time.perf_counter() - t0) * 1000, 1)
+        self.audit.record(
+            event_type="read_result",
+            tool="desktop_read_result",
+            auth_tier=AuthTier.TIER_0_DEFAULT_OPEN.value,
+            verdict="allow",
+            ok=True,
+            duration_ms=ms,
+            details={
+                "requested_app": app,
+                "foreground_process": fg.process_name if fg else "",
+                "foreground_hwnd": fg.hwnd if fg else None,
+                "foreground_pid": fg.pid if fg else None,
+                "sampled_at_ms": sampled_at_ms,
+                "text_count": len(texts),
+                "has_calculator_result": bool(calc_num),
+            },
+        )
         return {
+            "ok": True,
+            "status": "ok",
             "app": app,
-            "foreground": uia.foreground.model_dump() if uia.foreground else None,
+            "foreground": fg.model_dump() if fg else None,
+            "sampled_at_ms": sampled_at_ms,
             "calculator_result": calc_num,
             "visible_texts": texts,
             "duration_ms": ms,
@@ -523,114 +1360,306 @@ class SkydivePluginRuntime:
         session_id: str = "",
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
-        transcript = self.voice.resolve_command(
-            audio_path=audio_path or None, text_override=text_override
-        )
+        if not (audio_path and audio_path.strip()) and not (text_override and text_override.strip()):
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            reason = "Provide either non-empty 'text_override' or a valid local 'audio_path'"
+            self.audit.record(
+                event_type="voice_command",
+                tool="voice_command",
+                session_id=session_id,
+                verdict="invalid_input",
+                ok=False,
+                duration_ms=ms,
+                details={"error_code": "missing_input", "reason": reason},
+            )
+            return {
+                "ok": False,
+                "status": "invalid_input",
+                "error_code": "missing_input",
+                "field": "audio_path|text_override",
+                "reason": reason,
+                "transcript": "",
+                "language": "",
+                "source": "",
+                "execution": None,
+                "duration_ms": ms,
+            }
+
+        try:
+            transcript = self.voice.resolve_command(
+                audio_path=audio_path.strip() or None,
+                text_override=text_override.strip(),
+            )
+        except Exception as exc:
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            reason = f"Voice transcription failed: {exc}"
+            self.audit.record(
+                event_type="voice_command",
+                tool="voice_command",
+                session_id=session_id,
+                verdict="transcription_failed",
+                ok=False,
+                duration_ms=ms,
+                details={"reason": reason, "has_audio_path": bool(audio_path.strip())},
+            )
+            return {
+                "ok": False,
+                "status": "transcription_failed",
+                "error_code": "transcription_failed",
+                "reason": reason,
+                "transcript": "",
+                "language": "",
+                "source": "",
+                "execution": None,
+                "duration_ms": ms,
+            }
+
         goal_res = await self.tool_desktop_execute_goal(
             goal=transcript.text, session_id=session_id
         )
         ms = round((time.perf_counter() - t0) * 1000, 1)
+        all_passed = bool(goal_res.get("all_passed"))
+        verdict = "completed" if all_passed else str(goal_res.get("status") or "failed")
         self.audit.record(
             event_type="voice_command",
             tool="voice_command",
             session_id=session_id,
-            ok=bool(goal_res.get("all_passed")),
+            verdict=verdict,
+            ok=all_passed,
             duration_ms=ms,
             details={"transcript": transcript.text, "source": transcript.source},
         )
         return {
+            "ok": all_passed,
+            "status": verdict,
             "transcript": transcript.text,
             "language": transcript.language,
             "source": transcript.source,
             "execution": goal_res,
+            "duration_ms": ms,
         }
 
     async def tool_safety_emergency_stop(self) -> dict[str, Any]:
+        t0 = time.perf_counter()
         ipc = await self.ensure_connected()
         ack = await ipc.trigger_emergency_stop()
+        self._last_observed_estop = True
+        self._emergency_stop_updated_at_ms = int(time.time() * 1000)
+        await self._sync_hud_state()
+        ms = round((time.perf_counter() - t0) * 1000, 2)
         self.audit.record(
             event_type="safety",
             tool="safety_emergency_stop",
             verdict="stopped",
             ok=ack.ok,
+            duration_ms=ms,
             details={"message": ack.message},
         )
-        return {"ok": ack.ok, "emergency_stop": True, "message": ack.message}
+        return {
+            "ok": ack.ok,
+            "status": "stopped",
+            "emergency_stop": True,
+            "message": ack.message,
+            "duration_ms": ms,
+        }
 
     async def tool_safety_reset(self) -> dict[str, Any]:
         """Remote MCP callers are strictly forbidden from resetting EMERGENCY_STOP."""
+        t0 = time.perf_counter()
         reason = (
             "Remote safety_reset is denied for security: EMERGENCY_STOP can only be reset "
-            "by the local host user via local desktop confirmation or local operator console."
+            "by the local host user via local desktop HUD button, local desktop confirmation, "
+            "or local operator console."
         )
-        current_stop = self._ipc.emergency_stop if self._ipc is not None else False
+        current_stop = self._current_emergency_stop()
+        if current_stop is None:
+            current_stop = False
+        ms = round((time.perf_counter() - t0) * 1000, 2)
         self.audit.record(
             event_type="safety",
             tool="safety_reset",
             auth_tier=AuthTier.TIER_3_NEVER_TOUCH.value,
             verdict="denied_remote_reset",
             ok=False,
+            duration_ms=ms,
             details={"reason": reason, "emergency_stop": current_stop},
         )
         return {
             "ok": False,
             "denied": True,
+            "status": "denied_remote_reset",
+            "error_code": "remote_reset_forbidden",
             "verdict": "denied_remote_reset",
             "emergency_stop": current_stop,
             "message": reason,
+            "duration_ms": ms,
         }
 
     async def local_safety_reset(
         self, *, require_confirm: bool = True, reason: str = ""
     ) -> dict[str, Any]:
         """Local-only host operator reset (NOT callable remotely by MCP AI clients)."""
+        t0 = time.perf_counter()
+        consent_diag: dict[str, Any] = {
+            "dialog_shown": False,
+            "windows_session_id": get_current_windows_session_id(),
+        }
         if require_confirm:
             req = build_reset_consent_request(reason=reason)
-            consent = await self.consent_handler(req)
+            approval_id = f"apr-{uuid.uuid4().hex[:8]}"
+            now_ms = int(time.time() * 1000)
+            self._pending_approvals[approval_id] = {
+                "approval_id": approval_id,
+                "kind": "safety_reset",
+                "client_name": "local-user",
+                "started_at_ms": now_ms,
+                "expires_at_ms": now_ms + req.timeout_sec * 1000,
+            }
+            await self._sync_hud_state()
+            try:
+                consent = await self.consent_handler(req)
+            finally:
+                self._pending_approvals.pop(approval_id, None)
+                await self._sync_hud_state()
+
+            consent_diag = {
+                "dialog_shown": consent.dialog_shown,
+                "windows_session_id": consent.windows_session_id,
+                "consent_elapsed_ms": consent.elapsed_ms,
+            }
             if not consent.approved:
+                ms = round((time.perf_counter() - t0) * 1000, 1)
                 self.audit.record(
                     event_type="safety",
                     tool="local_safety_reset",
                     verdict=f"local_reset_{consent.status}",
                     ok=False,
-                    details={"reason": consent.reason},
+                    duration_ms=ms,
+                    details={"reason": consent.reason, **consent_diag},
                 )
                 return {
                     "ok": False,
                     "status": consent.status,
-                    "emergency_stop": self._ipc.emergency_stop if self._ipc else True,
+                    "error_code": f"local_reset_{consent.status}",
+                    "emergency_stop": self._current_emergency_stop() is not False,
                     "message": consent.reason,
+                    "duration_ms": ms,
+                    **consent_diag,
                 }
+
         ipc = await self.ensure_connected()
         ack = await ipc.reset_emergency_stop()
+        self._last_observed_estop = False
+        self._emergency_stop_updated_at_ms = int(time.time() * 1000)
+        await self._sync_hud_state()
+        ms = round((time.perf_counter() - t0) * 1000, 1)
         self.audit.record(
             event_type="safety",
             tool="local_safety_reset",
             verdict="local_user_reset",
             ok=ack.ok,
-            details={"message": ack.message, "reason": reason},
+            duration_ms=ms,
+            details={"message": ack.message, "reason": reason, **consent_diag},
         )
-        return {"ok": ack.ok, "emergency_stop": False, "verdict": "local_user_reset", "message": ack.message}
+        return {
+            "ok": ack.ok,
+            "status": "local_user_reset",
+            "emergency_stop": False,
+            "verdict": "local_user_reset",
+            "message": ack.message,
+            "duration_ms": ms,
+            **consent_diag,
+        }
 
     async def tool_audit_recent(self, *, limit: int = 20) -> dict[str, Any]:
+        t0 = time.perf_counter()
+        if not isinstance(limit, int) or isinstance(limit, bool) or limit < 1 or limit > 200:
+            ms = round((time.perf_counter() - t0) * 1000, 2)
+            return {
+                "ok": False,
+                "status": "invalid_input",
+                "error_code": "invalid_limit",
+                "field": "limit",
+                "allowed_range": [1, 200],
+                "reason": f"limit must be an integer between 1 and 200, got {limit!r}",
+                "log_path": str(self.audit.log_path),
+                "count": 0,
+                "entries": [],
+                "duration_ms": ms,
+            }
         entries = self.audit.recent(limit=limit)
-        return {"log_path": str(self.audit.log_path), "count": len(entries), "entries": entries}
+        ms = round((time.perf_counter() - t0) * 1000, 2)
+        return {
+            "ok": True,
+            "status": "ok",
+            "log_path": str(self.audit.log_path),
+            "limit": limit,
+            "count": len(entries),
+            "entries": entries,
+            "duration_ms": ms,
+        }
 
 
 def create_mcp_server(runtime: SkydivePluginRuntime):
     """Builds the MCP server instance registering all 11 computer-use tools."""
     ServerCls = _load_mcp_server_class()
-    mcp = ServerCls("skydive-win-agent")
+
+    @asynccontextmanager
+    async def _lifespan(_server: Any):
+        if runtime.enable_hud or runtime.core_live:
+            await runtime.start_background_services()
+        try:
+            yield
+        finally:
+            await runtime.shutdown()
+
+    try:
+        mcp = ServerCls(
+            "skydive-win-agent",
+            version=runtime.server_version,
+            lifespan=_lifespan,
+        )
+    except TypeError:
+        # Backward compatibility for mcp 1.x FastMCP
+        mcp = ServerCls("skydive-win-agent")
 
     @mcp.tool()
     async def session_open(
-        client_name: str,
-        allowed_apps: list[str],
-        allow_login: bool = False,
-        ttl_sec: int = 600,
-        note: str = "",
-    ) -> str:
-        """Open a time-bounded Tier-1 user authorization session for guarded apps or login flows."""
+        client_name: Annotated[
+            str,
+            Field(
+                description="Caller AI name displayed to the local user on the consent dialog.",
+                json_schema_extra={"minLength": 1, "examples": ["tiandou", "codex"]},
+            ),
+        ],
+        allowed_apps: Annotated[
+            list[str],
+            Field(
+                description="Process names to authorize in this Tier-1 session (e.g. ['msedge.exe']).",
+                json_schema_extra={"examples": [["msedge.exe"]]},
+            ),
+        ],
+        allow_login: Annotated[
+            bool,
+            Field(description="Whether login flows are permitted during this session (default: false)."),
+        ] = False,
+        ttl_sec: Annotated[
+            int,
+            Field(
+                description="Session lifetime in seconds (clamped to 30..3600, default: 600).",
+                json_schema_extra={"minimum": 30, "maximum": 3600},
+            ),
+        ] = 600,
+        note: Annotated[
+            str,
+            Field(description="Short purpose explanation shown to the local user."),
+        ] = "",
+    ):
+        """Open a time-bounded Tier-1 user authorization session for guarded apps or login flows.
+
+        Note: Always check inner `approved` / `ok` / `status` fields (protocol HTTP 200 can carry
+        business-level `denied` or `timeout`).
+        """
         res = await runtime.tool_session_open(
             client_name=client_name,
             allowed_apps=allowed_apps,
@@ -638,35 +1667,79 @@ def create_mcp_server(runtime: SkydivePluginRuntime):
             ttl_sec=ttl_sec,
             note=note,
         )
-        return json.dumps(res, ensure_ascii=False)
+        return _as_tool_result(res)
 
     @mcp.tool()
-    async def session_status() -> str:
-        """Return current authorization sessions, guarded app policy, dry-run mode, and memory stats."""
-        return json.dumps(await runtime.tool_session_status(), ensure_ascii=False)
+    async def session_status(
+        include_history: Annotated[
+            bool,
+            Field(description="Include masked historical (revoked/expired) sessions (default: false)."),
+        ] = False,
+    ):
+        """Return live emergency_stop state, pending local approvals, active sessions, server_version, and policy."""
+        return _as_tool_result(await runtime.tool_session_status(include_history=include_history))
 
     @mcp.tool()
-    async def session_revoke(session_id: str) -> str:
+    async def session_revoke(
+        session_id: Annotated[
+            str,
+            Field(description="Active session_id to revoke immediately.", json_schema_extra={"examples": ["sess-a1b2c3d4e5f6"]}),
+        ],
+    ):
         """Immediately revoke an active Tier-1 authorization session."""
-        return json.dumps(await runtime.tool_session_revoke(session_id=session_id), ensure_ascii=False)
+        return _as_tool_result(await runtime.tool_session_revoke(session_id=session_id))
 
     @mcp.tool()
-    async def screen_observe(include_image: bool = False, max_uia: int = 80) -> str:
-        """Observe the live Windows screen (foreground app, UIA semantic tree, and optional base64 JPEG)."""
-        return json.dumps(
-            await runtime.tool_screen_observe(include_image=include_image, max_uia=max_uia),
-            ensure_ascii=False,
+    async def screen_observe(
+        include_image: Annotated[
+            bool,
+            Field(description="Attach live JPEG screenshot as a single MCP ImageContent block (no duplication)."),
+        ] = False,
+        max_uia: Annotated[
+            int,
+            Field(
+                description="Max foreground UIA elements to return (0..200; 0 skips UIA element listing).",
+                json_schema_extra={"minimum": 0, "maximum": 200},
+            ),
+        ] = 80,
+        require_fresh: Annotated[
+            bool,
+            Field(description="Wait for a newly captured frame after request time (default: true)."),
+        ] = True,
+    ):
+        """Observe the live Windows screen (foreground window, UIA tree, freshness metadata, and optional JPEG image)."""
+        res = await runtime.tool_screen_observe(
+            include_image=include_image, max_uia=max_uia, require_fresh=require_fresh
         )
+        img_b64 = res.pop("image_base64", None)
+        mime_type = res.pop("mime_type", None)
+        if include_image:
+            res["image_attached"] = bool(img_b64)
+            res["image_mime_type"] = mime_type or ""
+            res["image_base64_bytes"] = len(img_b64) if img_b64 else 0
+        return _as_tool_result(res, image_base64=img_b64, mime_type=mime_type)
 
     @mcp.tool()
     async def desktop_execute_goal(
-        goal: str,
-        session_id: str = "",
-        mode: str = "control",
-        allow_fast_path: bool = True,
-        allow_memory_replay: bool = True,
-    ) -> str:
-        """Execute a natural-language single-app or cross-app Windows desktop goal with readback."""
+        goal: Annotated[
+            str,
+            Field(
+                description="Non-empty natural-language desktop instruction.",
+                json_schema_extra={"minLength": 1, "examples": ["用计算器算 37+58 并读回结果"]},
+            ),
+        ],
+        session_id: Annotated[str, Field(description="Optional Tier-1 session_id for guarded apps.")] = "",
+        mode: Annotated[
+            str,
+            Field(
+                description="Execution mode: 'control' executes actions, 'guide' is strictly read-only.",
+                json_schema_extra={"enum": ["control", "guide"]},
+            ),
+        ] = "control",
+        allow_fast_path: Annotated[bool, Field(description="Allow deterministic preset fast-paths.")] = True,
+        allow_memory_replay: Annotated[bool, Field(description="Allow cached action memory hints.")] = True,
+    ):
+        """Execute a natural-language single-app or cross-app Windows desktop goal with verified readback."""
         res = await runtime.tool_desktop_execute_goal(
             goal=goal,
             session_id=session_id,
@@ -674,16 +1747,35 @@ def create_mcp_server(runtime: SkydivePluginRuntime):
             allow_fast_path=allow_fast_path,
             allow_memory_replay=allow_memory_replay,
         )
-        return json.dumps(res, ensure_ascii=False)
+        return _as_tool_result(res)
 
     @mcp.tool()
     async def desktop_perform_actions(
-        actions: list[dict[str, Any]],
-        session_id: str = "",
-        target_text: str = "",
-        verify_after: bool = True,
-        expect: dict[str, Any] | None = None,
-    ) -> str:
+        actions: Annotated[
+            list[dict[str, Any]],
+            Field(
+                description=(
+                    "Non-empty list of normalized [0,1000] actions (click/drag/type_text/hotkey/scroll/wait). "
+                    "Entire batch is pre-validated before step 1 executes."
+                ),
+                json_schema_extra={
+                    "minItems": 1,
+                    "items": _ACTION_ITEM_JSON_SCHEMA,
+                    "examples": [[{"kind": "click", "x": 500, "y": 500, "button": "left", "clicks": 1}]],
+                },
+            ),
+        ],
+        session_id: Annotated[str, Field(description="Optional Tier-1 session_id for guarded apps.")] = "",
+        target_text: Annotated[str, Field(description="Target button/control text for Tier-2/Tier-3 safety checks.")] = "",
+        verify_after: Annotated[bool, Field(description="Run post-action visual/window verification on live clicks/drags.")] = True,
+        expect: Annotated[
+            dict[str, Any] | None,
+            Field(
+                description="Optional post-action verification constraints.",
+                json_schema_extra=_EXPECT_JSON_SCHEMA,
+            ),
+        ] = None,
+    ):
         """Execute a batch of normalized [0,1000] actions with 4-tier gating and post-action visual verification."""
         res = await runtime.tool_desktop_perform_actions(
             actions=actions,
@@ -692,39 +1784,61 @@ def create_mcp_server(runtime: SkydivePluginRuntime):
             verify_after=verify_after,
             expect=expect,
         )
-        return json.dumps(res, ensure_ascii=False)
+        return _as_tool_result(res)
 
     @mcp.tool()
-    async def desktop_read_result(app: str = "foreground") -> str:
-        """Read back live UIA display values and visible text from the foreground Windows app."""
-        return json.dumps(await runtime.tool_desktop_read_result(app=app), ensure_ascii=False)
+    async def desktop_read_result(
+        app: Annotated[
+            str,
+            Field(
+                description="Target app process name (e.g. 'CalculatorApp.exe') or 'foreground'. Returns target_mismatch if foreground differs.",
+                json_schema_extra={"examples": ["foreground", "CalculatorApp.exe"]},
+            ),
+        ] = "foreground",
+    ):
+        """Read back live UIA display values and visible text from the foreground Windows app (bound to target app)."""
+        return _as_tool_result(await runtime.tool_desktop_read_result(app=app))
 
     @mcp.tool()
     async def voice_command(
-        audio_path: str = "",
-        text_override: str = "",
-        session_id: str = "",
-    ) -> str:
-        """Transcribe local audio via offline faster-whisper (or accept transcript) and execute cross-app goal."""
+        audio_path: Annotated[
+            str,
+            Field(description="Local audio file path for offline faster-whisper transcription (mutually optional with text_override)."),
+        ] = "",
+        text_override: Annotated[
+            str,
+            Field(description="Direct transcript string (provide either audio_path or non-empty text_override)."),
+        ] = "",
+        session_id: Annotated[str, Field(description="Optional Tier-1 session_id.")] = "",
+    ):
+        """Transcribe local audio via offline faster-whisper (or accept text_override) and execute desktop goal."""
         res = await runtime.tool_voice_command(
             audio_path=audio_path, text_override=text_override, session_id=session_id
         )
-        return json.dumps(res, ensure_ascii=False)
+        return _as_tool_result(res)
 
     @mcp.tool()
-    async def safety_emergency_stop() -> str:
+    async def safety_emergency_stop():
         """Trigger immediate EMERGENCY_STOP halting all desktop input injection."""
-        return json.dumps(await runtime.tool_safety_emergency_stop(), ensure_ascii=False)
+        return _as_tool_result(await runtime.tool_safety_emergency_stop())
 
     @mcp.tool()
-    async def safety_reset() -> str:
-        """Remote reset is disabled for safety; returns rejection and writes an audit record."""
-        return json.dumps(await runtime.tool_safety_reset(), ensure_ascii=False)
+    async def safety_reset():
+        """Remote reset is disabled for safety; returns structured rejection and writes an audit record."""
+        return _as_tool_result(await runtime.tool_safety_reset())
 
     @mcp.tool()
-    async def audit_recent(limit: int = 20) -> str:
+    async def audit_recent(
+        limit: Annotated[
+            int,
+            Field(
+                description="Number of recent JSONL audit entries to return (1..200).",
+                json_schema_extra={"minimum": 1, "maximum": 200},
+            ),
+        ] = 20,
+    ):
         """Return recent JSONL audit log entries for external AI desktop operations."""
-        return json.dumps(await runtime.tool_audit_recent(limit=limit), ensure_ascii=False)
+        return _as_tool_result(await runtime.tool_audit_recent(limit=limit))
 
     return mcp
 
@@ -765,6 +1879,11 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--port", type=int, default=0, help="IPC port (0 = ephemeral when embedded)")
     p.add_argument("--no-hooks", action="store_true")
     p.add_argument("--no-overlay", action="store_true")
+    p.add_argument(
+        "--no-hud",
+        action="store_true",
+        help="Disable interactive local desktop reset HUD pill (enabled by default in --live mode)",
+    )
     p.add_argument("--audit-log", default=None, help="Override JSONL audit log path")
     p.add_argument("--memory-file", default=None, help="Override action memory JSON path")
     return p
@@ -799,22 +1918,24 @@ def main(argv: list[str] | None = None) -> int:
         core_live=args.live,
         enable_hooks=not args.no_hooks,
         enable_overlay=not args.no_overlay,
+        enable_hud=bool(args.live and not args.no_hud),
         audit_log_path=args.audit_log,
         memory_path=args.memory_file,
     )
     mcp = create_mcp_server(runtime)
     if args.transport in ("streamable-http", "sse"):
         logger.info(
-            "Starting MCP server (%s) on http://%s:%d/mcp (live=%s)",
+            "Starting MCP server (%s, version=%s) on http://%s:%d/mcp (live=%s, hud=%s)",
             args.transport,
+            runtime.server_version,
             args.host,
             args.http_port,
             args.live,
+            runtime.enable_hud,
         )
         try:
             mcp.run(transport=args.transport, host=args.host, port=args.http_port)
         except TypeError:
-            # Backward-compatible fallback for mcp 1.x FastMCP where host/port live on settings
             if hasattr(mcp, "settings"):
                 mcp.settings.host = args.host
                 mcp.settings.port = args.http_port
