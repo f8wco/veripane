@@ -17,12 +17,14 @@ from skydive_brain.models.base import PlannedStep, VisionModelAdapter
 from skydive_brain.protocol import (
     Action,
     ClickAction,
+    DragAction,
     MoveAction,
     OverlayAnnotation,
     OverlayCountdown,
     OverlayState,
     ScrollAction,
 )
+from skydive_brain.verifier import ActionExpectation, PostActionVerifier
 
 logger = logging.getLogger(__name__)
 
@@ -327,6 +329,15 @@ class SkydivePipeline:
                     history.append(f"[brain-dry-run] {action.kind}: {step.thought}")
                     continue
 
+                # Capture pre-action baseline for post-action visual/window verification
+                should_verify = (
+                    self.config.agent.enable_post_action_verification
+                    and isinstance(action, (ClickAction, DragAction))
+                    and not (self.ipc.hello and self.ipc.hello.dry_run)
+                )
+                before_b64 = frame.image_base64 if should_verify else None
+                before_fg = uia_snap.foreground if should_verify else None
+
                 res = await self.ipc.execute_action(action)
                 rec.executed_actions.append(res.message)
                 history.append(
@@ -343,6 +354,37 @@ class SkydivePipeline:
                         summary="Action blocked by hardware EMERGENCY_STOP",
                         steps=records,
                     )
+
+                if should_verify:
+                    await asyncio.sleep(0.16)
+                    prev_fid = frame.frame_id
+                    await self.ipc.request_frame()
+                    after_frame = await self.ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
+                    if after_frame is None:
+                        after_frame = self.ipc.frames.peek()
+                    after_uia = await self.ipc.request_uia(max_elements=40)
+                    verifier = PostActionVerifier(ActionExpectation())
+                    vrep = verifier.verify(
+                        action=action,
+                        before_fg=before_fg,
+                        after_fg=after_uia.foreground,
+                        before_frame_b64=before_b64,
+                        after_frame_b64=after_frame.image_base64 if after_frame else None,
+                    )
+                    if not vrep.ok:
+                        await self._show_paused_overlay(f"Deviation aborted: {vrep.deviation_kind}")
+                        rec.gate_verdict = f"aborted:{vrep.deviation_kind}"
+                        records.append(rec)
+                        return RunResult(
+                            completed=False,
+                            stopped_by_emergency=False,
+                            blocked_by_safety=True,
+                            summary=f"[POST-ACTION VERIFICATION FAILED: {vrep.deviation_kind}] {vrep.reason}",
+                            steps=records,
+                        )
+                    if after_frame is not None:
+                        frame = after_frame
+                        last_frame_id = after_frame.frame_id
 
             records.append(rec)
             await asyncio.sleep(self.config.agent.step_cooldown_ms / 1000.0)

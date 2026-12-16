@@ -24,9 +24,23 @@ from skydive_brain.config import BrainConfig
 from skydive_brain.fast_path import CrossAppOrchestrator, parse_calculator_display_number
 from skydive_brain.gatekeeper import GateVerdict, PreActionGatekeeper
 from skydive_brain.ipc_client import CoreIpcClient
+from skydive_brain.local_consent import (
+    ConsentHandler,
+    build_reset_consent_request,
+    build_session_consent_request,
+    prompt_local_desktop_consent,
+)
 from skydive_brain.memory import ActionMemoryStore
 from skydive_brain.models.factory import create_model_adapter
-from skydive_brain.protocol import ACTION_ADAPTER, Action, HotkeyAction
+from skydive_brain.protocol import (
+    ACTION_ADAPTER,
+    Action,
+    ClickAction,
+    DragAction,
+    HotkeyAction,
+    OverlayState,
+)
+from skydive_brain.verifier import ActionExpectation, PostActionVerifier
 from skydive_brain.vision_brain import LocalVisualGroundingAdapter
 from skydive_brain.voice import VoiceCommander
 
@@ -57,12 +71,14 @@ class SkydivePluginRuntime:
         enable_overlay: bool = True,
         audit_log_path: str | Path | None = None,
         memory_path: str | Path | None = None,
+        consent_handler: ConsentHandler | None = None,
     ) -> None:
         self.config = config
         self.embedded_core = embedded_core
         self.core_live = core_live
         self.enable_hooks = enable_hooks
         self.enable_overlay = enable_overlay
+        self.consent_handler: ConsentHandler = consent_handler or prompt_local_desktop_consent
 
         root = Path(__file__).resolve().parents[2]
         log_dir = root / "logs"
@@ -146,6 +162,47 @@ class SkydivePluginRuntime:
         note: str = "",
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
+        if self.config.safety.require_local_session_approval:
+            req = build_session_consent_request(
+                client_name=client_name,
+                allowed_apps=allowed_apps,
+                allow_login=allow_login,
+                ttl_sec=ttl_sec,
+                note=note,
+                timeout_sec=self.config.safety.session_approval_timeout_sec,
+            )
+            consent = await self.consent_handler(req)
+            if not consent.approved:
+                ms = round((time.perf_counter() - t0) * 1000, 1)
+                self.audit.record(
+                    event_type="session",
+                    tool="session_open",
+                    client_name=client_name,
+                    session_id="",
+                    auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
+                    verdict=f"local_consent_{consent.status}",
+                    ok=False,
+                    duration_ms=ms,
+                    details={
+                        "allowed_apps": allowed_apps,
+                        "allow_login": allow_login,
+                        "ttl_sec": ttl_sec,
+                        "reason": consent.reason,
+                    },
+                )
+                return {
+                    "approved": False,
+                    "active": False,
+                    "status": consent.status,
+                    "session_id": None,
+                    "client_name": client_name,
+                    "allowed_apps": allowed_apps,
+                    "reason": consent.reason or f"Local user consent {consent.status}",
+                }
+            verdict_label = "approved_by_local_user"
+        else:
+            verdict_label = "granted_config_bypass"
+
         grant = self.auth.open_session(
             client_name=client_name,
             allowed_apps=allowed_apps,
@@ -153,14 +210,18 @@ class SkydivePluginRuntime:
             ttl_sec=ttl_sec,
             note=note,
         )
-        res = grant.to_public_dict()
+        res = {
+            **grant.to_public_dict(),
+            "approved": True,
+            "status": "approved" if self.config.safety.require_local_session_approval else "approved_by_config",
+        }
         self.audit.record(
             event_type="session",
             tool="session_open",
             client_name=grant.client_name,
             session_id=grant.session_id,
             auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
-            verdict="granted",
+            verdict=verdict_label,
             ok=True,
             duration_ms=(time.perf_counter() - t0) * 1000,
             details={"allowed_apps": res["allowed_apps"], "allow_login": allow_login, "ttl_sec": ttl_sec},
@@ -170,6 +231,8 @@ class SkydivePluginRuntime:
     async def tool_session_status(self) -> dict[str, Any]:
         return {
             "dry_run": not self.core_live,
+            "require_local_session_approval": self.config.safety.require_local_session_approval,
+            "remote_safety_reset_allowed": False,
             "guarded_apps": sorted(self.auth.guarded_apps),
             "sessions": self.auth.list_sessions(),
             "memory_stats": self.memory.stats(),
@@ -279,14 +342,36 @@ class SkydivePluginRuntime:
         actions: list[dict[str, Any]],
         session_id: str = "",
         target_text: str = "",
+        verify_after: bool = True,
+        expect: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         ipc = await self.ensure_connected()
         uia = await ipc.request_uia(max_elements=60)
         results: list[dict[str, Any]] = []
         all_ok = True
+        aborted_on_deviation = False
+        deviation_kind = ""
+        deviation_reason = ""
+        deviation_metrics: dict[str, Any] = {}
 
-        for raw in actions:
+        exp_kwargs = {}
+        if isinstance(expect, dict):
+            for k in (
+                "keep_process",
+                "max_click_change_ratio",
+                "max_white_canvas_loss_ratio",
+                "max_dominant_fill_ratio",
+                "min_drag_change_ratio",
+                "max_drag_change_ratio",
+                "allow_window_switch",
+            ):
+                if k in expect:
+                    exp_kwargs[k] = expect[k]
+        verifier = PostActionVerifier(ActionExpectation(**exp_kwargs))
+        is_live = bool(ipc.hello and not ipc.hello.dry_run)
+
+        for idx, raw in enumerate(actions):
             act: Action = ACTION_ADAPTER.validate_python(raw)
             decision = self.gatekeeper.evaluate(
                 action=act,
@@ -299,6 +384,7 @@ class SkydivePluginRuntime:
                 all_ok = False
                 results.append(
                     {
+                        "step": idx + 1,
                         "action": raw,
                         "ok": False,
                         "verdict": decision.verdict.value,
@@ -308,34 +394,111 @@ class SkydivePluginRuntime:
                     }
                 )
                 break
+
+            should_verify = verify_after and is_live and isinstance(act, (ClickAction, DragAction))
+            before_b64: str | None = None
+            before_fid = 0
+            before_fg = uia.foreground
+            if should_verify:
+                prev_f = ipc.frames.peek()
+                prev_fid = prev_f.frame_id if prev_f else 0
+                await ipc.request_frame()
+                bf = await ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
+                if bf is None:
+                    bf = ipc.frames.peek()
+                if bf is not None:
+                    before_b64 = bf.image_base64
+                    before_fid = bf.frame_id
+
             exec_res = await ipc.execute_action(act)
-            results.append(
-                {
-                    "action": raw,
-                    "ok": exec_res.ok,
-                    "dry_run": exec_res.dry_run,
-                    "blocked_by_emergency_stop": exec_res.blocked_by_emergency_stop,
-                    "tier": decision.tier.value,
-                    "message": exec_res.message,
-                }
-            )
+            step_record: dict[str, Any] = {
+                "step": idx + 1,
+                "action": raw,
+                "ok": exec_res.ok,
+                "dry_run": exec_res.dry_run,
+                "blocked_by_emergency_stop": exec_res.blocked_by_emergency_stop,
+                "tier": decision.tier.value,
+                "message": exec_res.message,
+            }
+            results.append(step_record)
             if not exec_res.ok:
                 all_ok = False
                 break
 
+            if should_verify:
+                await asyncio.sleep(0.18)
+                await ipc.request_frame()
+                af = await ipc.frames.wait_next(timeout=1.5, min_frame_id=before_fid)
+                if af is None:
+                    af = ipc.frames.peek()
+                after_uia = await ipc.request_uia(max_elements=40)
+                vrep = verifier.verify(
+                    action=act,
+                    before_fg=before_fg,
+                    after_fg=after_uia.foreground,
+                    before_frame_b64=before_b64,
+                    after_frame_b64=af.image_base64 if af else None,
+                )
+                step_record["verification"] = {
+                    "ok": vrep.ok,
+                    "deviation_kind": vrep.deviation_kind,
+                    "metrics": vrep.metrics,
+                }
+                if not vrep.ok:
+                    all_ok = False
+                    aborted_on_deviation = True
+                    deviation_kind = vrep.deviation_kind
+                    deviation_reason = vrep.reason
+                    deviation_metrics = vrep.metrics
+                    step_record["ok"] = False
+                    step_record["message"] = vrep.reason
+                    try:
+                        await ipc.set_overlay(
+                            OverlayState(
+                                visible=True,
+                                mode="paused",
+                                status_text=f"Post-action deviation aborted: {vrep.deviation_kind}",
+                            )
+                        )
+                    except Exception:
+                        pass
+                    break
+                uia = after_uia
+
         ms = round((time.perf_counter() - t0) * 1000, 1)
         grant = self.auth.get_session(session_id) if session_id else None
+        verdict = (
+            f"aborted_{deviation_kind}"
+            if aborted_on_deviation
+            else ("allow" if all_ok else "blocked_or_failed")
+        )
         self.audit.record(
             event_type="perform_actions",
             tool="desktop_perform_actions",
             client_name=grant.client_name if grant else "",
             session_id=session_id,
-            verdict="allow" if all_ok else "blocked_or_failed",
+            verdict=verdict,
             ok=all_ok,
             duration_ms=ms,
-            details={"count": len(actions), "results": results},
+            details={
+                "requested_count": len(actions),
+                "executed_count": len(results),
+                "aborted_on_deviation": aborted_on_deviation,
+                "deviation_kind": deviation_kind,
+                "deviation_reason": deviation_reason,
+                "deviation_metrics": deviation_metrics,
+                "results": results,
+            },
         )
-        return {"ok": all_ok, "duration_ms": ms, "results": results}
+        return {
+            "ok": all_ok,
+            "aborted_on_deviation": aborted_on_deviation,
+            "deviation_kind": deviation_kind,
+            "reason": deviation_reason,
+            "metrics": deviation_metrics,
+            "duration_ms": ms,
+            "results": results,
+        }
 
     async def tool_desktop_read_result(self, *, app: str = "foreground") -> dict[str, Any]:
         t0 = time.perf_counter()
@@ -395,16 +558,59 @@ class SkydivePluginRuntime:
         return {"ok": ack.ok, "emergency_stop": True, "message": ack.message}
 
     async def tool_safety_reset(self) -> dict[str, Any]:
+        """Remote MCP callers are strictly forbidden from resetting EMERGENCY_STOP."""
+        reason = (
+            "Remote safety_reset is denied for security: EMERGENCY_STOP can only be reset "
+            "by the local host user via local desktop confirmation or local operator console."
+        )
+        current_stop = self._ipc.emergency_stop if self._ipc is not None else False
+        self.audit.record(
+            event_type="safety",
+            tool="safety_reset",
+            auth_tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+            verdict="denied_remote_reset",
+            ok=False,
+            details={"reason": reason, "emergency_stop": current_stop},
+        )
+        return {
+            "ok": False,
+            "denied": True,
+            "verdict": "denied_remote_reset",
+            "emergency_stop": current_stop,
+            "message": reason,
+        }
+
+    async def local_safety_reset(
+        self, *, require_confirm: bool = True, reason: str = ""
+    ) -> dict[str, Any]:
+        """Local-only host operator reset (NOT callable remotely by MCP AI clients)."""
+        if require_confirm:
+            req = build_reset_consent_request(reason=reason)
+            consent = await self.consent_handler(req)
+            if not consent.approved:
+                self.audit.record(
+                    event_type="safety",
+                    tool="local_safety_reset",
+                    verdict=f"local_reset_{consent.status}",
+                    ok=False,
+                    details={"reason": consent.reason},
+                )
+                return {
+                    "ok": False,
+                    "status": consent.status,
+                    "emergency_stop": self._ipc.emergency_stop if self._ipc else True,
+                    "message": consent.reason,
+                }
         ipc = await self.ensure_connected()
         ack = await ipc.reset_emergency_stop()
         self.audit.record(
             event_type="safety",
-            tool="safety_reset",
-            verdict="reset",
+            tool="local_safety_reset",
+            verdict="local_user_reset",
             ok=ack.ok,
-            details={"message": ack.message},
+            details={"message": ack.message, "reason": reason},
         )
-        return {"ok": ack.ok, "emergency_stop": False, "message": ack.message}
+        return {"ok": ack.ok, "emergency_stop": False, "verdict": "local_user_reset", "message": ack.message}
 
     async def tool_audit_recent(self, *, limit: int = 20) -> dict[str, Any]:
         entries = self.audit.recent(limit=limit)
@@ -475,10 +681,16 @@ def create_mcp_server(runtime: SkydivePluginRuntime):
         actions: list[dict[str, Any]],
         session_id: str = "",
         target_text: str = "",
+        verify_after: bool = True,
+        expect: dict[str, Any] | None = None,
     ) -> str:
-        """Execute an explicit multi-step batch of normalized [0,1000] actions under 4-tier safety gating."""
+        """Execute a batch of normalized [0,1000] actions with 4-tier gating and post-action visual verification."""
         res = await runtime.tool_desktop_perform_actions(
-            actions=actions, session_id=session_id, target_text=target_text
+            actions=actions,
+            session_id=session_id,
+            target_text=target_text,
+            verify_after=verify_after,
+            expect=expect,
         )
         return json.dumps(res, ensure_ascii=False)
 
@@ -506,7 +718,7 @@ def create_mcp_server(runtime: SkydivePluginRuntime):
 
     @mcp.tool()
     async def safety_reset() -> str:
-        """Clear EMERGENCY_STOP and re-arm hardware low-level hooks."""
+        """Remote reset is disabled for safety; returns rejection and writes an audit record."""
         return json.dumps(await runtime.tool_safety_reset(), ensure_ascii=False)
 
     @mcp.tool()
@@ -528,6 +740,17 @@ def build_parser() -> argparse.ArgumentParser:
         choices=["stdio", "sse", "streamable-http"],
         default="stdio",
         help="MCP transport protocol (default: stdio)",
+    )
+    p.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Loopback bind host for HTTP/SSE transports (strictly loopback-only, default: 127.0.0.1)",
+    )
+    p.add_argument(
+        "--http-port",
+        type=int,
+        default=18766,
+        help="HTTP/SSE MCP server port (default: 18766)",
     )
     p.add_argument(
         "--live",
@@ -556,6 +779,12 @@ def main(argv: list[str] | None = None) -> int:
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
     )
 
+    if args.transport in ("streamable-http", "sse"):
+        if args.host not in ("127.0.0.1", "localhost", "::1"):
+            raise SystemExit(
+                f"Refusing non-loopback bind host {args.host!r}; only 127.0.0.1 / localhost / ::1 is allowed."
+            )
+
     cfg = BrainConfig.load(args.config)
     if args.port:
         cfg.ipc.port = args.port
@@ -574,7 +803,24 @@ def main(argv: list[str] | None = None) -> int:
         memory_path=args.memory_file,
     )
     mcp = create_mcp_server(runtime)
-    mcp.run(transport=args.transport)
+    if args.transport in ("streamable-http", "sse"):
+        logger.info(
+            "Starting MCP server (%s) on http://%s:%d/mcp (live=%s)",
+            args.transport,
+            args.host,
+            args.http_port,
+            args.live,
+        )
+        try:
+            mcp.run(transport=args.transport, host=args.host, port=args.http_port)
+        except TypeError:
+            # Backward-compatible fallback for mcp 1.x FastMCP where host/port live on settings
+            if hasattr(mcp, "settings"):
+                mcp.settings.host = args.host
+                mcp.settings.port = args.http_port
+            mcp.run(transport=args.transport)
+    else:
+        mcp.run(transport=args.transport)
     return 0
 
 

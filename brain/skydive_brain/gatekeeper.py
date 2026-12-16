@@ -49,6 +49,7 @@ DEFAULT_BLACKLISTED_PROCESSES: tuple[str, ...] = (
 )
 
 DEFAULT_BLACKLISTED_TITLE_PATTERNS: tuple[str, ...] = (
+    r"skydive 本地安全授权确认",
     r"user account control",
     r"用户帐户控制",
     r"windows security",

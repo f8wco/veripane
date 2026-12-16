@@ -40,11 +40,12 @@ Add to your MCP client config (e.g. Antigravity, Claude Code, Codex, Gemini CLI,
 
 ## 3. Exposed MCP Tools
 
-- `session_open` / `session_status` / `session_revoke` — Tier-1 session authorization lifecycle
+- `session_open` / `session_status` / `session_revoke` — Tier-1 session authorization lifecycle (**`session_open` prompts the local desktop user for approval by default** via a topmost countdown modal; configurable via `[safety] require_local_session_approval` in `brain/config.toml`)
 - `screen_observe` — Live screenshot metadata (optional base64 JPEG) + foreground app + Windows `IUIAutomation` semantic tree
-- `desktop_execute_goal` — Single-sentence cross-app orchestration (Fast-Path + Action Memory Replay + Multi-Step Vision+UIA Pipeline + Result Readback)
-- `desktop_perform_actions` — Direct multi-step action batch under 4-tier safety gating
+- `desktop_execute_goal` — Single-sentence cross-app orchestration (Fast-Path + Action Memory Replay + Multi-Step Vision+UIA Pipeline + Post-Action Verification + Result Readback)
+- `desktop_perform_actions` — Direct multi-step action batch under 4-tier safety gating + **automatic post-action visual/window verification** (aborts remaining actions on canvas flood-fill leaks, unexpected window loss, or missed strokes)
 - `desktop_read_result` — Live UIA value & visible text readback
 - `voice_command` — Local offline `faster-whisper` audio transcription → cross-app execution
-- `safety_emergency_stop` / `safety_reset` — Immediate remote kill-switch & re-arm
+- `safety_emergency_stop` — Immediate remote kill-switch callable by any client
+- `safety_reset` — **Rejected for remote MCP callers** (logged to audit); only the local host user may reset `EMERGENCY_STOP`
 - `audit_recent` — Query structured JSONL audit logs (`logs/mcp_audit.jsonl`)

@@ -82,12 +82,17 @@ class AgentConfig(BaseModel):
     max_steps: int = 25
     enable_uia_snapping: bool = True
     enable_crop_refinement: bool = True
+    enable_post_action_verification: bool = True
     low_confidence_threshold: float = 0.72
     crop_radius_norm: int = 160
     step_cooldown_ms: int = 250
 
 
 class SafetyConfig(BaseModel):
+    # Tier-1 session_open requires local user desktop confirmation by default!
+    # Only set to False in a local config file when running user-controlled automated tests.
+    require_local_session_approval: bool = True
+    session_approval_timeout_sec: int = 30
     confirmation_countdown_ms: int = 4000
     auto_approve_high_risk: bool = False
     enable_prompt_injection_shield: bool = True

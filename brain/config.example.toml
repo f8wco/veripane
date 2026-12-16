@@ -36,6 +36,9 @@ crop_radius_norm = 160
 step_cooldown_ms = 250
 
 [safety]
+# Require local desktop user confirmation before `session_open` grants Tier-1 access (DEFAULT: true)
+require_local_session_approval = true
+session_approval_timeout_sec = 30
 # High-risk actions pause and display a countdown bar on the click-through overlay
 confirmation_countdown_ms = 4000
 # In headless/unattended tests, high-risk actions auto-deny unless explicitly approved

@@ -221,6 +221,8 @@ async def test_local_visual_grounding_detects_canvas_and_verifies_drawn_ink():
 async def test_mcp_runtime_and_stdio_client_end_to_end_dry_run(tmp_path: Path):
     cfg = BrainConfig()
     cfg.ipc.port = 0
+    # Automated dry-run test explicitly toggles the local config switch
+    cfg.safety.require_local_session_approval = False
     rt = SkydivePluginRuntime(
         config=cfg,
         embedded_core=True,
@@ -268,11 +270,16 @@ async def test_mcp_real_stdio_wire_protocol_dry_run(tmp_path: Path):
     env = dict(os.environ)
     env["PYTHONPATH"] = f"{root / 'core_py'}{os.pathsep}{root / 'brain'}"
 
+    test_cfg = tmp_path / "test_brain.toml"
+    test_cfg.write_text("[safety]\nrequire_local_session_approval = false\n", encoding="utf-8")
+
     params = StdioServerParameters(
         command=sys.executable,
         args=[
             "-m",
             "skydive_brain.mcp_server",
+            "--config",
+            str(test_cfg),
             "--transport",
             "stdio",
             "--no-hooks",

@@ -209,9 +209,15 @@ class CoreIpcClient:
     async def trigger_emergency_stop(self) -> AckEvent:
         resp = await self._request({"type": "emergency_stop"})
         assert isinstance(resp, AckEvent)
+        if resp.ok:
+            self.emergency_stop = True
+            self.emergency_stop_event.set()
         return resp
 
     async def reset_emergency_stop(self) -> AckEvent:
         resp = await self._request({"type": "reset_emergency_stop"})
         assert isinstance(resp, AckEvent)
+        if resp.ok:
+            self.emergency_stop = False
+            self.emergency_stop_event.clear()
         return resp
