@@ -6,13 +6,14 @@ import json
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
-from PIL import Image, ImageDraw
 
 from skydive_brain.auth import AuthTier, AuthorizationManager
 from skydive_brain.config import BrainConfig
 from skydive_brain.fast_path import decompose_cross_app_goal, parse_calculator_display_number
 from skydive_brain.gatekeeper import GateVerdict, PreActionGatekeeper
+from skydive_brain.image_codec import draw_filled_rect, draw_thick_line, encode_jpeg_rgb
 from skydive_brain.mcp_server import SkydivePluginRuntime, create_mcp_server
 from skydive_brain.memory import ActionMemoryStore
 from skydive_brain.protocol import (
@@ -173,13 +174,9 @@ def test_action_memory_persistence_and_voice_commander(tmp_path: Path):
 
 async def test_local_visual_grounding_detects_canvas_and_verifies_drawn_ink():
     # Create synthetic unseen Paint-like screenshot: dark UI chrome + centered white canvas
-    img = Image.new("RGB", (640, 480), color=(36, 40, 48))
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([80, 130, 560, 420], fill=(255, 255, 255))
-
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=92)
-    b64_before = base64.b64encode(buf.getvalue()).decode("ascii")
+    img = np.full((480, 640, 3), (36, 40, 48), dtype=np.uint8)
+    draw_filled_rect(img, 80, 130, 560, 420, (255, 255, 255))
+    b64_before = base64.b64encode(encode_jpeg_rgb(img, quality=92)).decode("ascii")
 
     box = detect_bright_canvas_box_norm(b64_before)
     assert box is not None
@@ -199,10 +196,10 @@ async def test_local_visual_grounding_detects_canvas_and_verifies_drawn_ink():
     assert len(step1.actions) == 4  # Multi-step macro plan in 1 vision turn!
 
     # Simulate strokes drawn on canvas and verify visual ink diff check
-    draw.line([(320, 200), (420, 275), (320, 350), (220, 275), (320, 200)], fill=(0, 0, 0), width=5)
-    buf2 = io.BytesIO()
-    img.save(buf2, format="JPEG", quality=92)
-    b64_after = base64.b64encode(buf2.getvalue()).decode("ascii")
+    pts = [(320, 200), (420, 275), (320, 350), (220, 275), (320, 200)]
+    for (x1, y1), (x2, y2) in zip(pts, pts[1:]):
+        draw_thick_line(img, x1, y1, x2, y2, (0, 0, 0), width=5)
+    b64_after = base64.b64encode(encode_jpeg_rgb(img, quality=92)).decode("ascii")
 
     assert measure_roi_ink_ratio(b64_after, box) > measure_roi_ink_ratio(b64_before, box)
     step2 = await adapter.plan_step(

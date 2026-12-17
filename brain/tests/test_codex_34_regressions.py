@@ -8,15 +8,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
-import io
 import json
 import time
 from decimal import Decimal
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
-from PIL import Image, ImageDraw
+import numpy as np
 
 from skydive_brain.auth import AuthTier
 from skydive_brain.config import BrainConfig
@@ -31,6 +29,7 @@ from skydive_brain.fast_path import (
     parse_calculator_raw_text,
 )
 from skydive_brain.gatekeeper import GateVerdict, PreActionGatekeeper
+from skydive_brain.image_codec import draw_filled_rect, draw_thick_line, encode_png_rgb
 from skydive_brain.local_consent import CONSENT_WINDOW_TITLE, ConsentRequest, ConsentResult
 from skydive_brain.local_hud import HUD_WINDOW_TITLE
 from skydive_brain.mcp_server import SkydivePluginRuntime, create_mcp_server
@@ -51,14 +50,11 @@ from skydive_brain.vision_brain import LocalVisualGroundingAdapter, is_readonly_
 
 
 def _b64_canvas(fill_bg=(255, 255, 255), stroke=False) -> str:
-    img = Image.new("RGB", (640, 480), color=(36, 40, 48))
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([80, 130, 560, 420], fill=fill_bg)
+    img = np.full((480, 640, 3), (36, 40, 48), dtype=np.uint8)
+    draw_filled_rect(img, 80, 130, 560, 420, fill_bg)
     if stroke:
-        draw.line([(200, 200), (420, 340)], fill=(0, 0, 0), width=5)
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+        draw_thick_line(img, 200, 200, 420, 340, (0, 0, 0), width=5)
+    return base64.b64encode(encode_png_rgb(img)).decode("ascii")
 
 
 def _fg(proc: str, title: str, *, hwnd: int = 100, pid: int = 1000) -> ForegroundWindowInfo:

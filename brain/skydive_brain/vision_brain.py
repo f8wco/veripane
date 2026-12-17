@@ -6,8 +6,8 @@ import re
 from typing import Literal
 
 import numpy as np
-from PIL import Image
 
+from skydive_brain.image_codec import decode_image_base64_rgb
 from skydive_brain.models.base import CropRefinement, PlannedStep, VisionModelAdapter
 from skydive_brain.protocol import (
     ClickAction,
@@ -49,9 +49,7 @@ def detect_bright_canvas_box_norm(
     window_box_norm: tuple[int, int, int, int] | None = None,
 ) -> tuple[int, int, int, int] | None:
     """Visually locates the largest bright drawing canvas region inside a live screenshot."""
-    raw = base64.b64decode(image_base64)
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
-    arr = np.asarray(img)
+    arr = decode_image_base64_rgb(image_base64)
     h, w, _ = arr.shape
     if h < 40 or w < 40:
         return None
@@ -98,9 +96,7 @@ def detect_bright_canvas_box_norm(
 
 def measure_roi_ink_ratio(image_base64: str, box_norm: tuple[int, int, int, int]) -> float:
     """Measures fraction of non-white (drawn ink) pixels inside a normalized ROI box."""
-    raw = base64.b64decode(image_base64)
-    img = Image.open(io.BytesIO(raw)).convert("RGB")
-    arr = np.asarray(img)
+    arr = decode_image_base64_rgb(image_base64)
     h, w, _ = arr.shape
     x1 = max(0, min(w - 1, int(box_norm[0] / 1000.0 * w)))
     y1 = max(0, min(h - 1, int(box_norm[1] / 1000.0 * h)))

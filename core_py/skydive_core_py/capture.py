@@ -2,15 +2,20 @@ from __future__ import annotations
 
 import base64
 import ctypes
-import io
 import threading
 import time
 from dataclasses import dataclass
+from typing import Any
 
 import numpy as np
-from PIL import Image
 
 from skydive_core_py.dpi import norm_box_to_monitor_local_px
+from skydive_core_py.image_codec import (
+    as_rgb_array,
+    encode_jpeg_rgb,
+    encode_png_rgb,
+    resize_rgb,
+)
 from skydive_core_py.protocol import MonitorInfo
 from skydive_core_py.safety import now_epoch_ms
 from skydive_core_py.win32_types import (
@@ -29,7 +34,7 @@ class CachedFrame:
     frame_id: int
     timestamp_ms: int
     backend: str
-    image: Image.Image  # Full-resolution RGB PIL image
+    image: Any  # Full-resolution RGB np.ndarray (HxWx3 uint8) or PIL Image
 
 
 @dataclass(frozen=True)
@@ -61,17 +66,17 @@ def compute_sampled_diff_ratio(
     return float(np.mean(changed))
 
 
-def encode_stream_jpeg(img: Image.Image, scale_width: int, quality: int) -> tuple[int, int, str]:
-    w, h = img.size
+def encode_stream_jpeg(img: Any, scale_width: int, quality: int) -> tuple[int, int, str]:
+    arr = as_rgb_array(img)
+    h, w, _ = arr.shape
     if scale_width > 0 and w > scale_width:
         new_h = max(1, int(round(h * (scale_width / w))))
-        target = img.resize((scale_width, new_h), Image.Resampling.BILINEAR)
+        target = resize_rgb(arr, scale_width, new_h)
     else:
-        target = img
-    ew, eh = target.size
-    buf = io.BytesIO()
-    target.save(buf, format="JPEG", quality=max(10, min(100, quality)))
-    return (ew, eh, base64.b64encode(buf.getvalue()).decode("ascii"))
+        target = arr
+    eh, ew, _ = target.shape
+    jpg = encode_jpeg_rgb(target, quality=max(10, min(100, quality)))
+    return (ew, eh, base64.b64encode(jpg).decode("ascii"))
 
 
 def encode_highres_crop_png(
@@ -79,25 +84,27 @@ def encode_highres_crop_png(
     monitor: MonitorInfo,
     box_norm: tuple[int, int, int, int],
 ) -> tuple[tuple[int, int, int, int], str]:
+    arr = as_rgb_array(cached.image)
+    ih, iw, _ = arr.shape
     x1, y1, x2, y2 = norm_box_to_monitor_local_px(box_norm, monitor)
-    iw, ih = cached.image.size
     sx1 = min(x1, max(0, iw - 1))
     sy1 = min(y1, max(0, ih - 1))
     sx2 = max(sx1 + 1, min(x2, iw))
     sy2 = max(sy1 + 1, min(y2, ih))
-    cropped = cached.image.crop((sx1, sy1, sx2, sy2))
-    buf = io.BytesIO()
-    cropped.save(buf, format="PNG")
+    cropped = arr[sy1:sy2, sx1:sx2, :]
+    png = encode_png_rgb(cropped)
     phys_box = (monitor.left + sx1, monitor.top + sy1, monitor.left + sx2, monitor.top + sy2)
-    return (phys_box, base64.b64encode(buf.getvalue()).decode("ascii"))
+    return (phys_box, base64.b64encode(png).decode("ascii"))
 
 
-def capture_monitor_gdi(monitor: MonitorInfo) -> Image.Image:
-    """Captures physical monitor pixels directly via Win32 BitBlt + GetDIBits (ctypes)."""
+def capture_monitor_gdi(monitor: MonitorInfo) -> np.ndarray:
+    """Captures physical monitor pixels directly via Win32 BitBlt + GetDIBits (pure ctypes + numpy)."""
     w = max(1, monitor.width)
     h = max(1, monitor.height)
     if not IS_WINDOWS or user32 is None or gdi32 is None:
-        return Image.new("RGB", (w, h), color=(18, 22, 28))
+        out = np.empty((h, w, 3), dtype=np.uint8)
+        out[:] = (18, 22, 28)
+        return out
 
     hdc_screen = user32.GetDC(None)
     if not hdc_screen:
@@ -127,8 +134,9 @@ def capture_monitor_gdi(monitor: MonitorInfo) -> Image.Image:
         if lines == 0:
             raise RuntimeError(f"GetDIBits failed (err={ctypes.get_last_error()})")
 
-        # Convert BGRA buffer -> RGB PIL Image cleanly via Pillow's fast C decoder
-        return Image.frombuffer("RGB", (w, h), raw.raw, "raw", "BGRX", 0, 1).copy()
+        # Convert BGRA buffer -> RGB uint8 numpy array directly (zero Pillow dependency!)
+        bgra = np.frombuffer(raw.raw, dtype=np.uint8).reshape((h, w, 4))
+        return np.ascontiguousarray(bgra[:, :, [2, 1, 0]])
     finally:
         if hdc_mem and old_obj:
             gdi32.SelectObject(hdc_mem, old_obj)
@@ -208,8 +216,8 @@ class ScreenCapturer:
             frame_id=self._frame_seq,
             timestamp_ms=ts,
             backend=self.backend_name,
-            physical_width=img.width,
-            physical_height=img.height,
+            physical_width=int(curr_np.shape[1]),
+            physical_height=int(curr_np.shape[0]),
             encoded_width=ew,
             encoded_height=eh,
             mime_type="image/jpeg",

@@ -16,8 +16,8 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
-from PIL import Image
 
+from skydive_brain.image_codec import decode_image_base64_rgb
 from skydive_brain.protocol import (
     Action,
     ClickAction,
@@ -92,8 +92,7 @@ class VerificationReport:
 
 
 def _decode_rgb(image_base64: str) -> np.ndarray:
-    raw = base64.b64decode(image_base64, validate=True)
-    return np.asarray(Image.open(io.BytesIO(raw)).convert("RGB"))
+    return decode_image_base64_rgb(image_base64)
 
 
 def _crop_norm(arr: np.ndarray, box_norm: tuple[int, int, int, int] | None) -> np.ndarray:

@@ -8,33 +8,26 @@
 from __future__ import annotations
 
 import base64
-import io
 from pathlib import Path
 
-from PIL import Image, ImageDraw
+import numpy as np
 
 from skydive_brain.auth import AuthTier
 from skydive_brain.config import BrainConfig
 from skydive_brain.gatekeeper import GateVerdict, PreActionGatekeeper
+from skydive_brain.image_codec import draw_filled_rect, draw_thick_line, encode_png_rgb
 from skydive_brain.local_consent import CONSENT_WINDOW_TITLE, ConsentRequest, ConsentResult
 from skydive_brain.mcp_server import SkydivePluginRuntime
 from skydive_brain.protocol import ClickAction, DragAction, ForegroundWindowInfo
 from skydive_brain.verifier import ActionExpectation, PostActionVerifier
 
 
-def _b64_img(img: Image.Image) -> str:
-    buf = io.BytesIO()
-    img.save(buf, format="PNG")
-    return base64.b64encode(buf.getvalue()).decode("ascii")
-
-
 def _paint_canvas_image(fill_bg=(255, 255, 255), stroke=False) -> str:
-    img = Image.new("RGB", (640, 480), color=(36, 40, 48))
-    draw = ImageDraw.Draw(img)
-    draw.rectangle([80, 130, 560, 420], fill=fill_bg)
+    img = np.full((480, 640, 3), (36, 40, 48), dtype=np.uint8)
+    draw_filled_rect(img, 80, 130, 560, 420, fill_bg)
     if stroke:
-        draw.line([(200, 200), (400, 350)], fill=(0, 0, 0), width=5)
-    return _b64_img(img)
+        draw_thick_line(img, 200, 200, 400, 350, (0, 0, 0), width=5)
+    return base64.b64encode(encode_png_rgb(img)).decode("ascii")
 
 
 async def test_session_open_requires_local_consent_approve_deny_timeout_and_config(tmp_path: Path):
