@@ -505,15 +505,12 @@ class _ThreadUiaContext:
                     if ctype in _SHALLOW_DATA_CONTAINERS:
                         req = self.cache_ch_none
                         child_tag = 3  # leaf_only
-                    elif ctype == 50023:  # Tree
+                    elif ctype in (50023, 50026, 50030, 50032, 50033):  # Tree, Group, Document, Window, Pane: lazy children (prevents giant Electron/DOM subtree pulls!)
                         req = self.cache_ch_full
                         child_tag = 1
                     elif ctype == 50024:  # TreeItem
                         req = self.cache_ch_none
                         child_tag = 3
-                    elif depth == 1 and ctype in (50033, 50032):  # Top-level Pane / Window may host a List
-                        req = self.cache_ch_full
-                        child_tag = 1
                     else:
                         req = self.cache_sub_none
                         child_tag = 2

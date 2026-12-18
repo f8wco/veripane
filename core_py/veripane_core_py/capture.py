@@ -575,15 +575,17 @@ class _PersistentGdiCapturer:
 def compute_sampled_diff_ratio(
     prev_rgb: np.ndarray, curr_rgb: np.ndarray, stride: int = 8, channel_tol: int = 6
 ) -> float:
-    """Fast vectorized numpy pixel-change ratio for static-screen silence."""
+    """Fast vectorized pure-uint8 pixel-change ratio for static-screen silence (zero int16 copies)."""
     if prev_rgb.shape != curr_rgb.shape or curr_rgb.size == 0:
         return 1.0
     p_sub = prev_rgb[::stride, ::stride, :3]
     c_sub = curr_rgb[::stride, ::stride, :3]
     if np.array_equal(p_sub, c_sub):
         return 0.0
-    diff = np.abs(p_sub.astype(np.int16) - c_sub.astype(np.int16))
-    return float(np.mean(np.any(diff > channel_tol, axis=2)))
+    hi = np.maximum(p_sub, c_sub)
+    lo = np.minimum(p_sub, c_sub)
+    diff_mask = (hi - lo) > channel_tol
+    return float(np.mean(diff_mask[:, :, 0] | diff_mask[:, :, 1] | diff_mask[:, :, 2]))
 
 
 def encode_stream_jpeg(img: Any, scale_width: int, quality: int) -> tuple[int, int, str]:

@@ -12,6 +12,8 @@ from __future__ import annotations
 import asyncio
 import ctypes
 from ctypes import wintypes
+from pathlib import Path
+import subprocess
 import sys
 import time
 from dataclasses import asdict, dataclass
@@ -19,7 +21,7 @@ from typing import Any, Callable
 
 from veripane_brain.auth import AuthTier, AuthorizationManager
 from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
-from veripane_brain.protocol import ClickAction, ForegroundWindowInfo, MonitorInfo
+from veripane_brain.protocol import ClickAction, ForegroundWindowInfo, MonitorInfo, TypeTextAction
 
 IS_WINDOWS = sys.platform == "win32"
 
@@ -50,6 +52,105 @@ _FRIENDLY_PROCESS_ALIASES: dict[str, set[str]] = {
     "msinfo32": {"msinfo32.exe"},
     "系统信息": {"msinfo32.exe"},
 }
+
+# High-risk shell / script-host / destructive admin binaries that ALWAYS require Tier-2 confirmation!
+_HIGH_RISK_LAUNCH_BINARIES = frozenset(
+    {
+        "powershell",
+        "powershell.exe",
+        "pwsh",
+        "pwsh.exe",
+        "cmd",
+        "cmd.exe",
+        "wscript",
+        "wscript.exe",
+        "cscript",
+        "cscript.exe",
+        "mshta",
+        "mshta.exe",
+        "rundll32",
+        "rundll32.exe",
+        "regsvr32",
+        "regsvr32.exe",
+        "diskpart",
+        "diskpart.exe",
+        "bcdedit",
+        "bcdedit.exe",
+        "format",
+        "format.com",
+        "shutdown",
+        "shutdown.exe",
+        "wt",
+        "wt.exe",
+        "bash",
+        "bash.exe",
+        "wsl",
+        "wsl.exe",
+    }
+)
+
+# Friendly app registry: alias -> (executable_to_spawn, process_filter_for_window_match, canonical_proc_for_gatekeeper)
+_LAUNCH_APP_ALIASES: dict[str, tuple[str, str, str]] = {
+    "notepad": ("notepad.exe", "notepad.exe", "notepad.exe"),
+    "notepad.exe": ("notepad.exe", "notepad.exe", "notepad.exe"),
+    "记事本": ("notepad.exe", "notepad.exe", "notepad.exe"),
+    "calculator": ("calc.exe", "calculator", "CalculatorApp.exe"),
+    "calc": ("calc.exe", "calculator", "CalculatorApp.exe"),
+    "calc.exe": ("calc.exe", "calculator", "CalculatorApp.exe"),
+    "calculatorapp": ("calc.exe", "calculator", "CalculatorApp.exe"),
+    "calculatorapp.exe": ("calc.exe", "calculator", "CalculatorApp.exe"),
+    "计算器": ("calc.exe", "calculator", "CalculatorApp.exe"),
+    "paint": ("mspaint.exe", "mspaint.exe", "mspaint.exe"),
+    "mspaint": ("mspaint.exe", "mspaint.exe", "mspaint.exe"),
+    "mspaint.exe": ("mspaint.exe", "mspaint.exe", "mspaint.exe"),
+    "画图": ("mspaint.exe", "mspaint.exe", "mspaint.exe"),
+    "charmap": ("charmap.exe", "charmap.exe", "charmap.exe"),
+    "charmap.exe": ("charmap.exe", "charmap.exe", "charmap.exe"),
+    "字符映射表": ("charmap.exe", "charmap.exe", "charmap.exe"),
+    "msinfo32": ("msinfo32.exe", "msinfo32.exe", "msinfo32.exe"),
+    "msinfo32.exe": ("msinfo32.exe", "msinfo32.exe", "msinfo32.exe"),
+    "系统信息": ("msinfo32.exe", "msinfo32.exe", "msinfo32.exe"),
+    "edge": ("msedge.exe", "msedge.exe", "msedge.exe"),
+    "msedge": ("msedge.exe", "msedge.exe", "msedge.exe"),
+    "msedge.exe": ("msedge.exe", "msedge.exe", "msedge.exe"),
+    "explorer": ("explorer.exe", "explorer.exe", "explorer.exe"),
+    "explorer.exe": ("explorer.exe", "explorer.exe", "explorer.exe"),
+    "资源管理器": ("explorer.exe", "explorer.exe", "explorer.exe"),
+}
+
+
+@dataclass(frozen=True)
+class LaunchAppSpec:
+    app: str
+    args: tuple[str, ...] = ()
+    reuse_existing: bool = True
+    wait_ms: int = 5000
+    focus: bool = True
+
+
+@dataclass
+class LaunchAppOutcome:
+    ok: bool
+    status: str  # "launched" | "reused_existing" | "dry_run" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "launch_failed" | "launch_timeout"
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    countdown_ms: int = 0
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    pid: int | None = None
+    executable: str = ""
+    target: dict[str, Any] | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "executable": self.executable,
+            "pid": self.pid,
+            "elapsed_ms": self.elapsed_ms,
+            "target": self.target,
+        }
 
 
 @dataclass(frozen=True)
@@ -207,6 +308,69 @@ def match_window_entry(spec: FocusWindowSpec, windows: list[WindowEntry]) -> Win
     return candidates[0]
 
 
+# Cached Win32 DLL bindings (avoid per-call ctypes WinDLL + argtypes setup overhead)
+_WM_WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM) if IS_WINDOWS else None
+_WM_USER32: Any = None
+_WM_KERNEL32: Any = None
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+if IS_WINDOWS:
+    try:
+        _WM_USER32 = ctypes.WinDLL("user32", use_last_error=True)
+        _WM_USER32.GetForegroundWindow.argtypes = []
+        _WM_USER32.GetForegroundWindow.restype = wintypes.HWND
+        _WM_USER32.IsWindowVisible.argtypes = [wintypes.HWND]
+        _WM_USER32.IsWindowVisible.restype = wintypes.BOOL
+        _WM_USER32.IsIconic.argtypes = [wintypes.HWND]
+        _WM_USER32.IsIconic.restype = wintypes.BOOL
+        _WM_USER32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        _WM_USER32.GetWindowLongW.restype = ctypes.c_long
+        _WM_USER32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        _WM_USER32.GetWindowTextLengthW.restype = ctypes.c_int
+        _WM_USER32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        _WM_USER32.GetWindowTextW.restype = ctypes.c_int
+        _WM_USER32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        _WM_USER32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        _WM_USER32.EnumWindows.argtypes = [_WM_WNDENUMPROC, wintypes.LPARAM]
+        _WM_USER32.EnumWindows.restype = wintypes.BOOL
+
+        _WM_KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        _WM_KERNEL32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        _WM_KERNEL32.OpenProcess.restype = wintypes.HANDLE
+        _WM_KERNEL32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        _WM_KERNEL32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        _WM_KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+        _WM_KERNEL32.CloseHandle.restype = wintypes.BOOL
+    except Exception:
+        _WM_USER32 = None
+        _WM_KERNEL32 = None
+
+
+def _query_process_name_cached(pid_val: int, cache: dict[int, str]) -> str:
+    cached = cache.get(pid_val)
+    if cached is not None:
+        return cached
+    proc_name = ""
+    if pid_val and _WM_KERNEL32 is not None:
+        hproc = _WM_KERNEL32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid_val)
+        if hproc:
+            try:
+                buf = ctypes.create_unicode_buffer(512)
+                sz = wintypes.DWORD(512)
+                if _WM_KERNEL32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(sz)):
+                    full = buf.value[: sz.value]
+                    proc_name = full.replace("/", "\\").rsplit("\\", 1)[-1]
+            finally:
+                _WM_KERNEL32.CloseHandle(hproc)
+    cache[pid_val] = proc_name
+    return proc_name
+
+
 def list_desktop_windows(
     monitor: MonitorInfo | None,
     *,
@@ -216,60 +380,65 @@ def list_desktop_windows(
     max_windows: int = 30,
 ) -> list[WindowEntry]:
     """Enumerates visible & minimized user top-level Windows with Tier-3 title redaction."""
-    if not IS_WINDOWS:
+    if not IS_WINDOWS or _WM_USER32 is None or _WM_WNDENUMPROC is None:
         return []
     try:
         from veripane_core_py.dpi import query_monitors
-        from veripane_core_py.uia import get_window_info, get_window_rect
+        from veripane_core_py.uia import get_window_rect
     except Exception:
         return []
 
-    user32 = ctypes.WinDLL("user32", use_last_error=True)
-    user32.GetForegroundWindow.argtypes = []
-    user32.GetForegroundWindow.restype = wintypes.HWND
-    user32.IsWindowVisible.argtypes = [wintypes.HWND]
-    user32.IsWindowVisible.restype = wintypes.BOOL
-    user32.IsIconic.argtypes = [wintypes.HWND]
-    user32.IsIconic.restype = wintypes.BOOL
-    user32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
-    user32.GetWindowLongW.restype = ctypes.c_long
-    WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
-    user32.EnumWindows.argtypes = [WNDENUMPROC, wintypes.LPARAM]
-    user32.EnumWindows.restype = wintypes.BOOL
-
+    u32 = _WM_USER32
     all_mons = list(monitors) if monitors else []
     if not all_mons:
-        try:
-            all_mons = [MonitorInfo(**m.model_dump()) for m in query_monitors()]
-        except Exception:
-            all_mons = [monitor] if monitor is not None else []
+        if monitor is not None:
+            all_mons = [monitor]
+        else:
+            try:
+                all_mons = [MonitorInfo(**m.model_dump()) for m in query_monitors()]
+            except Exception:
+                all_mons = []
     primary = monitor or (all_mons[0] if all_mons else None)
-    fg_hwnd = int(user32.GetForegroundWindow() or 0)
+    fg_hwnd = int(u32.GetForegroundWindow() or 0)
 
     entries: list[WindowEntry] = []
+    pid_cache: dict[int, str] = {}
+    pid_out = wintypes.DWORD(0)
 
-    @WNDENUMPROC
+    @_WM_WNDENUMPROC
     def _cb(hwnd_val: int, _lp: int) -> bool:
         h = int(hwnd_val)
-        if not user32.IsWindowVisible(h):
+        if not u32.IsWindowVisible(h):
             return True
-        ex_style = int(user32.GetWindowLongW(h, _GWL_EXSTYLE))
+        ex_style = int(u32.GetWindowLongW(h, _GWL_EXSTYLE))
         if (ex_style & _WS_EX_TOOLWINDOW) and not (ex_style & _WS_EX_APPWINDOW):
             return True
-        info = get_window_info(h)
-        if info is None or not (info.window_title or "").strip():
-            return True
-        t_low = info.window_title.strip().lower()
-        if any(it in t_low for it in _INTERNAL_VERIPANE_TITLES):
-            return True
-        if info.process_name.lower() in ("textinputhost.exe", "shellexperiencehost.exe"):
+        # Fast-reject empty-title windows BEFORE calling OpenProcess or GetWindowRect!
+        tlen = int(u32.GetWindowTextLengthW(h))
+        if tlen <= 0:
             return True
 
-        minimized = bool(user32.IsIconic(h))
+        minimized = bool(u32.IsIconic(h))
         rc = get_window_rect(h)
         if not minimized:
             if rc is None or (rc[2] - rc[0]) < 80 or (rc[3] - rc[1]) < 60:
                 return True
+
+        tbuf = ctypes.create_unicode_buffer(tlen + 1)
+        u32.GetWindowTextW(h, tbuf, tlen + 1)
+        title = tbuf.value.strip()
+        if not title:
+            return True
+        t_low = title.lower()
+        if any(it in t_low for it in _INTERNAL_VERIPANE_TITLES):
+            return True
+
+        pid_out.value = 0
+        u32.GetWindowThreadProcessId(h, ctypes.byref(pid_out))
+        pid_i = int(pid_out.value)
+        proc_name = _query_process_name_cached(pid_i, pid_cache)
+        if proc_name.lower() in ("textinputhost.exe", "shellexperiencehost.exe"):
+            return True
 
         # Determine which monitor contains the window center
         mon_idx = 0
@@ -290,16 +459,16 @@ def list_desktop_windows(
             bbox_norm = (nx1, ny1, nx2, ny2)
 
         fg_model = ForegroundWindowInfo(
-            hwnd=h, pid=int(info.pid), process_name=info.process_name, window_title=info.window_title
+            hwnd=h, pid=pid_i, process_name=proc_name, window_title=title
         )
         t3 = _is_tier3_window(fg_model, gatekeeper)
-        t1 = bool(auth_manager and auth_manager.is_guarded_app(info.process_name))
-        public_title = "[REDACTED Tier-3 Window]" if t3 else info.window_title
+        t1 = bool(auth_manager and auth_manager.is_guarded_app(proc_name))
+        public_title = "[REDACTED Tier-3 Window]" if t3 else title
         entries.append(
             WindowEntry(
                 hwnd=h,
-                pid=int(info.pid),
-                process_name=info.process_name,
+                pid=pid_i,
+                process_name=proc_name,
                 window_title=public_title,
                 bbox_norm=bbox_norm,
                 is_minimized=minimized,
@@ -307,12 +476,12 @@ def list_desktop_windows(
                 monitor_index=mon_idx,
                 blocked_tier3=t3,
                 requires_session_tier1=t1,
-                raw_title=info.window_title,
+                raw_title=title,
             )
         )
         return True
 
-    user32.EnumWindows(_cb, 0)
+    u32.EnumWindows(_cb, 0)
     entries.sort(key=lambda e: (not e.is_foreground, e.is_minimized, e.process_name.lower()))
     return entries[: max(1, min(100, int(max_windows)))]
 
@@ -460,4 +629,316 @@ async def execute_focus_window(
         reason=f"Focused '{target.process_name}' ({target.window_title}) in {elapsed:.1f} ms",
         elapsed_ms=elapsed,
         target=target.to_public_dict(),
+    )
+
+
+def parse_launch_app_spec(raw: dict[str, Any], *, index: int = 0) -> LaunchAppSpec:
+    """Strictly validates a `launch_app` action item before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "app", "args", "reuse_existing", "wait_ms", "focus"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    app = raw.get("app")
+    if not isinstance(app, str) or not app.strip():
+        raise ValueError(f"Validation failed at '{prefix}.app': non-empty string required")
+
+    args_raw = raw.get("args", [])
+    if args_raw is None:
+        args_raw = []
+    if not isinstance(args_raw, list) or not all(isinstance(a, str) for a in args_raw):
+        raise ValueError(f"Validation failed at '{prefix}.args': list of strings required")
+    if len(args_raw) > 20:
+        raise ValueError(f"Validation failed at '{prefix}.args': at most 20 arguments allowed")
+
+    reuse = raw.get("reuse_existing", True)
+    if not isinstance(reuse, bool):
+        raise ValueError(f"Validation failed at '{prefix}.reuse_existing': boolean required")
+
+    focus = raw.get("focus", True)
+    if not isinstance(focus, bool):
+        raise ValueError(f"Validation failed at '{prefix}.focus': boolean required")
+
+    wait_ms = raw.get("wait_ms", 5000)
+    if not isinstance(wait_ms, int) or isinstance(wait_ms, bool) or wait_ms < 500 or wait_ms > 15000:
+        raise ValueError(
+            f"Validation failed at '{prefix}.wait_ms': must be integer in [500, 15000], got {wait_ms!r}"
+        )
+
+    return LaunchAppSpec(
+        app=app.strip(),
+        args=tuple(args_raw),
+        reuse_existing=reuse,
+        wait_ms=int(wait_ms),
+        focus=focus,
+    )
+
+
+def resolve_launch_target(app: str) -> tuple[str, str, str]:
+    """Resolves `(executable, window_match_proc, gatekeeper_proc_name)` for `app`."""
+    low = app.strip().lower()
+    if low in _LAUNCH_APP_ALIASES:
+        exe, match_proc, gk_proc = _LAUNCH_APP_ALIASES[low]
+        if exe == "msedge.exe" and IS_WINDOWS:
+            edge_std = Path(r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe")
+            if edge_std.is_file():
+                exe = str(edge_std)
+        return (exe, match_proc, gk_proc)
+
+    base = app.strip().replace("/", "\\").rsplit("\\", 1)[-1]
+    gk_proc = base if "." in base else f"{base}.exe"
+    return (app.strip(), gk_proc, gk_proc)
+
+
+def _default_spawn_process(exe: str, args: tuple[str, ...]) -> int:
+    proc = subprocess.Popen(
+        [exe, *args],
+        shell=False,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+    )
+    return int(proc.pid)
+
+
+async def execute_launch_app(
+    spec: LaunchAppSpec,
+    *,
+    list_windows_fn: Callable[[], Any],
+    gatekeeper: PreActionGatekeeper,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    spawn_fn: Callable[[str, tuple[str, ...]], int] | None = None,
+    focus_fn: Callable[[int], bool] | None = None,
+    get_fg_hwnd_fn: Callable[[], int] | None = None,
+) -> LaunchAppOutcome:
+    """Safely launches (or reuses) a Windows app with full 4-tier Gatekeeper + E-Stop protection."""
+    t0 = time.perf_counter()
+    if is_emergency_stopped():
+        return LaunchAppOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked launch_app: EMERGENCY_STOP is active",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=True,
+        )
+
+    exe, match_proc, gk_proc = resolve_launch_target(spec.app)
+    base_low = exe.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+    stem_low = base_low[:-4] if base_low.endswith(".exe") else base_low
+
+    # 1. Full 4-Tier Gatekeeper check on target process (blocks Tier-3 blacklisted apps & unapproved Tier-1 guarded apps!)
+    synthetic_fg = ForegroundWindowInfo(
+        hwnd=0,
+        pid=0,
+        process_name=gk_proc,
+        window_title=gk_proc,
+    )
+    proc_dec = gatekeeper.evaluate(
+        action=ClickAction(x=500, y=500),
+        foreground=synthetic_fg,
+        session_id=session_id,
+    )
+    if proc_dec.verdict != GateVerdict.ALLOW:
+        is_confirm = proc_dec.verdict == GateVerdict.REQUIRE_CONFIRMATION
+        return LaunchAppOutcome(
+            ok=False,
+            status="confirmation_required" if is_confirm else "denied",
+            error_code="tier2_confirmation_required" if is_confirm else (proc_dec.rule_id or "gatekeeper_denied"),
+            tier=proc_dec.tier.value,
+            rule_id=proc_dec.rule_id,
+            countdown_ms=proc_dec.countdown_ms,
+            reason=proc_dec.reason,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            executable=exe,
+        )
+
+    # 2. Tier-2 hard guard: NEVER silently spawn shell/script-host/admin binaries (powershell/cmd/mshta/wsl/etc.)!
+    if base_low in _HIGH_RISK_LAUNCH_BINARIES or stem_low in _HIGH_RISK_LAUNCH_BINARIES:
+        return LaunchAppOutcome(
+            ok=False,
+            status="confirmation_required",
+            error_code="tier2_confirmation_required",
+            tier=AuthTier.TIER_2_CONFIRM_EACH.value,
+            rule_id="high_risk_launch_shell",
+            countdown_ms=gatekeeper.config.confirmation_countdown_ms,
+            reason=f"Tier-2 confirmation required: launching shell/script binary '{base_low}' requires explicit host approval",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            executable=exe,
+        )
+
+    # 3. Audit arguments against high-risk command & prompt-injection patterns!
+    if spec.args:
+        cmd_text = " ".join((base_low, *spec.args))
+        arg_dec = gatekeeper.evaluate(
+            action=TypeTextAction(text=cmd_text),
+            foreground=synthetic_fg,
+            session_id=session_id,
+        )
+        if arg_dec.verdict != GateVerdict.ALLOW:
+            is_confirm = arg_dec.verdict == GateVerdict.REQUIRE_CONFIRMATION
+            return LaunchAppOutcome(
+                ok=False,
+                status="confirmation_required" if is_confirm else "denied",
+                error_code="tier2_confirmation_required" if is_confirm else (arg_dec.rule_id or "gatekeeper_denied"),
+                tier=arg_dec.tier.value,
+                rule_id=arg_dec.rule_id,
+                countdown_ms=arg_dec.countdown_ms,
+                reason=arg_dec.reason,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                executable=exe,
+            )
+
+    if not is_live:
+        return LaunchAppOutcome(
+            ok=True,
+            status="dry_run",
+            tier=proc_dec.tier.value,
+            reason=f"[dry-run] Would launch '{exe}' (args={list(spec.args)})",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            executable=exe,
+        )
+
+    focus_spec = FocusWindowSpec(
+        process_name=match_proc,
+        restore_minimized=True,
+        timeout_ms=min(spec.wait_ms, 2000),
+    )
+
+    # 4. Reuse existing window immediately when reuse_existing=True (avoids duplicate windows!)
+    before_wins = await list_windows_fn()
+    before_hwnds = {int(w.hwnd) for w in before_wins}
+    if spec.reuse_existing:
+        existing = match_window_entry(focus_spec, before_wins)
+        if existing is not None:
+            if spec.focus:
+                foc = await execute_focus_window(
+                    focus_spec,
+                    windows=before_wins,
+                    gatekeeper=gatekeeper,
+                    session_id=session_id,
+                    is_live=True,
+                    is_emergency_stopped=is_emergency_stopped,
+                    focus_fn=focus_fn,
+                    get_fg_hwnd_fn=get_fg_hwnd_fn,
+                )
+                if not foc.ok:
+                    return LaunchAppOutcome(
+                        ok=False,
+                        status=foc.status,
+                        error_code=foc.error_code,
+                        tier=foc.tier,
+                        rule_id=foc.rule_id,
+                        reason=foc.reason,
+                        elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                        blocked_by_emergency_stop=foc.blocked_by_emergency_stop,
+                        pid=existing.pid,
+                        executable=exe,
+                        target=existing.to_public_dict(),
+                    )
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            return LaunchAppOutcome(
+                ok=True,
+                status="reused_existing",
+                tier=proc_dec.tier.value,
+                reason=f"Reused open '{existing.process_name}' window (hwnd={existing.hwnd}) in {elapsed:.1f} ms",
+                elapsed_ms=elapsed,
+                pid=existing.pid,
+                executable=exe,
+                target=existing.to_public_dict(),
+            )
+
+    # 5. Spawn process cleanly (shell=False) and wait until its window surfaces!
+    spawner = spawn_fn or _default_spawn_process
+    try:
+        spawned_pid = await asyncio.to_thread(spawner, exe, spec.args)
+    except Exception as exc:
+        return LaunchAppOutcome(
+            ok=False,
+            status="launch_failed",
+            error_code="launch_app_spawn_failed",
+            tier=proc_dec.tier.value,
+            reason=f"Failed to launch '{exe}': {exc}",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            executable=exe,
+        )
+
+    deadline = t0 + (spec.wait_ms / 1000.0)
+    matched_entry: WindowEntry | None = None
+    latest_wins: list[WindowEntry] = []
+    while time.perf_counter() < deadline:
+        if is_emergency_stopped():
+            return LaunchAppOutcome(
+                ok=False,
+                status="blocked_by_emergency_stop",
+                error_code="emergency_stop_active",
+                tier=proc_dec.tier.value,
+                reason="Aborted launch_app wait: EMERGENCY_STOP activated",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                blocked_by_emergency_stop=True,
+                pid=spawned_pid,
+                executable=exe,
+            )
+        latest_wins = await list_windows_fn()
+        new_wins = [w for w in latest_wins if int(w.hwnd) not in before_hwnds]
+        cand = match_window_entry(focus_spec, new_wins) or match_window_entry(focus_spec, latest_wins)
+        if cand is not None:
+            matched_entry = cand
+            break
+        await asyncio.sleep(0.05)
+
+    if matched_entry is None:
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        return LaunchAppOutcome(
+            ok=False,
+            status="launch_timeout",
+            error_code="launch_app_window_timeout",
+            tier=proc_dec.tier.value,
+            reason=f"Launched '{exe}' (pid={spawned_pid}) but no matching window surfaced within {spec.wait_ms} ms",
+            elapsed_ms=elapsed,
+            pid=spawned_pid,
+            executable=exe,
+        )
+
+    if spec.focus:
+        foc_new = await execute_focus_window(
+            FocusWindowSpec(hwnd=matched_entry.hwnd, restore_minimized=True, timeout_ms=1500),
+            windows=latest_wins,
+            gatekeeper=gatekeeper,
+            session_id=session_id,
+            is_live=True,
+            is_emergency_stopped=is_emergency_stopped,
+            focus_fn=focus_fn,
+            get_fg_hwnd_fn=get_fg_hwnd_fn,
+        )
+        if not foc_new.ok:
+            return LaunchAppOutcome(
+                ok=False,
+                status=foc_new.status,
+                error_code=foc_new.error_code,
+                tier=foc_new.tier,
+                rule_id=foc_new.rule_id,
+                reason=foc_new.reason,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                blocked_by_emergency_stop=foc_new.blocked_by_emergency_stop,
+                pid=spawned_pid,
+                executable=exe,
+                target=matched_entry.to_public_dict(),
+            )
+
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+    return LaunchAppOutcome(
+        ok=True,
+        status="launched",
+        tier=proc_dec.tier.value,
+        reason=f"Launched '{exe}' (pid={spawned_pid}, hwnd={matched_entry.hwnd}) in {elapsed:.1f} ms",
+        elapsed_ms=elapsed,
+        pid=spawned_pid,
+        executable=exe,
+        target=matched_entry.to_public_dict(),
     )

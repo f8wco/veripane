@@ -80,10 +80,13 @@ from veripane_brain.wait_conditions import (
 from veripane_brain.win_ocr import WinOcrEngine, ocr_boxes_to_uia_elements
 from veripane_brain.window_manager import (
     FocusWindowSpec,
+    LaunchAppSpec,
     WindowEntry,
     execute_focus_window,
+    execute_launch_app,
     list_desktop_windows,
     parse_focus_window_spec,
+    parse_launch_app_spec,
 )
 
 logger = logging.getLogger(__name__)
@@ -330,6 +333,19 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 10000, "default": 1500},
             },
         },
+        {
+            "title": "LaunchAppAction",
+            "type": "object",
+            "required": ["kind", "app"],
+            "properties": {
+                "kind": {"const": "launch_app"},
+                "app": {"type": "string", "minLength": 1, "description": "App alias or executable (e.g. 'notepad', 'calculator', 'charmap', 'msinfo32', 'paint')."},
+                "args": {"type": "array", "items": {"type": "string"}, "maxItems": 20, "default": []},
+                "reuse_existing": {"type": "boolean", "default": True, "description": "Focus an already-open window instead of spawning a duplicate."},
+                "wait_ms": {"type": "integer", "minimum": 500, "maximum": 15000, "default": 5000},
+                "focus": {"type": "boolean", "default": True},
+            },
+        },
     ]
 }
 
@@ -455,6 +471,7 @@ class VeriPanePluginRuntime:
         ocr_engine: Any | None = None,
         window_lister: Any | None = None,
         window_focuser: Any | None = None,
+        app_spawner: Any | None = None,
     ) -> None:
         self.config = config
         self.embedded_core = embedded_core
@@ -477,6 +494,7 @@ class VeriPanePluginRuntime:
         self._win_ocr: Any = ocr_engine if ocr_engine is not None else WinOcrEngine()
         self._window_lister: Any = window_lister
         self._window_focuser: Any = window_focuser
+        self._app_spawner: Any = app_spawner
 
         self._embedded_server: Any = None
         self._ipc: CoreIpcClient | None = None
@@ -862,10 +880,17 @@ class VeriPanePluginRuntime:
                 newer = False
             return f, newer
 
-        # Run GPU screen capture and COM UIA snapshot concurrently!
-        (frame, got_newer), uia = await asyncio.gather(
+        async def _fetch_windows() -> list[WindowEntry]:
+            if not include_windows:
+                return []
+            mon_info_w = ipc.hello.monitor if ipc.hello else None
+            return await self._list_open_windows(mon_info_w, max_windows=30)
+
+        # Run GPU screen capture, COM UIA snapshot, and window inventory concurrently!
+        (frame, got_newer), uia, open_wins = await asyncio.gather(
             _fetch_frame(),
             ipc.request_uia(max_elements=max_uia),
+            _fetch_windows(),
         )
         uia_sampled_at_ms = int(time.time() * 1000)
         elements = list(uia.elements[:max_uia]) if max_uia > 0 else []
@@ -1009,8 +1034,6 @@ class VeriPanePluginRuntime:
             out["ocr_elements"] = [b.to_dict() for b in ocr_boxes]
 
         if include_windows:
-            mon_info_w = ipc.hello.monitor if ipc.hello else None
-            open_wins = await self._list_open_windows(mon_info_w, max_windows=30)
             out["open_window_count"] = len(open_wins)
             out["open_windows"] = [w.to_public_dict() for w in open_wins]
         if annotate_som:
@@ -1271,13 +1294,21 @@ class VeriPanePluginRuntime:
             }
 
         parsed_actions: list[
-            Action | WaitUntilSpec | FocusWindowSpec | ClickTextSpec | TypeIntoSpec | ScrollUntilSpec | ReadTextSpec
+            Action
+            | WaitUntilSpec
+            | FocusWindowSpec
+            | LaunchAppSpec
+            | ClickTextSpec
+            | TypeIntoSpec
+            | ScrollUntilSpec
+            | ReadTextSpec
         ] = []
         resolved_som_meta: list[SomElement | None] = []
         for idx, raw in enumerate(actions):
             if isinstance(raw, dict) and raw.get("kind") in (
                 "wait_until",
                 "focus_window",
+                "launch_app",
                 "click_text",
                 "type_into",
                 "scroll_until",
@@ -1289,6 +1320,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_wait_until_spec(raw, index=idx))
                     elif kind_s == "focus_window":
                         parsed_actions.append(parse_focus_window_spec(raw, index=idx))
+                    elif kind_s == "launch_app":
+                        parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "click_text":
                         parsed_actions.append(parse_click_text_spec(raw, index=idx))
                     elif kind_s == "type_into":
@@ -1468,7 +1501,14 @@ class VeriPanePluginRuntime:
         # Optimization: defer initial COM UIA snapshot when step 1 is a self-grounding action
         # (focus_window / click_text / type_into) and no Set-of-Mark element_id needs HWND validation!
         first_act = parsed_actions[0]
-        _self_grounding_types = (FocusWindowSpec, ClickTextSpec, TypeIntoSpec, ScrollUntilSpec, ReadTextSpec)
+        _self_grounding_types = (
+            FocusWindowSpec,
+            LaunchAppSpec,
+            ClickTextSpec,
+            TypeIntoSpec,
+            ScrollUntilSpec,
+            ReadTextSpec,
+        )
         need_initial_uia = any(m is not None for m in resolved_som_meta) or not isinstance(
             first_act, _self_grounding_types
         )
@@ -1600,6 +1640,79 @@ class VeriPanePluginRuntime:
                     next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
                 ):
                     uia = await ipc.request_uia(max_elements=60)
+                continue
+
+            if isinstance(act, LaunchAppSpec):
+                dispatched_count += 1
+                mon_info_l = ipc.hello.monitor if ipc.hello else None
+
+                async def _list_wins_for_launch() -> list[WindowEntry]:
+                    return await self._list_open_windows(mon_info_l, max_windows=50)
+
+                launch_out = await execute_launch_app(
+                    act,
+                    list_windows_fn=_list_wins_for_launch,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    spawn_fn=self._app_spawner,
+                    focus_fn=self._window_focuser,
+                )
+                step_rec_l: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": launch_out.ok,
+                    "executed": launch_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": launch_out.blocked_by_emergency_stop,
+                    "tier": launch_out.tier,
+                    "rule_id": launch_out.rule_id,
+                    "message": launch_out.reason,
+                    "launch_result": launch_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": "launch_app_window_verified" if launch_out.ok else launch_out.status,
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                if launch_out.status == "confirmation_required":
+                    confirmation_required = True
+                    confirmation_status = "confirmation_required_not_prompted"
+                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                    confirmation_countdown_ms = launch_out.countdown_ms
+                    step_rec_l["confirmation_required"] = True
+                    step_rec_l["confirmation_status"] = confirmation_status
+                    step_rec_l["confirmation_id"] = confirmation_id
+                    step_rec_l["countdown_ms"] = confirmation_countdown_ms
+                results.append(step_rec_l)
+                if not launch_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if launch_out.status in ("denied", "confirmation_required")
+                        else "launch_app"
+                    )
+                    failed_tier = launch_out.tier
+                    failed_rule_id = launch_out.rule_id
+                    top_status = launch_out.status
+                    top_error_code = launch_out.error_code
+                    top_reason = launch_out.reason
+                    if launch_out.blocked_by_emergency_stop or launch_out.status in ("denied", "confirmation_required"):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                if next_act is not None and not isinstance(next_act, _self_grounding_types):
+                    uia = await ipc.request_uia(max_elements=60)
+                else:
+                    uia = None
                 continue
 
             if isinstance(act, FocusWindowSpec):
@@ -2920,9 +3033,9 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (click/click_text/type_into/scroll_until/read_text/drag/type_text/hotkey/scroll/wait/wait_until/focus_window). "
-                    "Supports zero-coordinate `click_text`, `type_into`, `scroll_until`, and `read_text` (hybrid COM UIA + Windows OCR), SoM `element_id` clicks, conditional "
-                    "`wait_until` polling, and gatekeeper-protected `focus_window` switching. Entire batch is pre-validated before step 1 executes."
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/scroll_until/click_text/type_into/wait_until/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 7 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `scroll_until`, `click_text`, `type_into`, `wait_until`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
                     "minItems": 1,
