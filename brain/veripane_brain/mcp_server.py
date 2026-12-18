@@ -57,6 +57,11 @@ from veripane_brain.verifier import (
 )
 from veripane_brain.vision_brain import LocalVisualGroundingAdapter
 from veripane_brain.voice import VoiceCommander
+from veripane_brain.wait_conditions import (
+    WaitUntilSpec,
+    execute_wait_until,
+    parse_wait_until_spec,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -175,6 +180,33 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
             "properties": {
                 "kind": {"const": "wait"},
                 "ms": {"type": "integer", "minimum": 0, "maximum": 10000},
+            },
+        },
+        {
+            "title": "WaitUntilAction",
+            "type": "object",
+            "required": ["kind", "condition"],
+            "properties": {
+                "kind": {"const": "wait_until"},
+                "condition": {
+                    "type": "string",
+                    "enum": ["window_title", "process_name", "uia_text", "screen_changed", "screen_stable"],
+                },
+                "value": {
+                    "type": "string",
+                    "description": "Target text/pattern (required for window_title, process_name, uia_text).",
+                },
+                "match_mode": {
+                    "type": "string",
+                    "enum": ["contains", "exact", "regex"],
+                    "default": "contains",
+                },
+                "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 30000, "default": 5000},
+                "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
+                "stable_ms": {"type": "integer", "minimum": 50, "maximum": 5000, "default": 250},
+                "min_change_ratio": {"type": "number", "minimum": 0.0005, "maximum": 1.0, "default": 0.005},
+                "max_change_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.003},
+                "negate": {"type": "boolean", "default": False},
             },
         },
     ]
@@ -654,25 +686,30 @@ class VeriPanePluginRuntime:
         prev_f = ipc.frames.peek()
         prev_fid = prev_f.frame_id if prev_f is not None else 0
 
-        await ipc.request_frame()
-        frame = await ipc.frames.wait_next(
-            timeout=2.0, min_frame_id=prev_fid if require_fresh else 0
-        )
-        got_newer = frame is not None and (frame.frame_id > prev_fid or prev_fid == 0)
-        if frame is None and require_fresh:
+        async def _fetch_frame() -> tuple[Any, bool]:
             await ipc.request_frame()
-            frame = await ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
-            got_newer = frame is not None and (frame.frame_id > prev_fid or prev_fid == 0)
-        if frame is None:
-            frame = ipc.frames.peek()
-            got_newer = False
+            f = await ipc.frames.wait_next(
+                timeout=2.0, min_frame_id=prev_fid if require_fresh else 0
+            )
+            newer = f is not None and (f.frame_id > prev_fid or prev_fid == 0)
+            if f is None and require_fresh:
+                await ipc.request_frame()
+                f = await ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
+                newer = f is not None and (f.frame_id > prev_fid or prev_fid == 0)
+            if f is None:
+                f = ipc.frames.peek()
+                newer = False
+            return f, newer
 
-        uia = await ipc.request_uia(max_elements=max_uia)
+        # Run GPU screen capture and COM UIA snapshot concurrently!
+        (frame, got_newer), uia = await asyncio.gather(
+            _fetch_frame(),
+            ipc.request_uia(max_elements=max_uia),
+        )
         uia_sampled_at_ms = int(time.time() * 1000)
         elements = list(uia.elements[:max_uia]) if max_uia > 0 else []
 
         observed_at_ms = int(time.time() * 1000)
-        ms = round((time.perf_counter() - t0) * 1000, 1)
         estop = self._current_emergency_stop()
         if estop is None:
             estop = bool(ipc.emergency_stop)
@@ -743,7 +780,7 @@ class VeriPanePluginRuntime:
                 "visual_grounding_recommended": (max_uia > 0 and interactive_count < 3),
             },
             "frame_meta": frame_meta,
-            "duration_ms": ms,
+            "duration_ms": 0.0,
         }
         if annotate_som:
             out["som_annotated"] = True
@@ -753,7 +790,9 @@ class VeriPanePluginRuntime:
         if include_image and frame is not None:
             if annotate_som and som_marks:
                 try:
-                    som_b64, som_ms = render_som_jpeg_base64(frame.image_base64, som_marks)
+                    som_b64, som_ms = await asyncio.to_thread(
+                        render_som_jpeg_base64, frame.image_base64, som_marks
+                    )
                     out["image_base64"] = som_b64
                     out["mime_type"] = "image/jpeg"
                     out["som_render_ms"] = som_ms
@@ -765,6 +804,9 @@ class VeriPanePluginRuntime:
             else:
                 out["image_base64"] = frame.image_base64
                 out["mime_type"] = frame.mime_type
+
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        out["duration_ms"] = ms
 
         self.audit.record(
             event_type="observe",
@@ -997,9 +1039,62 @@ class VeriPanePluginRuntime:
                 "results": [],
             }
 
-        parsed_actions: list[Action] = []
+        parsed_actions: list[Action | WaitUntilSpec] = []
         resolved_som_meta: list[SomElement | None] = []
         for idx, raw in enumerate(actions):
+            if isinstance(raw, dict) and raw.get("kind") == "wait_until":
+                try:
+                    parsed_actions.append(parse_wait_until_spec(raw, index=idx))
+                    resolved_som_meta.append(None)
+                except ValueError as exc:
+                    reason = str(exc)
+                    ms = round((time.perf_counter() - t0) * 1000, 1)
+                    self.audit.record(
+                        event_type="perform_actions",
+                        tool="desktop_perform_actions",
+                        client_name=grant.client_name if grant else "",
+                        session_id=session_id,
+                        verdict="invalid_input",
+                        ok=False,
+                        duration_ms=ms,
+                        details={
+                            "error_code": "validation_error",
+                            "invalid_index": idx,
+                            "field": f"actions[{idx}]",
+                            "reason": reason,
+                            "requested_count": len(actions),
+                            "checked_count": idx,
+                            "dispatched_count": 0,
+                            "executed_count": 0,
+                            "blocked_count": 0,
+                            "verified_passed_count": 0,
+                            "skipped_count": len(actions),
+                        },
+                    )
+                    return {
+                        "ok": False,
+                        "status": "invalid_input",
+                        "error_code": "validation_error",
+                        "field": f"actions[{idx}]",
+                        "invalid_index": idx,
+                        "failed_phase": "pre_validation",
+                        "failed_step": idx + 1,
+                        "reason": reason,
+                        "aborted_on_deviation": False,
+                        "deviation_kind": "",
+                        "metrics": {},
+                        "requested_count": len(actions),
+                        "checked_count": idx,
+                        "dispatched_count": 0,
+                        "executed_count": 0,
+                        "blocked_count": 0,
+                        "verified_passed_count": 0,
+                        "skipped_count": len(actions),
+                        "duration_ms": ms,
+                        "results": [],
+                    }
+                continue
+
             raw_for_parse = raw
             som_match: SomElement | None = None
             if (
@@ -1181,6 +1276,57 @@ class VeriPanePluginRuntime:
 
         for idx, (raw, act, som_el) in enumerate(zip(actions, parsed_actions, resolved_som_meta)):
             checked_count += 1
+            if isinstance(act, WaitUntilSpec):
+                dispatched_count += 1
+                wait_outcome = await execute_wait_until(
+                    act,
+                    ipc=ipc,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_record_w: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": wait_outcome.matched,
+                    "executed": wait_outcome.matched,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": wait_outcome.blocked_by_emergency_stop,
+                    "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                    "message": wait_outcome.reason,
+                    "wait_result": wait_outcome.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": "wait_until_condition_checked",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_record_w)
+                if not wait_outcome.matched:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "wait_until"
+                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                    top_reason = wait_outcome.reason
+                    if wait_outcome.blocked_by_emergency_stop:
+                        blocked_count += 1
+                        top_status = "blocked_by_emergency_stop"
+                        top_error_code = "emergency_stop_active"
+                    else:
+                        top_status = "wait_timeout"
+                        top_error_code = "wait_until_timeout"
+                    break
+                executed_count += 1
+                # Refresh UIA so any subsequent action in the batch is gated against the latest window!
+                if wait_outcome.last_uia is not None and act.condition == "uia_text":
+                    uia = wait_outcome.last_uia
+                elif idx + 1 < len(parsed_actions):
+                    uia = await ipc.request_uia(max_elements=60)
+                continue
+
             effective_target_text = target_text or (som_el.name if som_el is not None else "")
             decision = self.gatekeeper.evaluate(
                 action=act,
@@ -1343,13 +1489,20 @@ class VeriPanePluginRuntime:
 
             if should_verify:
                 await asyncio.sleep(0.18)
-                await ipc.request_frame()
-                af = await ipc.frames.wait_next(timeout=1.5, min_frame_id=before_fid)
-                if af is None:
-                    # Item #13: Retry capture once; NEVER silently pass with stale/missing frame!
+
+                async def _fetch_after_frame():
                     await ipc.request_frame()
-                    af = await ipc.frames.wait_next(timeout=1.5, min_frame_id=before_fid)
-                after_uia = await ipc.request_uia(max_elements=40)
+                    f = await ipc.frames.wait_next(timeout=1.5, min_frame_id=before_fid)
+                    if f is None:
+                        # Item #13: Retry capture once; NEVER silently pass with stale/missing frame!
+                        await ipc.request_frame()
+                        f = await ipc.frames.wait_next(timeout=1.5, min_frame_id=before_fid)
+                    return f
+
+                af, after_uia = await asyncio.gather(
+                    _fetch_after_frame(),
+                    ipc.request_uia(max_elements=40),
+                )
                 vrep = verifier.verify(
                     action=act,
                     before_fg=before_fg,
@@ -1964,8 +2117,9 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (click/drag/type_text/hotkey/scroll/wait). "
-                    "Entire batch is pre-validated before step 1 executes."
+                    "Non-empty list of normalized [0,1000] actions (click/drag/type_text/hotkey/scroll/wait/wait_until). "
+                    "Supports zero-coordinate `element_id` from `screen_observe(annotate_som=True)` and conditional "
+                    "`wait_until` polling. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
                     "minItems": 1,

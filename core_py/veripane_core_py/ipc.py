@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+from concurrent.futures import ThreadPoolExecutor
 import http
 import json
 import logging
@@ -91,6 +92,7 @@ class CoreEngineServer:
         self._capture_stop = threading.Event()
         self._force_frame = threading.Event()
         self._capture_thread: threading.Thread | None = None
+        self._uia_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="veripane-uia")
         self.bound_port: int = config.port
 
     async def start(self) -> int:
@@ -150,6 +152,7 @@ class CoreEngineServer:
 
         self.overlay.shutdown()
         self.safety.stop_hooks()
+        self._uia_executor.shutdown(wait=False)
 
     def _on_safety_signal_from_thread(self, sig: SafetySignal) -> None:
         if self._loop is None or self._loop.is_closed():
@@ -209,10 +212,41 @@ class CoreEngineServer:
             }
             await ws.send(json.dumps(hello))
 
-            async for raw in ws:
-                if not isinstance(raw, str):
-                    continue
-                await self._dispatch_command(ws, raw)
+            action_lock = asyncio.Lock()
+            in_flight: set[asyncio.Task[None]] = set()
+
+            async def _run_serialized(msg: str) -> None:
+                async with action_lock:
+                    await self._dispatch_command(ws, msg)
+
+            def _spawn(coro: Any) -> None:
+                t = asyncio.create_task(coro)
+                in_flight.add(t)
+                t.add_done_callback(in_flight.discard)
+
+            try:
+                async for raw in ws:
+                    if not isinstance(raw, str):
+                        continue
+                    # Fast-peek command type so read-only queries (frame/uia/crop/ping) and
+                    # emergency_stop never stall behind slow UIA walks or action execution.
+                    msg_type = ""
+                    try:
+                        parsed_peek = json.loads(raw)
+                        if isinstance(parsed_peek, dict):
+                            msg_type = str(parsed_peek.get("type", ""))
+                    except Exception:
+                        msg_type = ""
+                    if msg_type in ("ping", "request_frame", "request_uia", "request_crop", "emergency_stop"):
+                        _spawn(self._dispatch_command(ws, raw))
+                    else:
+                        _spawn(_run_serialized(raw))
+            finally:
+                for t in list(in_flight):
+                    if not t.done():
+                        t.cancel()
+                if in_flight:
+                    await asyncio.gather(*in_flight, return_exceptions=True)
         except Exception as exc:
             logger.debug("IPC client disconnected: %s", exc)
         finally:
@@ -319,7 +353,10 @@ class CoreEngineServer:
 
         if isinstance(cmd, RequestUiaCommand):
             limit = 80 if cmd.max_elements is None else max(0, min(200, int(cmd.max_elements)))
-            fg, elements = await asyncio.to_thread(capture_uia_snapshot, self.monitor, limit)
+            loop = asyncio.get_running_loop()
+            fg, elements = await loop.run_in_executor(
+                self._uia_executor, capture_uia_snapshot, self.monitor, limit
+            )
             await self._safe_send(
                 ws,
                 json.dumps(

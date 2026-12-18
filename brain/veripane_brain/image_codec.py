@@ -242,23 +242,20 @@ def _encode_png_pure_python(rgb: np.ndarray) -> bytes:
     )
 
 
-def _encode_gdiplus(rgb: np.ndarray, *, fmt: str, quality: int = 80) -> bytes:
+def _encode_gdiplus_bgra(bgra: np.ndarray, *, fmt: str, quality: int = 80) -> bytes:
+    """Encodes a contiguous HxWx4 uint8 BGRA array directly via Windows GDI+ (zero channel swap)."""
     if not _ensure_gdiplus():
         raise RuntimeError("Windows GDI+ is not available")
-    arr = as_rgb_array(rgb)
-    h, w, _ = arr.shape
-    bgra = np.empty((h, w, 4), dtype=np.uint8)
-    bgra[:, :, 0] = arr[:, :, 2]
-    bgra[:, :, 1] = arr[:, :, 1]
-    bgra[:, :, 2] = arr[:, :, 0]
-    bgra[:, :, 3] = 255
-    bgra = np.ascontiguousarray(bgra)
+    if bgra.ndim != 3 or bgra.shape[2] != 4:
+        raise ValueError(f"Expected HxWx4 BGRA array, got shape {bgra.shape}")
+    buf = np.ascontiguousarray(bgra, dtype=np.uint8)
+    h, w, _ = buf.shape
 
     bmp = ctypes.c_void_p()
     stream = ctypes.c_void_p()
     try:
         st = _gdiplus.GdipCreateBitmapFromScan0(
-            w, h, w * 4, _PIXEL_FORMAT_32BPP_ARGB, bgra.ctypes.data, ctypes.byref(bmp)
+            w, h, w * 4, _PIXEL_FORMAT_32BPP_ARGB, buf.ctypes.data, ctypes.byref(bmp)
         )
         if st != 0 or not bmp.value:
             raise RuntimeError(f"GdipCreateBitmapFromScan0 failed (status={st})")
@@ -298,7 +295,19 @@ def _encode_gdiplus(rgb: np.ndarray, *, fmt: str, quality: int = 80) -> bytes:
         _release_com(stream)
 
 
-def _decode_gdiplus(raw_bytes: bytes) -> np.ndarray:
+def _encode_gdiplus(rgb: np.ndarray, *, fmt: str, quality: int = 80) -> bytes:
+    if not _ensure_gdiplus():
+        raise RuntimeError("Windows GDI+ is not available")
+    arr = as_rgb_array(rgb)
+    h, w, _ = arr.shape
+    bgra = np.empty((h, w, 4), dtype=np.uint8)
+    bgra[:, :, :3] = arr[:, :, ::-1]
+    bgra[:, :, 3] = 255
+    return _encode_gdiplus_bgra(bgra, fmt=fmt, quality=quality)
+
+
+def _decode_gdiplus_bgra(raw_bytes: bytes) -> np.ndarray:
+    """Decodes JPEG/PNG directly into a writable contiguous HxWx4 BGRA numpy array via GDI+."""
     if not raw_bytes or len(raw_bytes) < 8:
         raise ValueError("Empty or truncated image bytes")
     if not _ensure_gdiplus():
@@ -326,11 +335,12 @@ def _decode_gdiplus(raw_bytes: bytes) -> np.ndarray:
         h = wintypes.UINT()
         _gdiplus.GdipGetImageWidth(bmp, ctypes.byref(w))
         _gdiplus.GdipGetImageHeight(bmp, ctypes.byref(h))
-        if w.value == 0 or h.value == 0:
+        wi, hi = int(w.value), int(h.value)
+        if wi == 0 or hi == 0:
             raise ValueError("Decoded image has zero dimension")
 
         bdata = _BitmapData()
-        rc = _RectI(0, 0, int(w.value), int(h.value))
+        rc = _RectI(0, 0, wi, hi)
         st_lock = _gdiplus.GdipBitmapLockBits(
             bmp, ctypes.byref(rc), _IMAGE_LOCK_MODE_READ, _PIXEL_FORMAT_32BPP_ARGB, ctypes.byref(bdata)
         )
@@ -338,20 +348,47 @@ def _decode_gdiplus(raw_bytes: bytes) -> np.ndarray:
             raise ValueError(f"GdipBitmapLockBits failed (status={st_lock})")
         try:
             stride = int(bdata.Stride)
+            row_bytes = wi * 4
+            if stride == row_bytes:
+                # Single fast memcpy straight into writable contiguous BGRA buffer!
+                out = np.empty((hi, wi, 4), dtype=np.uint8)
+                ctypes.memmove(out.ctypes.data, bdata.Scan0, hi * row_bytes)
+                return out
             abs_stride = abs(stride)
-            raw_buf = ctypes.string_at(bdata.Scan0, abs_stride * int(h.value))
+            raw_buf = ctypes.string_at(bdata.Scan0, abs_stride * hi)
         finally:
             _gdiplus.GdipBitmapUnlockBits(bmp, ctypes.byref(bdata))
 
-        rows = np.frombuffer(raw_buf, dtype=np.uint8).reshape((int(h.value), abs_stride))
+        rows = np.frombuffer(raw_buf, dtype=np.uint8).reshape((hi, abs_stride))
         if stride < 0:
             rows = rows[::-1]
-        bgra = rows[:, : int(w.value) * 4].reshape((int(h.value), int(w.value), 4))
-        return np.ascontiguousarray(bgra[:, :, [2, 1, 0]])
+        return np.ascontiguousarray(rows[:, :row_bytes].reshape((hi, wi, 4)))
     finally:
         if bmp.value:
             _gdiplus.GdipDisposeImage(bmp)
         _release_com(stream)
+
+
+def _decode_gdiplus(raw_bytes: bytes) -> np.ndarray:
+    bgra = _decode_gdiplus_bgra(raw_bytes)
+    return np.ascontiguousarray(bgra[:, :, 2::-1])
+
+
+def decode_image_bgra(raw_bytes: bytes) -> np.ndarray | None:
+    """Fast native BGRA decode on Windows GDI+; returns None when GDI+ is unavailable."""
+    if not raw_bytes or len(raw_bytes) < 8:
+        raise ValueError("Empty or truncated image bytes")
+    if not _HAS_PIL and _ensure_gdiplus():
+        return _decode_gdiplus_bgra(raw_bytes)
+    return None
+
+
+def encode_jpeg_bgra(bgra: np.ndarray, quality: int = 80) -> bytes:
+    """Fast native BGRA JPEG encode on Windows GDI+ (falls back to RGB path elsewhere)."""
+    q = max(10, min(100, int(quality)))
+    if not _HAS_PIL and _ensure_gdiplus():
+        return _encode_gdiplus_bgra(bgra, fmt="jpeg", quality=q)
+    return encode_jpeg_rgb(np.ascontiguousarray(bgra[:, :, 2::-1]), quality=q)
 
 
 def encode_jpeg_rgb(rgb: Any, quality: int = 80) -> bytes:

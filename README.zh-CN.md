@@ -44,8 +44,8 @@
 **VeriPane for Windows** 专为外部编码智能体（**Claude Code / Codex / Cursor / Antigravity / 甜豆**）与本机桌面自动化打造：
 
 - **毫秒级 Windows 底层引擎**：纯 `ctypes` 直调 DirectX 11 **DXGI Desktop Duplication**（`d3d11.dll` + `dxgi.dll`，3440×1440 带鱼屏严格 100% 脏帧截屏+JPEG 仅 **10.37 ms p50**）、**4.37 ms** `SendInput` 点击、**17.72 ms/步**（~56 步/秒）完整本地控制环；同时保留 `core/` 目录 ~1.2 MB 原生 Rust 引擎（GitHub Actions `windows-latest` CI 验证）。
-- **SAC 免疫离线语音 + 任意自然语言规划**：纯 `numpy` + `onnxruntime` 运行 **SenseVoiceSmall int8 ONNX** 离线语音识别（单句 **41–197 ms**，无未签名 `ctranslate2`），配合通用自然语言与中文口语算术规划器（25 种口语/省略/倒装/填充词说法实测 **23/25 = 92.0%**）、离线语音三件套端到端 **2.94–4.21 秒**、执行中喊停 **42.5–45.2 ms** 触发急停。
-- **单次 IPC COM UIA + 视觉 Set-of-Mark（SoM）按编号点击**：线程复用单次 IPC **`IUIAutomation`**（`TreeScope_Subtree`，计算器 37 控件仅 **9.80 ms p50**，提速 **4.38×**）+ 零 Pillow **视觉 Set-of-Mark（`annotate_som=True`，12.97 ms）**，支持外部 AI 直接按 **`element_id`** 点击（零坐标幻觉、自动把控件名送入 Tier-2/3 安全闸门、窗口切走防误点拦截）+ 动作前防漏填模拟，已累计通过 **8 款未预设软件**真机验证。
+- **SAC 免疫离线语音 + 任意自然语言规划**：纯 `numpy` + `onnxruntime` 运行 **SenseVoiceSmall int8 ONNX** 离线语音识别（单句 **41–197 ms**，无未签名 `ctranslate2`），配合通用自然语言与中文口语算术规划器（25 种口语/省略/倒装/填充词说法实测 **25/25 = 100.0%**）、离线语音三件套端到端 **2.94–4.21 秒**、执行中喊停 **42.5–45.2 ms** 触发急停。
+- **并发观屏 + 零通道转换视觉 SoM + 条件智能等待（`wait_until`）**：GPU 截屏与单次 IPC COM **`IUIAutomation`**（`TreeScope_Subtree`，计算器 **9.80 ms p50**，提速 **4.38×**）全并发执行 + 零通道交换 BGRA **视觉 Set-of-Mark（`annotate_som=True`，6.21 ms p50 — 提速 2.07×；完整观屏 28.61 ms p50）**，支持按 **`element_id`** 零坐标点击，并可在单次 `desktop_perform_actions` 批处理内直接串联条件等待 **`wait_until`**（`uia_text` / `window_title` / `process_name` / `screen_changed` / `screen_stable`），彻底淘汰盲目 `sleep`，每次轮询实时检查硬件 `EMERGENCY_STOP`。
 - **四级安全授权与硬件急停**：独立线程挂载 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 钩子，通过 `LLMHF_INJECTED` / `LLKHF_INJECTED` 精准区分人手介入与 AI 注入，支持物理鼠标移动、双击 `Esc` 与单按 **`F8`** 备用急停（`4.18 ms` 本机熔断、`0.15 ms` F8 触发，自动释放修饰键）；远程 `safety_reset` 永久拒绝，仅本机用户可通过桌面悬浮条确认复位。
 - **原生免疫 Windows 智能应用控制（SAC）**：全链路只调用微软签名系统 DLL（`d3d11.dll`、`dxgi.dll`、`gdiplus.dll`、`gdi32.dll`、`user32.dll`、`ole32.dll`、`UIAutomationCore.dll`、`winmm.dll`），**无需关闭智能应用控制**，不依赖未签名 `.pyd` 或 `.exe`。
 

@@ -329,9 +329,9 @@ _LOCAL_READONLY_HINT_RX = re.compile(
     re.IGNORECASE,
 )
 
-_NOTEPAD_APP_RX = re.compile(r"(?:记事本|notepad|备忘录|文本文档)", re.IGNORECASE)
+_NOTEPAD_APP_RX = re.compile(r"(?:记事本|notepad|备忘录|文本文档|新建文档|新文档)", re.IGNORECASE)
 _NOTEPAD_IMPLICIT_RX = re.compile(
-    r"(?:记一下|记一句|记句|记一段|记下来|记一笔|留一句|留句|留段话|写个备忘|备忘一下|记录一下|帮我记|给我记|随手记|jot\s+down|note\s+down|take\s+a\s+note)",
+    r"(?:记一下|记一句|记句|记一段|记下来|记一笔|留一句|留句|留段话|写个备忘|备忘一下|记录一下|记录|帮我记|给我记|随手记|jot\s+down|note\s+down|take\s+a\s+note)",
     re.IGNORECASE,
 )
 _EDGE_APP_RX = re.compile(r"(?:edge|浏览器|网页|必应|bing|百度|谷歌|google|上网|网上)", re.IGNORECASE)
@@ -434,7 +434,7 @@ def _extract_notepad_content(mc: str, spans: dict[str, str]) -> str:
 
     # Direct verb extraction ("记事本里写一句 X", "记一下 X", "记一句 X", "随手记句 X", "写入 X", "打字 X", "jot down X")
     m_verb = re.search(
-        r"(?:写入并读回|写入|写进|写下|写个|写一句|写句|写一段|写|输入|打一句|打字|记一下|记一句|记句|记一段|记下来|记一笔|记录一下|留一句|留句|留段话|写个备忘|备忘一下|帮我记|给我记|随手记|jot\s+down|note\s+down|take\s+a\s+note|write|type)\s*(?:入|进|下|个|一句|句|一段|一下)?\s*(.+)$",
+        r"(?:写入并读回|写入|写进|写下|写个|写一句|写句|写一段|写|输入|打一句|打字|记一下|记一句|记句|记一段|记下来|记一笔|记录一下|记录|留一句|留句|留段话|写个备忘|备忘一下|帮我记|给我记|随手记|jot\s+down|note\s+down|take\s+a\s+note|write|type)\s*(?:入|进|下|个|一句|句|一段|一下)?\s*(.+)$",
         full,
         re.IGNORECASE,
     )
