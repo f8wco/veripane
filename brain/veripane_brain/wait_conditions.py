@@ -23,6 +23,7 @@ VALID_WAIT_CONDITIONS = frozenset(
         "window_title",
         "process_name",
         "uia_text",
+        "ocr_text",
         "screen_changed",
         "screen_stable",
     }
@@ -103,7 +104,7 @@ def parse_wait_until_spec(raw: dict[str, Any], *, index: int = 0) -> WaitUntilSp
         value = ""
     if not isinstance(value, str):
         raise ValueError(f"Validation failed at '{prefix}.value': must be a string")
-    if cond in ("window_title", "process_name", "uia_text") and not value.strip():
+    if cond in ("window_title", "process_name", "uia_text", "ocr_text") and not value.strip():
         raise ValueError(
             f"Validation failed at '{prefix}.value': non-empty string required for condition='{cond}'"
         )
@@ -228,6 +229,7 @@ async def execute_wait_until(
     ipc: Any,
     is_emergency_stopped: Callable[[], bool],
     max_uia: int = 80,
+    ocr_fn: Callable[[str], Any] | None = None,
 ) -> WaitUntilOutcome:
     """Polls `spec` until matched, timeout, or immediate `EMERGENCY_STOP`."""
     t0 = time.perf_counter()
@@ -299,6 +301,24 @@ async def execute_wait_until(
                 if matched_text is not None:
                     raw_match = True
                     last_observed["matched_element"] = matched_text
+        elif spec.condition == "ocr_text":
+            fid, cur_b64 = await _capture_fresh_frame_b64(ipc, timeout_sec=0.8)
+            last_observed = {"frame_id": fid, "ocr_box_count": 0}
+            if cur_b64 and ocr_fn is not None:
+                ocr_res = await asyncio.to_thread(ocr_fn, cur_b64)
+                boxes = getattr(ocr_res, "boxes", None) or []
+                last_observed["ocr_ok"] = bool(getattr(ocr_res, "ok", False))
+                last_observed["ocr_box_count"] = len(boxes)
+                last_observed["ocr_ms"] = getattr(ocr_res, "elapsed_ms", 0.0)
+                if getattr(ocr_res, "error", ""):
+                    last_observed["ocr_error"] = str(ocr_res.error)
+                for b in boxes:
+                    txt = str(getattr(b, "text", "") or "")
+                    if txt and _text_matches(txt, spec):
+                        raw_match = True
+                        last_observed["matched_ocr_text"] = txt
+                        last_observed["matched_bbox_norm"] = list(getattr(b, "bbox_norm", ()))
+                        break
         elif spec.condition == "screen_changed":
             fid, cur_b64 = await _capture_fresh_frame_b64(ipc, timeout_sec=0.8)
             ratio = 0.0

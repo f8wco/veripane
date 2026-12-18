@@ -158,6 +158,27 @@ def run_doctor() -> dict[str, Any]:
     except Exception as exc:
         checks.append({"name": "windows_uia", "ok": False, "detail": str(exc)})
 
+    # 4b. Offline Windows.Media.Ocr readiness (<0.1ms DLL check, SAC-safe)
+    try:
+        from veripane_brain.win_ocr import is_windows_ocr_dll_present
+
+        ocr_present = is_windows_ocr_dll_present()
+        checks.append(
+            {
+                "name": "windows_ocr",
+                "ok": True,  # Optional fallback; UIA+Vision works even without WinRT OCR
+                "available": ocr_present,
+                "engine": "Windows.Media.Ocr" if ocr_present else "unavailable",
+                "detail": (
+                    "Microsoft-signed Windows.Media.Ocr.dll ready (offline zero-UIA hybrid OCR fallback)"
+                    if ocr_present
+                    else "Windows.Media.Ocr.dll not present on this platform (UIA + VLM still available)"
+                ),
+            }
+        )
+    except Exception as exc:
+        checks.append({"name": "windows_ocr", "ok": True, "available": False, "detail": str(exc)})
+
     # 5. Secrets & Model Providers (redacted booleans ONLY)
     sec = inspect_secret_readiness(ROOT)
     ollama = _probe_ollama()

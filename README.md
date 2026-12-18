@@ -5,7 +5,7 @@
 # VeriPane for Windows
 
 **Verified Windows-native Computer-Use MCP Plugin & Desktop Agent** *(formerly Skydive)*.  
-**10.4 ms DXGI capture · 4.4 ms SendInput clicks · 17.7 ms control loop · 20/20 3-app stability (2.52 s p50) · Offline Voice (2.9–4.2 s E2E) · Smart App Control Ready.**
+**10.4 ms DXGI capture · 4.4 ms SendInput clicks · 1.62 s warm 3-app E2E · 134 ms Calculator UIA · Offline Dual-Polarity Windows OCR (33.6 ms) · Smart App Control Ready.**
 
 <p>
   <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
@@ -45,7 +45,7 @@ Most computer-use agents either lock you to macOS and a \$100+/mo subscription, 
 
 - **Millisecond Windows Core**: Pure-`ctypes` DirectX 11 **DXGI Desktop Duplication** (`d3d11.dll` + `dxgi.dll`, **10.37 ms p50** strictly dirty-frame `3440×1440 → 1280×536` JPEG), **4.37 ms** `SendInput` clicks, and **17.72 ms/step** (~56 steps/s) full local control loops — plus a companion ~1.2 MB native Rust engine in `core/` (CI-verified on `windows-latest`).
 - **Offline SAC-Safe Voice & Natural-Language Planning**: Pure `numpy` + `onnxruntime` **SenseVoiceSmall int8 ONNX** offline STT (`41–197 ms`/utterance, zero `ctranslate2` unsigned binaries) paired with a general NL intent/spoken-math planner (**25/25 = 100.0%** across colloquial, omitted, inverted, filler-heavy & spoken Chinese math phrasings), **2.94–4.21 s** voice-to-3-app E2E, and **42.5–45.2 ms** mid-execution voice-stop trigger.
-- **Parallel Observation, Visual Set-of-Mark (SoM) & Conditional `wait_until`**: Concurrent GPU capture + single-IPC COM **`IUIAutomation`** (`TreeScope_Subtree`, **9.80 ms p50** on Calculator — **4.38× faster**) + zero-channel-swap BGRA **Visual Set-of-Mark (`annotate_som=True`, 6.21 ms p50 — 2.07× faster; full `screen_observe` 28.61 ms p50)** letting AI clients click directly by **`element_id`** and chain deterministic **`wait_until`** (`uia_text` / `window_title` / `process_name` / `screen_changed` / `screen_stable`) right inside `desktop_perform_actions` — eliminating blind sleeps while re-checking `EMERGENCY_STOP` every poll tick.
+- **Parallel Observation, Hybrid `UIA + Offline Windows OCR` Set-of-Mark & Conditional `wait_until`**: Concurrent GPU capture + single-IPC COM **`IUIAutomation`** (`TreeScope_Subtree`, **9.80 ms p50** on Calculator — **4.38× faster**) + automatic native-resolution **Dual-Polarity `Windows.Media.Ocr`** fallback (**33.6 ms** warm, zero API keys, reads both dark-on-light text and white-on-blue/red CTA buttons on zero-UIA Canvas/Game/Store/PDF apps while keeping Tier-2/3 safety gating active!) + zero-swap BGRA **Set-of-Mark (`6.21 ms` p50)** + deterministic **`wait_until`** (`uia_text` / `ocr_text` / `window_title` / `process_name` / `screen_changed` / `screen_stable`).
 - **4-Tier Authorization & Hardware Override**: Independent `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks detect physical mouse movement, double-`Esc`, and single-press **`F8`** backup hotkey via `LLMHF_INJECTED` / `LLKHF_INJECTED` (`4.18 ms` local halt, `0.15 ms` F8 trip, auto-releasing held modifiers). Remote `safety_reset` is permanently rejected; only the host user can re-arm via the desktop HUD pill (`WDA_EXCLUDEFROMCAPTURE` + Tier-3 blacklisted).
 - **100% Windows Smart App Control Resilient**: Runs using **only Microsoft-signed Windows system DLLs** (`d3d11.dll`, `dxgi.dll`, `gdiplus.dll`, `gdi32.dll`, `user32.dll`, `ole32.dll`, `UIAutomationCore.dll`, `winmm.dll`) — zero unsigned `.exe` or `.pyd` dependencies required.
 

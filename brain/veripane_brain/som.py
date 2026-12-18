@@ -206,6 +206,7 @@ class SomElement:
     is_enabled: bool
     interactive: bool
     foreground_hwnd: int = 0
+    source: str = "com_uia"
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
@@ -214,11 +215,12 @@ class SomElement:
 def build_som_elements(
     elements: list[UiaElementInfo],
     *,
+    ocr_elements: list[UiaElementInfo] | None = None,
     foreground_hwnd: int = 0,
     max_marks: int = 60,
     interactive_only: bool = False,
 ) -> list[SomElement]:
-    """Selects, prioritizes, deduplicates, and assigns 1-based Set-of-Mark IDs to UIA elements."""
+    """Selects, prioritizes, deduplicates, and assigns 1-based Set-of-Mark IDs to UIA + OCR elements."""
     ranked: list[tuple[int, UiaElementInfo]] = []
     for el in elements:
         x1, y1, x2, y2 = el.bbox_norm
@@ -264,8 +266,45 @@ def build_som_elements(
                 is_enabled=el.is_enabled,
                 interactive=(el.is_enabled and el.control_type in _INTERACTIVE_TYPES),
                 foreground_hwnd=int(foreground_hwnd),
+                source="com_uia",
             )
         )
+
+    # Fuse non-overlapping Windows OCR elements (crucial for zero-UIA Canvas/Games/Store/PDFs)
+    if ocr_elements and len(marks) < max_marks:
+        uia_boxes = [m for m in marks if (m.name or "").strip()]
+        ocr_sorted = sorted(ocr_elements, key=lambda e: (e.bbox_norm[1], e.bbox_norm[0]))
+        for el in ocr_sorted:
+            if len(marks) >= max_marks:
+                break
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2 or not (el.name or "").strip():
+                continue
+            cx = max(0, min(1000, (x1 + x2) // 2))
+            cy = max(0, min(1000, (y1 + y2) // 2))
+            # Skip OCR boxes already covered by an existing named UIA element at the same spot
+            covered = False
+            for m in uia_boxes:
+                mx1, my1, mx2, my2 = m.bbox_norm
+                if mx1 <= cx <= mx2 and my1 <= cy <= my2:
+                    covered = True
+                    break
+            if covered:
+                continue
+            marks.append(
+                SomElement(
+                    element_id=len(marks) + 1,
+                    name=el.name,
+                    control_type=el.control_type or "OcrText",
+                    automation_id=el.automation_id or "win_ocr",
+                    bbox_norm=(int(x1), int(y1), int(x2), int(y2)),
+                    center_norm=(cx, cy),
+                    is_enabled=True,
+                    interactive=True,
+                    foreground_hwnd=int(foreground_hwnd),
+                    source="win_ocr",
+                )
+            )
     return marks
 
 

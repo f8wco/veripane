@@ -656,17 +656,27 @@ class CrossAppOrchestrator:
                     if isinstance(act, HotkeyAction) and act.keys in (["alt", "1"], ["alt", "2"]):
                         await asyncio.sleep(0.18)
 
-                # Tight event-driven UIA poll (35ms intervals, max_elements=50 instead of 140)
+                # Tight event-driven UIA poll (20ms intervals, max_elements=50; supports Win11 ApplicationFrameHost)
                 prev_read = ""
                 stable_hits = 0
                 poll_end = time.perf_counter() + 0.65
                 while time.perf_counter() < poll_end:
-                    await asyncio.sleep(0.035)
+                    await asyncio.sleep(0.018)
                     uia_snap = await self.ipc.request_uia(max_elements=50)
                     uia_count = len(uia_snap.elements)
-                    if uia_snap.foreground and "calculator" not in uia_snap.foreground.process_name.lower():
-                        w32["focus_window"](hwnd)
-                        continue
+                    if uia_snap.foreground:
+                        fg_proc_l = (uia_snap.foreground.process_name or "").lower()
+                        fg_title_l = (uia_snap.foreground.window_title or "").lower()
+                        is_calc_fg = (
+                            "calculator" in fg_proc_l
+                            or (
+                                "applicationframehost" in fg_proc_l
+                                and ("calculator" in fg_title_l or "计算器" in fg_title_l)
+                            )
+                        )
+                        if not is_calc_fg:
+                            w32["focus_window"](hwnd)
+                            continue
                     cur_read = parse_calculator_display_number(uia_snap.elements)
                     if cur_read:
                         result_val = cur_read
@@ -851,7 +861,7 @@ class CrossAppOrchestrator:
 
                     if w32["write_clipboard_text"](content):
                         res_paste = await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "v"]))
-                        await asyncio.sleep(0.055)
+                        await asyncio.sleep(0.050 if attempt == 1 else 0.065)
                         if res_paste.blocked_by_emergency_stop:
                             return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason=res_paste.message)
                     else:
@@ -864,7 +874,7 @@ class CrossAppOrchestrator:
                     while time.perf_counter() < save_deadline:
                         if self.ipc.emergency_stop:
                             break
-                        await asyncio.sleep(0.020)
+                        await asyncio.sleep(0.015)
                         try:
                             cur = temp_file.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
                             if cur:
@@ -1005,7 +1015,7 @@ class CrossAppOrchestrator:
                 blank_e = w32["find_visible_windows"](title_substr="about:blank", process_name="msedge.exe")
                 if blank_e:
                     return blank_e[0]
-                await asyncio.sleep(0.04)
+                await asyncio.sleep(0.020)
             return None
 
         proc: subprocess.Popen | None = None
@@ -1047,7 +1057,7 @@ class CrossAppOrchestrator:
                 focus_recoveries += 1
             if self.ipc.emergency_stop:
                 return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", auth_tier=AuthTier.TIER_1_SESSION_GRANT.value, blocked_reason="EMERGENCY_STOP triggered during Edge focus")
-            # Brief Chromium renderer/omnibox settle so first Ctrl+L never drops
+            # Brief Chromium renderer/omnibox settle so first Ctrl+L never drops (20/20 verified)
             await asyncio.sleep(0.16)
 
             rc = w32["get_window_rect"](hwnd)
@@ -1098,12 +1108,12 @@ class CrossAppOrchestrator:
                 )
                 if not ok_l:
                     return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted" if self.ipc.emergency_stop else path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="aborted" if self.ipc.emergency_stop else "blocked", auth_tier=tier_l, blocked_reason=msg_l)
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.05 if attempt == 1 else 0.07)
 
                 prev_clip = w32["read_clipboard_text"]()
                 if w32["write_clipboard_text"](query):
                     res_v = await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "v"]))
-                    await asyncio.sleep(0.06)
+                    await asyncio.sleep(0.055 if attempt == 1 else 0.07)
                     if res_v.blocked_by_emergency_stop:
                         if prev_clip:
                             w32["write_clipboard_text"](prev_clip)
@@ -1132,7 +1142,7 @@ class CrossAppOrchestrator:
                         if is_edge_search_verified(initial_title, final_title, query):
                             navigated = True
                             break
-                    await asyncio.sleep(0.08)
+                    await asyncio.sleep(0.025)
 
                 if navigated or self.ipc.emergency_stop:
                     break
@@ -1181,14 +1191,14 @@ class CrossAppOrchestrator:
             if hwnd is not None and w32 is not None:
                 try:
                     w32["post_close_window"](hwnd)
-                    close_dl = time.perf_counter() + 0.6
+                    close_dl = time.perf_counter() + 0.12
                     while time.perf_counter() < close_dl and w32["is_window_alive"](hwnd):
-                        await asyncio.sleep(0.03)
+                        await asyncio.sleep(0.015)
                 except Exception:
                     pass
             if proc is not None and proc.poll() is None:
                 try:
-                    proc.wait(timeout=0.4)
+                    proc.wait(timeout=0.05)
                 except Exception:
                     pass
 

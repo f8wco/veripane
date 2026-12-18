@@ -62,6 +62,7 @@ from veripane_brain.wait_conditions import (
     execute_wait_until,
     parse_wait_until_spec,
 )
+from veripane_brain.win_ocr import WinOcrEngine, ocr_boxes_to_uia_elements
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +87,27 @@ _APP_PROCESS_ALIASES: dict[str, set[str]] = {
 }
 
 _CALCULATOR_TITLE_HINTS = ("calculator", "计算器")
+
+_WINDOW_CHROME_NAMES = frozenset(
+    {
+        "minimize",
+        "maximize",
+        "close",
+        "restore",
+        "system",
+        "application",
+        "最小化",
+        "最大化",
+        "关闭",
+        "还原",
+        "向下还原",
+        "系统",
+        "应用程序",
+    }
+)
+_WINDOW_CHROME_AUTO_IDS = frozenset(
+    {"Minimize", "Maximize", "Close", "Restore", "Minimize-Restore", "TitleBar", "MenuBar"}
+)
 
 _INTERACTIVE_UIA_TYPES = frozenset(
     {
@@ -190,11 +212,11 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "kind": {"const": "wait_until"},
                 "condition": {
                     "type": "string",
-                    "enum": ["window_title", "process_name", "uia_text", "screen_changed", "screen_stable"],
+                    "enum": ["window_title", "process_name", "uia_text", "ocr_text", "screen_changed", "screen_stable"],
                 },
                 "value": {
                     "type": "string",
-                    "description": "Target text/pattern (required for window_title, process_name, uia_text).",
+                    "description": "Target text/pattern (required for window_title, process_name, uia_text, ocr_text).",
                 },
                 "match_mode": {
                     "type": "string",
@@ -331,6 +353,7 @@ class VeriPanePluginRuntime:
         audit_log_path: str | Path | None = None,
         memory_path: str | Path | None = None,
         consent_handler: ConsentHandler | None = None,
+        ocr_engine: Any | None = None,
     ) -> None:
         self.config = config
         self.embedded_core = embedded_core
@@ -350,6 +373,7 @@ class VeriPanePluginRuntime:
         self.auth = AuthorizationManager()
         self.gatekeeper = PreActionGatekeeper(config.safety, auth_manager=self.auth)
         self.voice = VoiceCommander()
+        self._win_ocr: Any = ocr_engine if ocr_engine is not None else WinOcrEngine()
 
         self._embedded_server: Any = None
         self._ipc: CoreIpcClient | None = None
@@ -480,6 +504,11 @@ class VeriPanePluginRuntime:
         if self._embedded_server is not None:
             await self._embedded_server.stop()
             self._embedded_server = None
+        if hasattr(self._win_ocr, "close"):
+            try:
+                self._win_ocr.close()
+            except Exception:
+                pass
         self._orchestrator = None
 
     # ---- Tool implementations (also callable directly in Python tests) ----
@@ -668,6 +697,7 @@ class VeriPanePluginRuntime:
         max_uia: int = 80,
         require_fresh: bool = True,
         annotate_som: bool = False,
+        include_ocr: str = "auto",
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         if not isinstance(max_uia, int) or isinstance(max_uia, bool) or max_uia < 0 or max_uia > 200:
@@ -679,6 +709,17 @@ class VeriPanePluginRuntime:
                 "field": "max_uia",
                 "allowed_range": [0, 200],
                 "reason": f"max_uia must be an integer between 0 and 200, got {max_uia!r}",
+                "duration_ms": ms,
+            }
+        if include_ocr not in ("auto", "always", "never"):
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            return {
+                "ok": False,
+                "status": "invalid_input",
+                "error_code": "invalid_include_ocr",
+                "field": "include_ocr",
+                "allowed_values": ["auto", "always", "never"],
+                "reason": f"include_ocr must be one of ['auto', 'always', 'never'], got {include_ocr!r}",
                 "duration_ms": ms,
             }
 
@@ -743,16 +784,69 @@ class VeriPanePluginRuntime:
             for e in elements
             if e.is_enabled and e.control_type in _INTERACTIVE_UIA_TYPES and bool(e.name.strip())
         )
+        content_interactive_count = sum(
+            1
+            for e in elements
+            if e.is_enabled
+            and e.control_type in _INTERACTIVE_UIA_TYPES
+            and bool(e.name.strip())
+            and e.name.strip().lower() not in _WINDOW_CHROME_NAMES
+            and e.automation_id not in _WINDOW_CHROME_AUTO_IDS
+        )
         named_count = sum(1 for e in elements if bool(e.name.strip()))
         uia_truncated = bool(max_uia > 0 and len(elements) >= max_uia)
         locatability = (
-            "high" if interactive_count >= 5 else ("medium" if interactive_count >= 2 else "low")
+            "high"
+            if content_interactive_count >= 5
+            else ("medium" if content_interactive_count >= 2 else "low")
         )
 
         fg_hwnd = int(uia.foreground.hwnd) if uia.foreground else 0
+
+        # Hybrid Windows.Media.Ocr fallback: runs automatically on sparse/zero-UIA content areas
+        # (ignoring standard Win32 title-bar chrome buttons) when annotate_som=True, or when include_ocr='always'.
+        should_run_ocr = (
+            frame is not None
+            and bool(frame.image_base64)
+            and (
+                include_ocr == "always"
+                or (include_ocr == "auto" and annotate_som and content_interactive_count < 3)
+            )
+        )
+        ocr_used = False
+        ocr_ms = 0.0
+        ocr_lang = ""
+        ocr_boxes: list[Any] = []
+        ocr_uia_els: list[Any] = []
+        if should_run_ocr and frame is not None:
+            try:
+                mon_info = ipc.hello.monitor if ipc.hello else None
+                if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                    ocr_res = await asyncio.to_thread(
+                        self._win_ocr.recognize_window_or_frame,
+                        frame.image_base64,
+                        hwnd=fg_hwnd,
+                        monitor=mon_info,
+                    )
+                else:
+                    ocr_res = await asyncio.to_thread(self._win_ocr.recognize_base64, frame.image_base64)
+                ocr_ms = float(getattr(ocr_res, "elapsed_ms", 0.0))
+                ocr_lang = str(getattr(ocr_res, "active_language", "") or "")
+                if getattr(ocr_res, "ok", False):
+                    ocr_used = True
+                    ocr_boxes = list(getattr(ocr_res, "boxes", []) or [])
+                    ocr_uia_els = ocr_boxes_to_uia_elements(ocr_boxes)
+            except Exception as exc:
+                logger.warning("Windows OCR fallback failed cleanly: %s", exc)
+
         som_marks = (
-            build_som_elements(elements, foreground_hwnd=fg_hwnd, max_marks=min(60, max(1, max_uia)))
-            if elements
+            build_som_elements(
+                elements,
+                ocr_elements=ocr_uia_els if ocr_uia_els else None,
+                foreground_hwnd=fg_hwnd,
+                max_marks=min(60, max(1, max_uia if max_uia > 0 else 60)),
+            )
+            if (elements or ocr_uia_els)
             else []
         )
         if som_marks:
@@ -771,17 +865,28 @@ class VeriPanePluginRuntime:
             "uia_element_count": len(elements),
             "uia_elements": [e.model_dump() for e in elements],
             "uia_diagnostics": {
-                "source": "com_uia",
+                "source": "com_uia+win_ocr" if ocr_used else "com_uia",
                 "max_uia": max_uia,
                 "truncated": uia_truncated,
                 "named_count": named_count,
                 "interactive_count": interactive_count,
+                "content_interactive_count": content_interactive_count,
                 "locatability": locatability,
-                "visual_grounding_recommended": (max_uia > 0 and interactive_count < 3),
+                "ocr_fallback_used": ocr_used,
+                "ocr_element_count": len(ocr_boxes),
+                "visual_grounding_recommended": (
+                    max_uia > 0 and content_interactive_count < 3 and len(ocr_boxes) == 0
+                ),
             },
             "frame_meta": frame_meta,
             "duration_ms": 0.0,
         }
+        if ocr_used or include_ocr == "always":
+            out["ocr_used"] = ocr_used
+            out["ocr_ms"] = ocr_ms
+            out["ocr_language"] = ocr_lang
+            out["ocr_element_count"] = len(ocr_boxes)
+            out["ocr_elements"] = [b.to_dict() for b in ocr_boxes]
         if annotate_som:
             out["som_annotated"] = True
             out["som_element_count"] = len(som_marks)
@@ -1278,12 +1383,23 @@ class VeriPanePluginRuntime:
             checked_count += 1
             if isinstance(act, WaitUntilSpec):
                 dispatched_count += 1
+                fg_hwnd_wait = int(uia.foreground.hwnd) if uia.foreground else 0
+                mon_wait = ipc.hello.monitor if ipc.hello else None
+
+                def _run_wait_ocr(b64: str) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(
+                            b64, hwnd=fg_hwnd_wait, monitor=mon_wait
+                        )
+                    return self._win_ocr.recognize_base64(b64)
+
                 wait_outcome = await execute_wait_until(
                     act,
                     ipc=ipc,
                     is_emergency_stopped=lambda: bool(
                         self._current_emergency_stop() or ipc.emergency_stop
                     ),
+                    ocr_fn=_run_wait_ocr,
                 )
                 step_record_w: dict[str, Any] = {
                     "step": idx + 1,
@@ -2065,13 +2181,24 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
                 )
             ),
         ] = False,
+        include_ocr: Annotated[
+            str,
+            Field(
+                description=(
+                    "Offline Windows.Media.Ocr hybrid fallback for zero-UIA Canvas/Game/PDF apps: "
+                    "'auto' (run when annotate_som=True and UIA interactive_count < 3), 'always', or 'never'."
+                ),
+                json_schema_extra={"enum": ["auto", "always", "never"]},
+            ),
+        ] = "auto",
     ):
-        """Observe the live Windows screen (foreground window, UIA tree, optional Set-of-Mark annotations & JPEG)."""
+        """Observe the live Windows screen (foreground window, UIA tree, optional Set-of-Mark & Windows OCR)."""
         res = await runtime.tool_screen_observe(
             include_image=include_image,
             max_uia=max_uia,
             require_fresh=require_fresh,
             annotate_som=annotate_som,
+            include_ocr=include_ocr,
         )
         img_b64 = res.pop("image_base64", None)
         mime_type = res.pop("mime_type", None)
