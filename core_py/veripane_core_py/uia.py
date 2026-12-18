@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import threading
 from collections import deque
 from ctypes import wintypes
 
@@ -99,15 +100,45 @@ _COINIT_MULTITHREADED = 0x0
 # Verified vtable slots directly from Microsoft UIAutomationCore.dll TypeLib (x64):
 _VT_RELEASE = 2
 _VT_UIA_ELEMENT_FROM_HANDLE = 6
+_VT_UIA_ELEMENT_FROM_HANDLE_BUILD_CACHE = 10
 _VT_UIA_CONTROL_VIEW_WALKER = 14
+_VT_UIA_CONTROL_VIEW_CONDITION = 18
+_VT_UIA_CREATE_CACHE_REQUEST = 20
+_VT_CACHE_ADD_PROPERTY = 3
+_VT_CACHE_PUT_TREE_SCOPE = 7
 _VT_WALKER_FIRST_CHILD = 4
 _VT_WALKER_NEXT_SIBLING = 6
+_VT_WALKER_FIRST_CHILD_BUILD_CACHE = 10
+_VT_WALKER_NEXT_SIBLING_BUILD_CACHE = 12
+_VT_ELEM_FIND_ALL_BUILD_CACHE = 8
+_VT_ELEM_BUILD_UPDATED_CACHE = 9
+_VT_ELEM_GET_CACHED_CHILDREN = 19
 _VT_ELEM_CURRENT_CONTROL_TYPE = 21
 _VT_ELEM_CURRENT_NAME = 23
 _VT_ELEM_CURRENT_IS_ENABLED = 28
 _VT_ELEM_CURRENT_AUTOMATION_ID = 29
 _VT_ELEM_CURRENT_IS_OFFSCREEN = 38
 _VT_ELEM_CURRENT_BOUNDING_RECT = 43
+_VT_ELEM_CACHED_CONTROL_TYPE = 53
+_VT_ELEM_CACHED_NAME = 55
+_VT_ELEM_CACHED_IS_ENABLED = 60
+_VT_ELEM_CACHED_AUTOMATION_ID = 61
+_VT_ELEM_CACHED_IS_OFFSCREEN = 70
+_VT_ELEM_CACHED_BOUNDING_RECT = 75
+_VT_ARR_LENGTH = 3
+_VT_ARR_GET_ELEMENT = 4
+
+# Official Microsoft UIAutomation Property IDs & TreeScopes
+_UIA_PROP_BOUNDING_RECTANGLE = 30001
+_UIA_PROP_CONTROL_TYPE = 30003
+_UIA_PROP_NAME = 30005
+_UIA_PROP_IS_ENABLED = 30010
+_UIA_PROP_AUTOMATION_ID = 30011
+_UIA_PROP_IS_OFFSCREEN = 30022
+_TREE_SCOPE_ELEMENT = 1
+_TREE_SCOPE_CHILDREN = 2
+_TREE_SCOPE_DESCENDANTS = 4
+_TREE_SCOPE_SUBTREE = 7
 
 _UIA_CONTROL_TYPES = {
     50000: "Button",
@@ -180,12 +211,280 @@ def _vcall(ptr: ctypes.c_void_p, slot: int, restype, argtypes: list, *args):
     return fn(ptr, *args)
 
 
+def _bind_vfn(ptr: ctypes.c_void_p, slot: int, restype, argtypes: list):
+    vtbl_ptr = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p)).contents.value
+    fn_addr = ctypes.cast(vtbl_ptr, ctypes.POINTER(ctypes.c_void_p))[slot]
+    return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(fn_addr)
+
+
 def _com_release(ptr: ctypes.c_void_p | None) -> None:
     if ptr is not None and ptr.value:
         try:
             _vcall(ptr, _VT_RELEASE, wintypes.ULONG, [])
         except Exception:
             pass
+
+
+_UIA_TLS = threading.local()
+
+
+class _ThreadUiaContext:
+    """Thread-local reusable IUIAutomation + CacheRequest + pre-bound COM vtable slots.
+
+    Eliminates per-call CoCreateInstance, per-element ctypes.WINFUNCTYPE allocations,
+    and N*6 cross-process RPC property queries via single-batch FindAllBuildCache.
+    """
+
+    def __init__(self) -> None:
+        self.ready = False
+        self.uia = ctypes.c_void_p()
+        self.cond = ctypes.c_void_p()
+        self.cache_req = ctypes.c_void_p()
+        self.walker = ctypes.c_void_p()
+        self._fn_elem_from_hwnd_cache = None
+        self._fn_elem_cached_children = None
+        self._fn_arr_len = None
+        self._fn_arr_get = None
+        self._fn_cached_ctrl = None
+        self._fn_cached_off = None
+        self._fn_cached_rect = None
+        self._fn_cached_name = None
+        self._fn_cached_aid = None
+        self._fn_cached_en = None
+        self._fn_elem_release = None
+        self._init()
+
+    def _init(self) -> None:
+        if not IS_WINDOWS or ole32 is None or oleaut32 is None:
+            return
+        try:
+            ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+            hr = ole32.CoCreateInstance(
+                ctypes.byref(_CLSID_CUIAutomation),
+                None,
+                _CLSCTX_INPROC_SERVER,
+                ctypes.byref(_IID_IUIAutomation),
+                ctypes.byref(self.uia),
+            )
+            if hr < 0 or not self.uia.value:
+                return
+            if (
+                _vcall(
+                    self.uia,
+                    _VT_UIA_CONTROL_VIEW_CONDITION,
+                    ctypes.c_long,
+                    [ctypes.POINTER(ctypes.c_void_p)],
+                    ctypes.byref(self.cond),
+                )
+                < 0
+                or not self.cond.value
+            ):
+                return
+            if (
+                _vcall(
+                    self.uia,
+                    _VT_UIA_CREATE_CACHE_REQUEST,
+                    ctypes.c_long,
+                    [ctypes.POINTER(ctypes.c_void_p)],
+                    ctypes.byref(self.cache_req),
+                )
+                < 0
+                or not self.cache_req.value
+            ):
+                return
+            # Register all 6 properties in one CacheRequest so Windows fetches them in ONE IPC batch!
+            for pid in (
+                _UIA_PROP_BOUNDING_RECTANGLE,
+                _UIA_PROP_CONTROL_TYPE,
+                _UIA_PROP_NAME,
+                _UIA_PROP_IS_ENABLED,
+                _UIA_PROP_AUTOMATION_ID,
+                _UIA_PROP_IS_OFFSCREEN,
+            ):
+                _vcall(self.cache_req, _VT_CACHE_ADD_PROPERTY, ctypes.c_long, [ctypes.c_int], pid)
+            _vcall(
+                self.cache_req,
+                _VT_CACHE_PUT_TREE_SCOPE,
+                ctypes.c_long,
+                [ctypes.c_int],
+                _TREE_SCOPE_SUBTREE,
+            )
+            self._fn_elem_from_hwnd_cache = _bind_vfn(
+                self.uia,
+                _VT_UIA_ELEMENT_FROM_HANDLE_BUILD_CACHE,
+                ctypes.c_long,
+                [wintypes.HWND, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+            )
+            self.ready = True
+        except Exception as exc:
+            logger.debug("Thread UIA context init failed: %s", exc)
+            self.ready = False
+
+    def _bind_elem_fns(self, elem: ctypes.c_void_p) -> None:
+        if self._fn_cached_ctrl is not None:
+            return
+        self._fn_elem_cached_children = _bind_vfn(
+            elem, _VT_ELEM_GET_CACHED_CHILDREN, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)]
+        )
+        self._fn_cached_ctrl = _bind_vfn(
+            elem, _VT_ELEM_CACHED_CONTROL_TYPE, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)]
+        )
+        self._fn_cached_off = _bind_vfn(
+            elem, _VT_ELEM_CACHED_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)]
+        )
+        self._fn_cached_rect = _bind_vfn(
+            elem, _VT_ELEM_CACHED_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)]
+        )
+        self._fn_cached_name = _bind_vfn(
+            elem, _VT_ELEM_CACHED_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)]
+        )
+        self._fn_cached_aid = _bind_vfn(
+            elem, _VT_ELEM_CACHED_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)]
+        )
+        self._fn_cached_en = _bind_vfn(
+            elem, _VT_ELEM_CACHED_IS_ENABLED, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)]
+        )
+        self._fn_elem_release = _bind_vfn(elem, _VT_RELEASE, wintypes.ULONG, [])
+
+    def walk_subtree_cached(self, hwnd: int, monitor: MonitorInfo, max_elements: int) -> list[UiaElementInfo] | None:
+        """Single-IPC TreeScope_Subtree cache fetch + pure in-process BFS traversal."""
+        if not self.ready or self._fn_elem_from_hwnd_cache is None or oleaut32 is None:
+            return None
+
+        root = ctypes.c_void_p()
+        to_release: list[ctypes.c_void_p] = []
+        try:
+            hr = self._fn_elem_from_hwnd_cache(self.uia, hwnd, self.cache_req, ctypes.byref(root))
+            if hr < 0 or not root.value:
+                return None
+            self._bind_elem_fns(root)
+            to_release.append(root)
+
+            fn_gch = self._fn_elem_cached_children
+            fn_ctrl = self._fn_cached_ctrl
+            fn_off = self._fn_cached_off
+            fn_rect = self._fn_cached_rect
+            fn_name = self._fn_cached_name
+            fn_aid = self._fn_cached_aid
+            fn_en = self._fn_cached_en
+            assert fn_gch and fn_ctrl and fn_off and fn_rect and fn_name and fn_aid and fn_en
+
+            mon_right = monitor.left + monitor.width
+            mon_bottom = monitor.top + monitor.height
+            result: list[UiaElementInfo] = []
+            queue: deque[tuple[ctypes.c_void_p, int]] = deque([(root, 0)])
+            visited = 0
+            max_visited = max_elements * 16
+            max_depth = 16
+
+            ctrl_id = ctypes.c_int(0)
+            offscreen = wintypes.BOOL(0)
+            rc = RECT()
+            b_name = ctypes.c_void_p()
+            b_aid = ctypes.c_void_p()
+            enabled = wintypes.BOOL(1)
+            cnt = ctypes.c_int(0)
+
+            while queue and len(result) < max_elements and visited < max_visited:
+                elem, depth = queue.popleft()
+                visited += 1
+
+                ctrl_id.value = 0
+                fn_ctrl(elem, ctypes.byref(ctrl_id))
+                offscreen.value = 0
+                fn_off(elem, ctypes.byref(offscreen))
+
+                if not offscreen.value and ctrl_id.value in _RELEVANT_UIA_TYPES:
+                    if fn_rect(elem, ctypes.byref(rc)) >= 0:
+                        w = rc.right - rc.left
+                        h = rc.bottom - rc.top
+                        if (
+                            w >= 4
+                            and h >= 4
+                            and rc.right > monitor.left
+                            and rc.left < mon_right
+                            and rc.bottom > monitor.top
+                            and rc.top < mon_bottom
+                        ):
+                            b_name.value = None
+                            fn_name(elem, ctypes.byref(b_name))
+                            name = ctypes.wstring_at(b_name) if b_name.value else ""
+                            if b_name.value:
+                                oleaut32.SysFreeString(b_name)
+
+                            b_aid.value = None
+                            fn_aid(elem, ctypes.byref(b_aid))
+                            aid = ctypes.wstring_at(b_aid) if b_aid.value else ""
+                            if b_aid.value:
+                                oleaut32.SysFreeString(b_aid)
+
+                            if not (ctrl_id.value in (50020, 50025) and not name.strip() and not aid.strip()):
+                                enabled.value = 1
+                                fn_en(elem, ctypes.byref(enabled))
+                                x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
+                                x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
+                                result.append(
+                                    UiaElementInfo(
+                                        name=name[:140],
+                                        control_type=_UIA_CONTROL_TYPES.get(ctrl_id.value, "Unknown"),
+                                        automation_id=aid[:80],
+                                        bbox_norm=(x1n, y1n, x2n, y2n),
+                                        bbox_px=(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
+                                        is_enabled=bool(enabled.value),
+                                    )
+                                )
+                                if len(result) >= max_elements:
+                                    break
+
+                if depth < max_depth and not offscreen.value:
+                    arr = ctypes.c_void_p()
+                    if fn_gch(elem, ctypes.byref(arr)) >= 0 and arr.value:
+                        try:
+                            if self._fn_arr_len is None:
+                                self._fn_arr_len = _bind_vfn(
+                                    arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)]
+                                )
+                                self._fn_arr_get = _bind_vfn(
+                                    arr,
+                                    _VT_ARR_GET_ELEMENT,
+                                    ctypes.c_long,
+                                    [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+                                )
+                            assert self._fn_arr_len is not None and self._fn_arr_get is not None
+                            cnt.value = 0
+                            if self._fn_arr_len(arr, ctypes.byref(cnt)) >= 0 and cnt.value > 0:
+                                limit_ch = min(int(cnt.value), 80)
+                                for i in range(limit_ch):
+                                    ch = ctypes.c_void_p()
+                                    if self._fn_arr_get(arr, i, ctypes.byref(ch)) >= 0 and ch.value:
+                                        to_release.append(ch)
+                                        queue.append((ch, depth + 1))
+                        finally:
+                            _com_release(arr)
+
+            return result
+        except Exception as exc:
+            logger.debug("Single-IPC subtree UIA walk failed (falling back): %s", exc)
+            return None
+        finally:
+            fn_rel = self._fn_elem_release
+            for p in reversed(to_release):
+                if p.value:
+                    try:
+                        if fn_rel is not None:
+                            fn_rel(p)
+                        else:
+                            _com_release(p)
+                    except Exception:
+                        pass
+
+
+def _get_thread_uia() -> _ThreadUiaContext:
+    ctx = getattr(_UIA_TLS, "ctx", None)
+    if ctx is None:
+        ctx = _ThreadUiaContext()
+        _UIA_TLS.ctx = ctx
+    return ctx
 
 
 def read_clipboard_text() -> str:
@@ -379,9 +678,19 @@ def post_close_window(hwnd: int) -> bool:
 
 
 def _walk_com_uia_tree(hwnd: int, monitor: MonitorInfo, max_elements: int) -> list[UiaElementInfo]:
-    """Walks the real Windows IUIAutomation ControlView tree in-process via ctypes COM."""
+    """Walks the real Windows IUIAutomation ControlView tree in-process via ctypes COM.
+
+    Fast path: single-batch `FindAllBuildCache` via thread-local `IUIAutomationCacheRequest`
+    (zero per-property cross-process IPC). Falls back cleanly to BFS `ControlViewWalker`.
+    """
     if not IS_WINDOWS or ole32 is None or oleaut32 is None:
         return []
+
+    fast_ctx = _get_thread_uia()
+    if fast_ctx.ready:
+        cached = fast_ctx.walk_subtree_cached(hwnd, monitor, max_elements)
+        if cached:
+            return cached
 
     hr_init = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
     should_uninit = hr_init in (0, 1)  # S_OK or S_FALSE

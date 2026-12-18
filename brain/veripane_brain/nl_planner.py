@@ -194,6 +194,12 @@ def normalize_spoken_math_text(clause: str) -> str:
         .replace("（", "(")
         .replace("）", ")")
     )
+    # Handle spoken word-problem division ("把200平均分成4份" / "200分成4份") -> "200/4"
+    s = re.sub(
+        rf"({_CN_NUM_CHAR_CLASS}+|\d+(?:\.\d+)?)\s*(?:平均)?分成\s*({_CN_NUM_CHAR_CLASS}+|\d+(?:\.\d+)?)\s*份?",
+        r"\1/\2",
+        s,
+    )
     # Handle "括号...括号" spoken grouping: "括号3加5括号乘4" -> "(3+5)*4"
     s = re.sub(r"括号([^括号]+?)括号", r"(\1)", s)
     # Handle spoken unary negative: "负5" / "负十五" -> "-5" / "-十五"
@@ -325,11 +331,11 @@ _LOCAL_READONLY_HINT_RX = re.compile(
 
 _NOTEPAD_APP_RX = re.compile(r"(?:记事本|notepad|备忘录|文本文档)", re.IGNORECASE)
 _NOTEPAD_IMPLICIT_RX = re.compile(
-    r"(?:记一下|记下来|记一笔|留一句|留段话|写个备忘|备忘一下|记录一下|帮我记|给我记|jot\s+down|note\s+down|take\s+a\s+note)",
+    r"(?:记一下|记一句|记句|记一段|记下来|记一笔|留一句|留句|留段话|写个备忘|备忘一下|记录一下|帮我记|给我记|随手记|jot\s+down|note\s+down|take\s+a\s+note)",
     re.IGNORECASE,
 )
 _EDGE_APP_RX = re.compile(r"(?:edge|浏览器|网页|必应|bing|百度|谷歌|google|上网|网上)", re.IGNORECASE)
-_SEARCH_VERB_RX = re.compile(r"(?:搜索|搜一下|搜搜|搜个|搜下|搜|查一下|查查|查询|查个|查下|search|look\s*up|google|bing)", re.IGNORECASE)
+_SEARCH_VERB_RX = re.compile(r"(?:搜索|搜一下|搜搜|搜个|搜下|搜|查一下|查查|查询|查个|查下|瞅瞅|瞅一下|search|look\s*up|google|bing)", re.IGNORECASE)
 _CALC_APP_RX = re.compile(r"(?:计算器|calculator|\bcalc\b)", re.IGNORECASE)
 _CALC_VERB_RX = re.compile(r"(?:算一下|算下|算算|算个|计算|求一下|等于几|等于多少|是多少|compute|calculate|what\s+is)", re.IGNORECASE)
 
@@ -426,9 +432,9 @@ def _extract_notepad_content(mc: str, spans: dict[str, str]) -> str:
     if m_ba:
         return _clean_slot_text(m_ba.group(1))
 
-    # Direct verb extraction ("记事本里写一句 X", "记一下 X", "记一句 X", "写入 X", "打字 X", "jot down X")
+    # Direct verb extraction ("记事本里写一句 X", "记一下 X", "记一句 X", "随手记句 X", "写入 X", "打字 X", "jot down X")
     m_verb = re.search(
-        r"(?:写入并读回|写入|写进|写下|写个|写一句|写一段|写|输入|打一句|打字|记一下|记一句|记一段|记下来|记一笔|记录一下|留一句|留段话|写个备忘|备忘一下|帮我记|给我记|jot\s+down|note\s+down|take\s+a\s+note|write|type)\s*(?:入|进|下|个|一句|一段|一下)?\s*(.+)$",
+        r"(?:写入并读回|写入|写进|写下|写个|写一句|写句|写一段|写|输入|打一句|打字|记一下|记一句|记句|记一段|记下来|记一笔|记录一下|留一句|留句|留段话|写个备忘|备忘一下|帮我记|给我记|随手记|jot\s+down|note\s+down|take\s+a\s+note|write|type)\s*(?:入|进|下|个|一句|句|一段|一下)?\s*(.+)$",
         full,
         re.IGNORECASE,
     )
@@ -457,7 +463,7 @@ def _extract_edge_query(mc: str, spans: dict[str, str]) -> str:
         return _clean_slot_text(m_ba.group(1))
 
     m_verb = re.search(
-        r"(?:搜索|搜一下|搜搜|搜个|搜下|搜|查一下|查查|查询|查个|查下|查|search(?:\s+for)?|look\s*up|google|bing)\s*(?:一下|下|个)?\s*(.+)$",
+        r"(?:搜索|搜一下|搜搜|搜个|搜下|搜|查一下|查查|查询|查个|查下|瞅瞅|瞅一下|查|search(?:\s+for)?|look\s*up|google|bing)\s*(?:一下|下|个)?\s*(.+)$",
         full,
         re.IGNORECASE,
     )

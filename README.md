@@ -45,7 +45,7 @@ Most computer-use agents either lock you to macOS and a \$100+/mo subscription, 
 
 - **Millisecond Windows Core**: Pure-`ctypes` DirectX 11 **DXGI Desktop Duplication** (`d3d11.dll` + `dxgi.dll`, **10.37 ms p50** strictly dirty-frame `3440×1440 → 1280×536` JPEG), **4.37 ms** `SendInput` clicks, and **17.72 ms/step** (~56 steps/s) full local control loops — plus a companion ~1.2 MB native Rust engine in `core/` (CI-verified on `windows-latest`).
 - **Offline SAC-Safe Voice & Natural-Language Planning**: Pure `numpy` + `onnxruntime` **SenseVoiceSmall int8 ONNX** offline STT (`41–197 ms`/utterance, zero `ctranslate2` unsigned binaries) paired with a general NL intent/spoken-math planner (**23/25 = 92.0%** across colloquial, omitted, inverted, filler-heavy & spoken Chinese math phrasings), **2.94–4.21 s** voice-to-3-app E2E, and **42.5–45.2 ms** mid-execution voice-stop trigger.
-- **Hybrid UIA + Vision Grounding & Self-Verification**: Combines real in-process Windows COM **`IUIAutomation`** semantic trees with pixel-level **pre-action flood-leak simulation** (`predict_flood_fill_coverage`) and **post-action visual + PID/HWND verification** (`PostActionVerifier`) — verified live on **8 non-preset Windows 11 apps**, never silently reporting false success.
+- **Hybrid UIA + Visual Set-of-Mark (SoM) Grounding & Self-Verification**: Single-IPC COM **`IUIAutomation`** (`TreeScope_Subtree`, **9.80 ms p50** on Calculator — **4.38× faster**) + zero-Pillow **Visual Set-of-Mark (`annotate_som=True`, 12.97 ms)** allowing AI clients to click directly by **`element_id`** (zero coordinate hallucination, automatic Tier-2/3 label gating, stale-window guard) + pixel-level **pre-action flood-leak simulation** — verified live on **8 non-preset Windows 11 apps**.
 - **4-Tier Authorization & Hardware Override**: Independent `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks detect physical mouse movement, double-`Esc`, and single-press **`F8`** backup hotkey via `LLMHF_INJECTED` / `LLKHF_INJECTED` (`4.18 ms` local halt, `0.15 ms` F8 trip, auto-releasing held modifiers). Remote `safety_reset` is permanently rejected; only the host user can re-arm via the desktop HUD pill (`WDA_EXCLUDEFROMCAPTURE` + Tier-3 blacklisted).
 - **100% Windows Smart App Control Resilient**: Runs using **only Microsoft-signed Windows system DLLs** (`d3d11.dll`, `dxgi.dll`, `gdiplus.dll`, `gdi32.dll`, `user32.dll`, `ole32.dll`, `UIAutomationCore.dll`, `winmm.dll`) — zero unsigned `.exe` or `.pyd` dependencies required.
 
@@ -118,8 +118,10 @@ Measured live on **Windows 11 Pro (`3440×1440` Ultrawide @ 96 DPI, Smart App Co
 | **Win32 `SendInput` Click** (`n=15`) | `29.36 ms` p50 | `7.72 ms` p50 | **`4.37 ms` p50** (`4.83 ms` p95) | **6.7×** |
 | **Full Control Loop Step** (100% dirty capture + fg + gate + click, `n=15`) | `222.00 ms` p50 | `26.62 ms` p50 | **`17.72 ms` p50** (`22.60 ms` p95) | **12.5×** |
 | **Hardware E-Stop** (local / IPC WS ack / `F8` trip) | `4.08 ms` / `0.46 ms` | `4.61 ms` / `0.45 ms` | **`4.18 ms` / `0.59 ms` / `0.15 ms`** | Millisecond |
+| **COM `IUIAutomation` Snapshot** (`Calculator` 37 / `msinfo32` 60 controls, `n=15`) | — | `42.92` / `131.12 ms` | **`9.80` / `67.99 ms` p50** | **4.38× / 1.93×** |
+| **Visual Set-of-Mark (`annotate_som=True`) + `element_id` Click** (`charmap.exe`) | — | — | **`12.97 ms` render** · 0-coord click | UIA `18 → 29` verified |
 | **20-Run 3-App Stability Gauntlet** (Notepad + Edge + Calc, exact readback) | — | — | **`20/20` (100%) · `2.52 s` p50** (`2.12–4.61 s`) | Edge `20/20` 1st-try |
-| **25-Phrasing Natural-Language Planning** (colloquial/omitted/inverted/spoken math) | — | — | **`23/25` (92.0%)** | 2 dialect/word-math misses |
+| **25-Phrasing Natural-Language Planning** (colloquial/omitted/inverted/spoken math) | — | `23/25` (92.0%) | **`25/25` (100.0%)** | 0 misses |
 | **Offline Voice → 3-App E2E\*** (`SenseVoiceSmall int8 ONNX`, 3 live runs) | — | — | **`4.21 s` cold / `2.94–3.02 s` warm** (`3/3` pass) | STT `66–197 ms` |
 | **Mid-Execution Voice Stop\*** (`"停"` / `"别动"`, 2 live runs) | — | — | **`42.5–45.2 ms` to E-Stop** (`235–443 ms` full halt, `2/2`) | Zero runaway clicks |
 

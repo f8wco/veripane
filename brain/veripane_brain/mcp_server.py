@@ -48,6 +48,7 @@ from veripane_brain.protocol import (
     OverlayState,
     TypeTextAction,
 )
+from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.verifier import (
     ActionExpectation,
     PostActionVerifier,
@@ -108,6 +109,17 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "kind": {"const": "click"},
                 "x": {"type": "integer", "minimum": 0, "maximum": 1000},
                 "y": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+            },
+        },
+        {
+            "title": "ClickByElementIdAction",
+            "type": "object",
+            "required": ["kind", "element_id"],
+            "properties": {
+                "kind": {"const": "click"},
+                "element_id": {"type": "integer", "minimum": 1},
                 "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
                 "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
             },
@@ -312,10 +324,13 @@ class VeriPanePluginRuntime:
         self._orchestrator: CrossAppOrchestrator | None = None
         self._init_lock = asyncio.Lock()
 
-        # Live operational telemetry (Items #18, #19)
+        # Live operational telemetry (Items #18, #19) & Visual Set-of-Mark element cache
         self._pending_approvals: dict[str, dict[str, Any]] = {}
         self._last_observed_estop: bool | None = None
         self._emergency_stop_updated_at_ms: int | None = None
+        self._last_som_map: dict[int, SomElement] = {}
+        self._last_som_hwnd: int = 0
+        self._last_som_at_ms: int = 0
         self._hud_sync_task: asyncio.Task[None] | None = None
         self._hud = LocalDesktopResetHud(
             on_request_reset=self._on_hud_reset_clicked,
@@ -620,6 +635,7 @@ class VeriPanePluginRuntime:
         include_image: bool = False,
         max_uia: int = 80,
         require_fresh: bool = True,
+        annotate_som: bool = False,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         if not isinstance(max_uia, int) or isinstance(max_uia, bool) or max_uia < 0 or max_uia > 200:
@@ -696,6 +712,17 @@ class VeriPanePluginRuntime:
             "high" if interactive_count >= 5 else ("medium" if interactive_count >= 2 else "low")
         )
 
+        fg_hwnd = int(uia.foreground.hwnd) if uia.foreground else 0
+        som_marks = (
+            build_som_elements(elements, foreground_hwnd=fg_hwnd, max_marks=min(60, max(1, max_uia)))
+            if elements
+            else []
+        )
+        if som_marks:
+            self._last_som_map = {m.element_id: m for m in som_marks}
+            self._last_som_hwnd = fg_hwnd
+            self._last_som_at_ms = uia_sampled_at_ms
+
         out: dict[str, Any] = {
             "ok": True,
             "status": "ok",
@@ -718,9 +745,26 @@ class VeriPanePluginRuntime:
             "frame_meta": frame_meta,
             "duration_ms": ms,
         }
+        if annotate_som:
+            out["som_annotated"] = True
+            out["som_element_count"] = len(som_marks)
+            out["som_elements"] = [m.to_dict() for m in som_marks]
+
         if include_image and frame is not None:
-            out["image_base64"] = frame.image_base64
-            out["mime_type"] = frame.mime_type
+            if annotate_som and som_marks:
+                try:
+                    som_b64, som_ms = render_som_jpeg_base64(frame.image_base64, som_marks)
+                    out["image_base64"] = som_b64
+                    out["mime_type"] = "image/jpeg"
+                    out["som_render_ms"] = som_ms
+                except Exception as exc:
+                    logger.warning("Set-of-Mark JPEG render failed (returning raw frame): %s", exc)
+                    out["image_base64"] = frame.image_base64
+                    out["mime_type"] = frame.mime_type
+                    out["som_annotated"] = False
+            else:
+                out["image_base64"] = frame.image_base64
+                out["mime_type"] = frame.mime_type
 
         self.audit.record(
             event_type="observe",
@@ -954,9 +998,77 @@ class VeriPanePluginRuntime:
             }
 
         parsed_actions: list[Action] = []
+        resolved_som_meta: list[SomElement | None] = []
         for idx, raw in enumerate(actions):
+            raw_for_parse = raw
+            som_match: SomElement | None = None
+            if (
+                isinstance(raw, dict)
+                and "element_id" in raw
+                and raw.get("kind") in ("click", "move", "scroll")
+            ):
+                eid = raw.get("element_id")
+                if not isinstance(eid, int) or isinstance(eid, bool) or eid < 1:
+                    ms = round((time.perf_counter() - t0) * 1000, 1)
+                    reason = f"Validation failed at 'actions[{idx}].element_id': must be a positive integer"
+                    return {
+                        "ok": False,
+                        "status": "invalid_input",
+                        "error_code": "validation_error",
+                        "field": f"actions[{idx}].element_id",
+                        "invalid_index": idx,
+                        "failed_phase": "pre_validation",
+                        "failed_step": idx + 1,
+                        "reason": reason,
+                        "aborted_on_deviation": False,
+                        "deviation_kind": "",
+                        "metrics": {},
+                        "requested_count": len(actions),
+                        "checked_count": idx,
+                        "dispatched_count": 0,
+                        "executed_count": 0,
+                        "blocked_count": 0,
+                        "verified_passed_count": 0,
+                        "skipped_count": len(actions),
+                        "duration_ms": ms,
+                        "results": [],
+                    }
+                som_match = self._last_som_map.get(eid)
+                if som_match is None:
+                    ms = round((time.perf_counter() - t0) * 1000, 1)
+                    reason = (
+                        f"Unknown Set-of-Mark element_id={eid} at actions[{idx}]: "
+                        "call screen_observe(annotate_som=True) first to refresh element IDs."
+                    )
+                    return {
+                        "ok": False,
+                        "status": "invalid_input",
+                        "error_code": "unknown_element_id",
+                        "field": f"actions[{idx}].element_id",
+                        "invalid_index": idx,
+                        "failed_phase": "pre_validation",
+                        "failed_step": idx + 1,
+                        "reason": reason,
+                        "aborted_on_deviation": False,
+                        "deviation_kind": "",
+                        "metrics": {},
+                        "requested_count": len(actions),
+                        "checked_count": idx,
+                        "dispatched_count": 0,
+                        "executed_count": 0,
+                        "blocked_count": 0,
+                        "verified_passed_count": 0,
+                        "skipped_count": len(actions),
+                        "duration_ms": ms,
+                        "results": [],
+                    }
+                raw_for_parse = {k: v for k, v in raw.items() if k != "element_id"}
+                raw_for_parse["x"] = som_match.center_norm[0]
+                raw_for_parse["y"] = som_match.center_norm[1]
+
             try:
-                parsed_actions.append(ACTION_ADAPTER.validate_python(raw))
+                parsed_actions.append(ACTION_ADAPTER.validate_python(raw_for_parse))
+                resolved_som_meta.append(som_match)
             except ValidationError as exc:
                 field_path, reason = _format_pydantic_validation_error(exc, index=idx)
                 ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -1007,6 +1119,35 @@ class VeriPanePluginRuntime:
 
         ipc = await self.ensure_connected()
         uia = await ipc.request_uia(max_elements=60)
+        # Guard: if any action used a Set-of-Mark element_id, ensure foreground window hasn't switched!
+        if any(m is not None for m in resolved_som_meta) and self._last_som_hwnd:
+            cur_hwnd = int(uia.foreground.hwnd) if uia.foreground else 0
+            if cur_hwnd and cur_hwnd != self._last_som_hwnd:
+                ms = round((time.perf_counter() - t0) * 1000, 1)
+                reason = (
+                    f"Foreground window changed since screen_observe (expected hwnd={self._last_som_hwnd}, "
+                    f"current hwnd={cur_hwnd}); re-run screen_observe(annotate_som=True) before clicking by element_id."
+                )
+                return {
+                    "ok": False,
+                    "status": "stale_target",
+                    "error_code": "stale_som_element",
+                    "failed_phase": "pre_validation",
+                    "failed_step": 1,
+                    "reason": reason,
+                    "aborted_on_deviation": False,
+                    "deviation_kind": "window_changed",
+                    "metrics": {"expected_hwnd": self._last_som_hwnd, "current_hwnd": cur_hwnd},
+                    "requested_count": len(actions),
+                    "checked_count": 0,
+                    "dispatched_count": 0,
+                    "executed_count": 0,
+                    "blocked_count": 1,
+                    "verified_passed_count": 0,
+                    "skipped_count": len(actions),
+                    "duration_ms": ms,
+                    "results": [],
+                }
         results: list[dict[str, Any]] = []
         all_ok = True
         aborted_on_deviation = False
@@ -1038,12 +1179,13 @@ class VeriPanePluginRuntime:
         verifier = PostActionVerifier(expectation)
         is_live = bool(ipc.hello and not ipc.hello.dry_run)
 
-        for idx, (raw, act) in enumerate(zip(actions, parsed_actions)):
+        for idx, (raw, act, som_el) in enumerate(zip(actions, parsed_actions, resolved_som_meta)):
             checked_count += 1
+            effective_target_text = target_text or (som_el.name if som_el is not None else "")
             decision = self.gatekeeper.evaluate(
                 action=act,
                 foreground=uia.foreground,
-                target_text=target_text,
+                target_text=effective_target_text,
                 session_id=session_id,
                 screen_uia=uia.elements,
             )
@@ -1169,6 +1311,13 @@ class VeriPanePluginRuntime:
                 "tier": decision.tier.value,
                 "message": exec_res.message,
             }
+            if som_el is not None:
+                step_record["resolved_element"] = {
+                    "element_id": som_el.element_id,
+                    "name": som_el.name,
+                    "control_type": som_el.control_type,
+                    "center_norm": list(som_el.center_norm),
+                }
             results.append(step_record)
             if not exec_res.ok:
                 all_ok = False
@@ -1754,10 +1903,22 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             bool,
             Field(description="Wait for a newly captured frame after request time (default: true)."),
         ] = True,
+        annotate_som: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Overlay Set-of-Mark numbered bounding boxes (1, 2, 3...) onto the returned screenshot "
+                    "and return `som_elements` so subsequent actions can click directly by `element_id`."
+                )
+            ),
+        ] = False,
     ):
-        """Observe the live Windows screen (foreground window, UIA tree, freshness metadata, and optional JPEG image)."""
+        """Observe the live Windows screen (foreground window, UIA tree, optional Set-of-Mark annotations & JPEG)."""
         res = await runtime.tool_screen_observe(
-            include_image=include_image, max_uia=max_uia, require_fresh=require_fresh
+            include_image=include_image,
+            max_uia=max_uia,
+            require_fresh=require_fresh,
+            annotate_som=annotate_som,
         )
         img_b64 = res.pop("image_base64", None)
         mime_type = res.pop("mime_type", None)

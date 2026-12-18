@@ -45,7 +45,7 @@
 
 - **毫秒级 Windows 底层引擎**：纯 `ctypes` 直调 DirectX 11 **DXGI Desktop Duplication**（`d3d11.dll` + `dxgi.dll`，3440×1440 带鱼屏严格 100% 脏帧截屏+JPEG 仅 **10.37 ms p50**）、**4.37 ms** `SendInput` 点击、**17.72 ms/步**（~56 步/秒）完整本地控制环；同时保留 `core/` 目录 ~1.2 MB 原生 Rust 引擎（GitHub Actions `windows-latest` CI 验证）。
 - **SAC 免疫离线语音 + 任意自然语言规划**：纯 `numpy` + `onnxruntime` 运行 **SenseVoiceSmall int8 ONNX** 离线语音识别（单句 **41–197 ms**，无未签名 `ctranslate2`），配合通用自然语言与中文口语算术规划器（25 种口语/省略/倒装/填充词说法实测 **23/25 = 92.0%**）、离线语音三件套端到端 **2.94–4.21 秒**、执行中喊停 **42.5–45.2 ms** 触发急停。
-- **UIA 语义树 + 视觉混合定位与动作前后双自查**：进程内 COM **`IUIAutomation`** 遍历结合 **动作前连通域防漏填模拟（`predict_flood_fill_coverage`）** 与 **动作后视觉+PID/HWND 校验（`PostActionVerifier`）**，已累计通过 **8 款未预设 Windows 11 软件**真机实测，杜绝假成功与画布漏满。
+- **单次 IPC COM UIA + 视觉 Set-of-Mark（SoM）按编号点击**：线程复用单次 IPC **`IUIAutomation`**（`TreeScope_Subtree`，计算器 37 控件仅 **9.80 ms p50**，提速 **4.38×**）+ 零 Pillow **视觉 Set-of-Mark（`annotate_som=True`，12.97 ms）**，支持外部 AI 直接按 **`element_id`** 点击（零坐标幻觉、自动把控件名送入 Tier-2/3 安全闸门、窗口切走防误点拦截）+ 动作前防漏填模拟，已累计通过 **8 款未预设软件**真机验证。
 - **四级安全授权与硬件急停**：独立线程挂载 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 钩子，通过 `LLMHF_INJECTED` / `LLKHF_INJECTED` 精准区分人手介入与 AI 注入，支持物理鼠标移动、双击 `Esc` 与单按 **`F8`** 备用急停（`4.18 ms` 本机熔断、`0.15 ms` F8 触发，自动释放修饰键）；远程 `safety_reset` 永久拒绝，仅本机用户可通过桌面悬浮条确认复位。
 - **原生免疫 Windows 智能应用控制（SAC）**：全链路只调用微软签名系统 DLL（`d3d11.dll`、`dxgi.dll`、`gdiplus.dll`、`gdi32.dll`、`user32.dll`、`ole32.dll`、`UIAutomationCore.dll`、`winmm.dll`），**无需关闭智能应用控制**，不依赖未签名 `.pyd` 或 `.exe`。
 
@@ -118,8 +118,10 @@ args = ["C:\\path\\to\\VeriPane\\dist\\veripane-portable.pyz", "mcp", "--transpo
 | **Win32 `SendInput` 真机点击**（`n=15`） | `29.36 ms` p50 | `7.72 ms` p50 | **`4.37 ms` p50**（p95 `4.83 ms`） | **6.7×** |
 | **完整控制环单步**（严格 100% 脏帧+前台+闸门+点击，`n=15`） | `222.00 ms` p50 | `26.62 ms` p50 | **`17.72 ms` p50**（p95 `22.60 ms`） | **12.5×** |
 | **硬件急停触发**（本机熔断 / IPC 应答 / `F8` 触发） | `4.08 ms` / `0.46 ms` | `4.61 ms` / `0.45 ms` | **`4.18 ms` / `0.59 ms` / `0.15 ms`** | 毫秒级 |
+| **COM `IUIAutomation` 语义树采集**（计算器 37 / `msinfo32` 60 控件，`n=15`） | — | `42.92` / `131.12 ms` | **`9.80` / `67.99 ms` p50** | **4.38× / 1.93×** |
+| **视觉 Set-of-Mark（`annotate_som=True`）+ `element_id` 零坐标点击**（`charmap.exe`） | — | — | **标注渲染 `12.97 ms`** · 零坐标命中 | UIA `18 → 29` 实测 |
 | **三件套整句 20 连跑稳定性**（记事本+Edge+计算器精确读回） | — | — | **`20/20`（100%）· `2.52 s` p50**（`2.12–4.61 s`） | Edge 20/20 一次过 |
-| **25 种任意说法自然语言规划**（口语/省略/倒装/中文算术） | — | — | **`23/25`（92.0%）** | 2 条方言/应用题未命中 |
+| **25 种任意说法自然语言规划**（口语/省略/倒装/中文算术） | — | `23/25`（92.0%） | **`25/25`（100.0%）** | 零漏项 |
 | **离线语音 → 三件套端到端\***（`SenseVoiceSmall int8 ONNX`，3 轮） | — | — | **冷启 `4.21 s` / 热窗 `2.94–3.02 s`**（`3/3` 全过） | 离线 STT `66–197 ms` |
 | **执行中语音喊停\***（「停」/「别动」，2 轮实测） | — | — | **`42.5–45.2 ms` 触发急停**（`235–443 ms` 全停，`2/2`） | 零误点 |
 
