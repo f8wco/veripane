@@ -63,6 +63,13 @@ from veripane_brain.wait_conditions import (
     parse_wait_until_spec,
 )
 from veripane_brain.win_ocr import WinOcrEngine, ocr_boxes_to_uia_elements
+from veripane_brain.window_manager import (
+    FocusWindowSpec,
+    WindowEntry,
+    execute_focus_window,
+    list_desktop_windows,
+    parse_focus_window_spec,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -231,6 +238,19 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "negate": {"type": "boolean", "default": False},
             },
         },
+        {
+            "title": "FocusWindowAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "focus_window"},
+                "hwnd": {"type": "integer", "minimum": 1, "description": "Exact HWND from screen_observe(include_windows=True)."},
+                "process_name": {"type": "string", "description": "Target process name or alias (e.g. 'notepad.exe', 'calculator')."},
+                "title_contains": {"type": "string", "description": "Case-insensitive window title substring filter."},
+                "restore_minimized": {"type": "boolean", "default": True},
+                "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 10000, "default": 1500},
+            },
+        },
     ]
 }
 
@@ -354,6 +374,8 @@ class VeriPanePluginRuntime:
         memory_path: str | Path | None = None,
         consent_handler: ConsentHandler | None = None,
         ocr_engine: Any | None = None,
+        window_lister: Any | None = None,
+        window_focuser: Any | None = None,
     ) -> None:
         self.config = config
         self.embedded_core = embedded_core
@@ -374,6 +396,8 @@ class VeriPanePluginRuntime:
         self.gatekeeper = PreActionGatekeeper(config.safety, auth_manager=self.auth)
         self.voice = VoiceCommander()
         self._win_ocr: Any = ocr_engine if ocr_engine is not None else WinOcrEngine()
+        self._window_lister: Any = window_lister
+        self._window_focuser: Any = window_focuser
 
         self._embedded_server: Any = None
         self._ipc: CoreIpcClient | None = None
@@ -690,6 +714,17 @@ class VeriPanePluginRuntime:
             "duration_ms": ms,
         }
 
+    async def _list_open_windows(self, monitor: Any, *, max_windows: int = 30) -> list[WindowEntry]:
+        if self._window_lister is not None:
+            return list(self._window_lister())
+        return await asyncio.to_thread(
+            list_desktop_windows,
+            monitor,
+            gatekeeper=self.gatekeeper,
+            auth_manager=self.auth,
+            max_windows=max_windows,
+        )
+
     async def tool_screen_observe(
         self,
         *,
@@ -698,6 +733,7 @@ class VeriPanePluginRuntime:
         require_fresh: bool = True,
         annotate_som: bool = False,
         include_ocr: str = "auto",
+        include_windows: bool = False,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         if not isinstance(max_uia, int) or isinstance(max_uia, bool) or max_uia < 0 or max_uia > 200:
@@ -887,6 +923,12 @@ class VeriPanePluginRuntime:
             out["ocr_language"] = ocr_lang
             out["ocr_element_count"] = len(ocr_boxes)
             out["ocr_elements"] = [b.to_dict() for b in ocr_boxes]
+
+        if include_windows:
+            mon_info_w = ipc.hello.monitor if ipc.hello else None
+            open_wins = await self._list_open_windows(mon_info_w, max_windows=30)
+            out["open_window_count"] = len(open_wins)
+            out["open_windows"] = [w.to_public_dict() for w in open_wins]
         if annotate_som:
             out["som_annotated"] = True
             out["som_element_count"] = len(som_marks)
@@ -1144,12 +1186,15 @@ class VeriPanePluginRuntime:
                 "results": [],
             }
 
-        parsed_actions: list[Action | WaitUntilSpec] = []
+        parsed_actions: list[Action | WaitUntilSpec | FocusWindowSpec] = []
         resolved_som_meta: list[SomElement | None] = []
         for idx, raw in enumerate(actions):
-            if isinstance(raw, dict) and raw.get("kind") == "wait_until":
+            if isinstance(raw, dict) and raw.get("kind") in ("wait_until", "focus_window"):
                 try:
-                    parsed_actions.append(parse_wait_until_spec(raw, index=idx))
+                    if raw.get("kind") == "wait_until":
+                        parsed_actions.append(parse_wait_until_spec(raw, index=idx))
+                    else:
+                        parsed_actions.append(parse_focus_window_spec(raw, index=idx))
                     resolved_som_meta.append(None)
                 except ValueError as exc:
                     reason = str(exc)
@@ -1440,6 +1485,63 @@ class VeriPanePluginRuntime:
                 if wait_outcome.last_uia is not None and act.condition == "uia_text":
                     uia = wait_outcome.last_uia
                 elif idx + 1 < len(parsed_actions):
+                    uia = await ipc.request_uia(max_elements=60)
+                continue
+
+            if isinstance(act, FocusWindowSpec):
+                dispatched_count += 1
+                mon_info_f = ipc.hello.monitor if ipc.hello else None
+                wins_now = await self._list_open_windows(mon_info_f, max_windows=50)
+                focus_outcome = await execute_focus_window(
+                    act,
+                    windows=wins_now,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    focus_fn=self._window_focuser,
+                )
+                step_record_f: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": focus_outcome.ok,
+                    "executed": focus_outcome.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": focus_outcome.blocked_by_emergency_stop,
+                    "tier": focus_outcome.tier,
+                    "rule_id": focus_outcome.rule_id,
+                    "message": focus_outcome.reason,
+                    "focus_result": {
+                        "status": focus_outcome.status,
+                        "elapsed_ms": focus_outcome.elapsed_ms,
+                        "target": focus_outcome.target,
+                    },
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": "focus_window_verified_foreground",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_record_f)
+                if not focus_outcome.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if focus_outcome.status == "denied" else "focus_window"
+                    failed_tier = focus_outcome.tier
+                    failed_rule_id = focus_outcome.rule_id
+                    top_status = focus_outcome.status
+                    top_error_code = focus_outcome.error_code
+                    top_reason = focus_outcome.reason
+                    if focus_outcome.blocked_by_emergency_stop or focus_outcome.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                if idx + 1 < len(parsed_actions):
                     uia = await ipc.request_uia(max_elements=60)
                 continue
 
@@ -2191,14 +2293,24 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
                 json_schema_extra={"enum": ["auto", "always", "never"]},
             ),
         ] = "auto",
+        include_windows: Annotated[
+            bool,
+            Field(
+                description=(
+                    "Return structured inventory of visible & minimized desktop windows (`open_windows`) "
+                    "with multi-monitor index and Tier-3 privacy redaction for deterministic `focus_window` switching."
+                )
+            ),
+        ] = False,
     ):
-        """Observe the live Windows screen (foreground window, UIA tree, optional Set-of-Mark & Windows OCR)."""
+        """Observe the live Windows screen (foreground window, UIA tree, optional Set-of-Mark, OCR & open windows)."""
         res = await runtime.tool_screen_observe(
             include_image=include_image,
             max_uia=max_uia,
             require_fresh=require_fresh,
             annotate_som=annotate_som,
             include_ocr=include_ocr,
+            include_windows=include_windows,
         )
         img_b64 = res.pop("image_base64", None)
         mime_type = res.pop("mime_type", None)
@@ -2244,9 +2356,9 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (click/drag/type_text/hotkey/scroll/wait/wait_until). "
-                    "Supports zero-coordinate `element_id` from `screen_observe(annotate_som=True)` and conditional "
-                    "`wait_until` polling. Entire batch is pre-validated before step 1 executes."
+                    "Non-empty list of normalized [0,1000] actions (click/drag/type_text/hotkey/scroll/wait/wait_until/focus_window). "
+                    "Supports zero-coordinate `element_id` from `screen_observe(annotate_som=True)`, conditional "
+                    "`wait_until` polling, and gatekeeper-protected `focus_window` switching. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
                     "minItems": 1,

@@ -25,7 +25,7 @@ from typing import Any
 
 import numpy as np
 
-from veripane_brain.image_codec import decode_image_base64_rgb, encode_png_rgb
+from veripane_brain.image_codec import decode_image_base64_rgb, encode_jpeg_bgra, encode_png_rgb
 from veripane_brain.protocol import MonitorInfo, UiaElementInfo
 
 logger = logging.getLogger(__name__)
@@ -42,8 +42,11 @@ Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
 })[0]
+function ToTask($op, $resultType) {
+    return $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))
+}
 function AwaitWinRT($op, $resultType) {
-    $t = $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))
+    $t = ToTask $op $resultType
     $t.Wait()
     return $t.Result
 }
@@ -55,65 +58,92 @@ $null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Foundation,
 $null = [Windows.Storage.Streams.DataWriter, Windows.Foundation, ContentType = WindowsRuntime]
 
 $langs = @([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | ForEach-Object { $_.LanguageTag })
-$eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-if ($null -eq $eng -and $langs.Count -gt 0) {
-    $eng = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new($langs[0]))
+$eng1 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+$eng2 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
+if ($null -eq $eng1 -and $langs.Count -gt 0) {
+    $langObj = [Windows.Globalization.Language]::new($langs[0])
+    $eng1 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
+    $eng2 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
 }
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-if ($null -eq $eng) {
+if ($null -eq $eng1) {
     Write-Output (ConvertTo-Json -Compress @{ready=$false; langs=$langs; active_lang=''; error='No Windows.Media.Ocr language pack installed'})
     exit 0
 }
-Write-Output (ConvertTo-Json -Compress @{ready=$true; langs=$langs; active_lang=$eng.RecognizerLanguage.LanguageTag})
+Write-Output (ConvertTo-Json -Compress @{ready=$true; langs=$langs; active_lang=$eng1.RecognizerLanguage.LanguageTag})
 
 while ($true) {
     $line = [Console]::In.ReadLine()
-    if ($null -eq $line) { break }
-    if ($line -eq '__EXIT__') { break }
+    if ($null -eq $line -or $line -eq '__EXIT__') { break }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
+    $streams = @(); $bmps = @()
     try {
-        $req = ConvertFrom-Json $line
-        $bytes = [Convert]::FromBase64String($req.b64)
-        $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
-        $writer = [Windows.Storage.Streams.DataWriter]::new($stream.GetOutputStreamAt(0))
-        $writer.WriteBytes($bytes)
-        $null = AwaitWinRT ($writer.StoreAsync()) ([uint32])
-        $null = AwaitWinRT ($writer.FlushAsync()) ([bool])
-        $writer.DetachStream() | Out-Null
-        $writer.Dispose()
-        $stream.Seek(0)
-
-        $dec = AwaitWinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-        $bmp = AwaitWinRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-        $ocr = AwaitWinRT ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-
-        $linesOut = @()
-        foreach ($ln in $ocr.Lines) {
-            $wordsOut = @()
-            foreach ($w in $ln.Words) {
-                $r = $w.BoundingRect
-                $wordsOut += @{
-                    t = $w.Text
-                    x = [int][math]::Round($r.X)
-                    y = [int][math]::Round($r.Y)
-                    w = [int][math]::Round($r.Width)
-                    h = [int][math]::Round($r.Height)
-                }
-            }
-            $linesOut += @{line = $ln.Text; words = $wordsOut}
+        # Fast raw protocol: "b64_1" or "b64_1|b64_2" (also accepts legacy JSON {"b64": ...})
+        if ($line.StartsWith('{')) {
+            $req = ConvertFrom-Json $line
+            $b64List = @([string]$req.b64)
+            $isBatch = $false
+        } else {
+            $b64List = $line.Split('|')
+            $isBatch = ($b64List.Count -gt 1)
         }
-        $pw = [int]$dec.PixelWidth
-        $ph = [int]$dec.PixelHeight
-        $bmp.Dispose()
-        $stream.Dispose()
+        $tasks = @(); $dims = @()
+        for ($i = 0; $i -lt $b64List.Count; $i++) {
+            $bytes = [Convert]::FromBase64String($b64List[$i])
+            $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
+            $writer = [Windows.Storage.Streams.DataWriter]::new($stream.GetOutputStreamAt(0))
+            $writer.WriteBytes($bytes)
+            $null = AwaitWinRT ($writer.StoreAsync()) ([uint32])
+            $null = AwaitWinRT ($writer.FlushAsync()) ([bool])
+            $writer.DetachStream() | Out-Null
+            $writer.Dispose()
+            $stream.Seek(0)
+
+            $dec = AwaitWinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+            $bmp = AwaitWinRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+            $eng = if ($i % 2 -eq 0) { $eng1 } else { $eng2 }
+            $t = ToTask ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
+            $streams += $stream; $bmps += $bmp; $tasks += $t
+            $dims += ,@([int]$dec.PixelWidth, [int]$dec.PixelHeight)
+        }
+        [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$tasks)
+
+        $resultsOut = @()
+        for ($i = 0; $i -lt $tasks.Count; $i++) {
+            $ocr = $tasks[$i].Result
+            $linesOut = @()
+            foreach ($ln in $ocr.Lines) {
+                $wordsOut = @()
+                foreach ($w in $ln.Words) {
+                    $r = $w.BoundingRect
+                    $wordsOut += @{
+                        t = $w.Text
+                        x = [int][math]::Round($r.X)
+                        y = [int][math]::Round($r.Y)
+                        w = [int][math]::Round($r.Width)
+                        h = [int][math]::Round($r.Height)
+                    }
+                }
+                $linesOut += @{line = $ln.Text; words = $wordsOut}
+            }
+            $resultsOut += @{width = $dims[$i][0]; height = $dims[$i][1]; lines = $linesOut}
+        }
         $sw.Stop()
-        Write-Output (ConvertTo-Json -Compress -Depth 5 @{
-            ok = $true
-            width = $pw
-            height = $ph
-            ocr_ms = [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
-            lines = $linesOut
-        })
+        if ($isBatch) {
+            Write-Output (ConvertTo-Json -Compress -Depth 6 @{
+                ok = $true
+                ocr_ms = [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
+                batch = $resultsOut
+            })
+        } else {
+            Write-Output (ConvertTo-Json -Compress -Depth 5 @{
+                ok = $true
+                width = $resultsOut[0].width
+                height = $resultsOut[0].height
+                ocr_ms = [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
+                lines = $resultsOut[0].lines
+            })
+        }
     } catch {
         $sw.Stop()
         Write-Output (ConvertTo-Json -Compress @{
@@ -121,6 +151,9 @@ while ($true) {
             ocr_ms = [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
             error = $_.Exception.Message
         })
+    } finally {
+        foreach ($b in $bmps) { try { $b.Dispose() } catch {} }
+        foreach ($s in $streams) { try { $s.Dispose() } catch {} }
     }
 }
 """
@@ -277,6 +310,15 @@ def _ensure_cap_dlls() -> tuple[Any, Any] | None:
         g32.CreateCompatibleDC.restype = wintypes.HDC
         g32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
         g32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        g32.CreateDIBSection.argtypes = [
+            wintypes.HDC,
+            ctypes.POINTER(_BITMAPINFO),
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_void_p),
+            wintypes.HANDLE,
+            wintypes.DWORD,
+        ]
+        g32.CreateDIBSection.restype = wintypes.HBITMAP
         g32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
         g32.SelectObject.restype = wintypes.HGDIOBJ
         g32.BitBlt.argtypes = [
@@ -311,60 +353,79 @@ def _ensure_cap_dlls() -> tuple[Any, Any] | None:
         return (_CAP_USER32, _CAP_GDI32)
 
 
-def extract_light_on_dark_cta_rgb(rgb: np.ndarray) -> np.ndarray | None:
-    """Extracts bright text rendered on colored/dark CTA buttons into crisp black-on-white RGB.
-
-    `Windows.Media.Ocr` chooses a single global polarity per page, so white text inside blue/red/dark
-    buttons on a light-mode window is often missed. This pure-numpy pass isolates white ink
-    surrounded by dark/saturated button backgrounds so Pass 2 reads colored CTA buttons cleanly.
-    Returns `None` if no significant dark/colored UI regions exist (zero wasted OCR pass!).
-    """
-    if rgb.ndim != 3 or rgb.shape[2] < 3 or rgb.shape[0] < 24 or rgb.shape[1] < 24:
+def _extract_cta_ink_mask(r: np.ndarray, g: np.ndarray, b: np.ndarray) -> np.ndarray | None:
+    """Fast uint8 2x-downsampled separable dilation isolating white ink inside dark/colored buttons."""
+    h, w = r.shape
+    if h < 24 or w < 24:
         return None
-    r = rgb[:, :, 0].astype(np.int32)
-    g = rgb[:, :, 1].astype(np.int32)
-    b = rgb[:, :, 2].astype(np.int32)
-    lum = (r * 77 + g * 150 + b * 29) >> 8
-    sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
-
-    is_dark_or_sat = (lum < 165) | (sat > 50)
-    # Skip Pass 2 completely if <0.4% of window pixels are dark/saturated (pure plain document)
-    if int(np.count_nonzero(is_dark_or_sat)) < max(200, int(is_dark_or_sat.size * 0.004)):
+    # Pure uint8 approx luminance: max 63+127+31+31 = 252 (zero int32 widening!)
+    lum = (r >> 2) + (g >> 1) + (g >> 3) + (b >> 3)
+    mx = np.maximum(np.maximum(r, g), b)
+    mn = np.minimum(np.minimum(r, g), b)
+    is_dark_s = ((lum < 165) | ((mx - mn) > 50))[::2, ::2]
+    if int(np.count_nonzero(is_dark_s)) < max(50, int(is_dark_s.size * 0.004)):
         return None
 
-    is_bright = (r > 205) & (g > 205) & (b > 205)
-    h, w = is_dark_or_sat.shape
-    near_dark = np.zeros_like(is_dark_or_sat)
-    for dy in (-10, 0, 10):
-        for dx in (-10, 0, 10):
-            y0s, y1s = max(0, dy), min(h, h + dy)
-            x0s, x1s = max(0, dx), min(w, w + dx)
-            y0d, y1d = max(0, -dy), min(h, h - dy)
-            x0d, x1d = max(0, -dx), min(w, w - dx)
-            near_dark[y0d:y1d, x0d:x1d] |= is_dark_or_sat[y0s:y1s, x0s:x1s]
+    dh, dw = is_dark_s.shape
+    nd = is_dark_s.copy()
+    if dh > 5:
+        nd[: dh - 5, :] |= is_dark_s[5:, :]
+        nd[5:, :] |= is_dark_s[: dh - 5, :]
+    nd2 = nd.copy()
+    if dw > 5:
+        nd2[:, : dw - 5] |= nd[:, 5:]
+        nd2[:, 5:] |= nd[:, : dw - 5]
+    near_full = np.repeat(np.repeat(nd2, 2, axis=0), 2, axis=1)[:h, :w]
 
-    ink = is_bright & near_dark
+    ink = (r > 205) & (g > 205) & (b > 205) & near_full
     if int(np.count_nonzero(ink)) < 30:
         return None
-    out = np.full((h, w, 3), 255, dtype=np.uint8)
+    return ink
+
+
+def extract_light_on_dark_cta_rgb(rgb: np.ndarray) -> np.ndarray | None:
+    """Extracts bright text rendered on colored/dark CTA buttons into crisp black-on-white RGB."""
+    if rgb.ndim != 3 or rgb.shape[2] < 3:
+        return None
+    ink = _extract_cta_ink_mask(rgb[:, :, 0], rgb[:, :, 1], rgb[:, :, 2])
+    if ink is None:
+        return None
+    out = np.full((rgb.shape[0], rgb.shape[1], 3), 255, dtype=np.uint8)
     out[ink] = (0, 0, 0)
     return out
 
 
-def _box_is_on_dark_or_colored_bg(rgb: np.ndarray, local_box: tuple[int, int, int, int]) -> bool:
+def extract_light_on_dark_cta_bgra(bgra: np.ndarray) -> np.ndarray | None:
+    """Zero-swizzle BGRA counterpart of `extract_light_on_dark_cta_rgb` for direct GDI+ JPEG encode."""
+    if bgra.ndim != 3 or bgra.shape[2] < 4:
+        return None
+    ink = _extract_cta_ink_mask(bgra[:, :, 2], bgra[:, :, 1], bgra[:, :, 0])
+    if ink is None:
+        return None
+    out = np.full((bgra.shape[0], bgra.shape[1], 4), 255, dtype=np.uint8)
+    out[ink] = (0, 0, 0, 255)
+    return out
+
+
+def _box_is_on_dark_or_colored_bg(img: np.ndarray, local_box: tuple[int, int, int, int], *, is_bgra: bool = False) -> bool:
     """Confirms a Pass-2 OCR box sits on an actual dark/colored button (rejects light-page halos)."""
-    h, w, _ = rgb.shape
+    h, w, _ = img.shape
     x1 = max(0, min(w - 1, local_box[0]))
     y1 = max(0, min(h - 1, local_box[1]))
     x2 = max(x1 + 1, min(w, local_box[2]))
     y2 = max(y1 + 1, min(h, local_box[3]))
-    patch = rgb[y1:y2, x1:x2]
+    patch = img[y1:y2, x1:x2]
     if patch.size == 0:
         return False
-    r = patch[:, :, 0].astype(np.int32)
-    g = patch[:, :, 1].astype(np.int32)
-    b = patch[:, :, 2].astype(np.int32)
-    lum = (r * 77 + g * 150 + b * 29) >> 8
+    if is_bgra:
+        b = patch[:, :, 0]
+        g = patch[:, :, 1]
+        r = patch[:, :, 2]
+    else:
+        r = patch[:, :, 0]
+        g = patch[:, :, 1]
+        b = patch[:, :, 2]
+    lum = (r >> 2) + (g >> 1) + (g >> 3) + (b >> 3)
     sat = np.maximum(np.maximum(r, g), b) - np.minimum(np.minimum(r, g), b)
     dark_or_sat_ratio = float(np.mean((lum < 170) | (sat > 45)))
     return dark_or_sat_ratio >= 0.35
@@ -373,10 +434,11 @@ def _box_is_on_dark_or_colored_bg(rgb: np.ndarray, local_box: tuple[int, int, in
 def _merge_ocr_passes(
     primary: list[OcrBox],
     secondary: list[OcrBox],
-    rgb: np.ndarray,
+    img: np.ndarray,
     offset_px: tuple[int, int],
     *,
     max_boxes: int = 80,
+    is_bgra: bool = False,
 ) -> list[OcrBox]:
     """Merges Pass-1 (normal) and Pass-2 (light-on-dark CTA) OCR boxes without duplicates or halos."""
     merged = list(primary)
@@ -394,16 +456,16 @@ def _merge_ocr_passes(
         if overlaps:
             continue
         local_px = (b.bbox_px[0] - ox, b.bbox_px[1] - oy, b.bbox_px[2] - ox, b.bbox_px[3] - oy)
-        if not _box_is_on_dark_or_colored_bg(rgb, local_px):
+        if not _box_is_on_dark_or_colored_bg(img, local_px, is_bgra=is_bgra):
             continue
         merged.append(b)
     return merged
 
 
-def capture_hwnd_native_rgb(
+def capture_hwnd_native_bgra(
     hwnd: int, monitor: MonitorInfo | None
 ) -> tuple[np.ndarray, tuple[int, int], tuple[int, int]] | None:
-    """Captures a foreground window at 100% native physical resolution as contiguous HxWx3 RGB."""
+    """Captures a foreground window at 100% native physical resolution directly into BGRA via CreateDIBSection."""
     if not IS_WINDOWS or not hwnd or monitor is None:
         return None
     dlls = _ensure_cap_dlls()
@@ -432,10 +494,6 @@ def capture_hwnd_native_rgb(
         old_obj = None
         try:
             hdc_mem = gdi32.CreateCompatibleDC(hdc_screen)
-            hbm = gdi32.CreateCompatibleBitmap(hdc_screen, w, h)
-            old_obj = gdi32.SelectObject(hdc_mem, hbm)
-            if not gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, cl, ct, 0x00CC0020):
-                return None
             bmi = _BITMAPINFO()
             bmi.bmiHeader.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
             bmi.bmiHeader.biWidth = w
@@ -443,12 +501,17 @@ def capture_hwnd_native_rgb(
             bmi.bmiHeader.biPlanes = 1
             bmi.bmiHeader.biBitCount = 32
             bmi.bmiHeader.biCompression = 0  # BI_RGB
-            raw = ctypes.create_string_buffer(w * h * 4)
-            if gdi32.GetDIBits(hdc_mem, hbm, 0, h, raw, ctypes.byref(bmi), 0) == 0:
+            bits_ptr = ctypes.c_void_p()
+            hbm = gdi32.CreateDIBSection(hdc_mem, ctypes.byref(bmi), 0, ctypes.byref(bits_ptr), None, 0)
+            if not hbm or not bits_ptr.value:
                 return None
-            bgra = np.frombuffer(raw.raw, dtype=np.uint8).reshape((h, w, 4))
-            rgb = np.ascontiguousarray(bgra[:, :, 2::-1])
-            return (rgb, (cl - ml, ct - mt), (int(monitor.width), int(monitor.height)))
+            old_obj = gdi32.SelectObject(hdc_mem, hbm)
+            if not gdi32.BitBlt(hdc_mem, 0, 0, w, h, hdc_screen, cl, ct, 0x00CC0020):
+                return None
+            buf = (ctypes.c_uint8 * (w * h * 4)).from_address(bits_ptr.value)
+            bgra = np.array(np.ctypeslib.as_array(buf).reshape((h, w, 4)), copy=True)
+            bgra[:, :, 3] = 255
+            return (bgra, (cl - ml, ct - mt), (int(monitor.width), int(monitor.height)))
         finally:
             if hdc_mem and old_obj:
                 gdi32.SelectObject(hdc_mem, old_obj)
@@ -459,6 +522,17 @@ def capture_hwnd_native_rgb(
             user32.ReleaseDC(None, hdc_screen)
     except Exception:
         return None
+
+
+def capture_hwnd_native_rgb(
+    hwnd: int, monitor: MonitorInfo | None
+) -> tuple[np.ndarray, tuple[int, int], tuple[int, int]] | None:
+    """Captures a foreground window at 100% native physical resolution as contiguous HxWx3 RGB."""
+    cap = capture_hwnd_native_bgra(hwnd, monitor)
+    if cap is None:
+        return None
+    bgra, off, msz = cap
+    return (np.ascontiguousarray(bgra[:, :, 2::-1]), off, msz)
 
 
 def capture_hwnd_native_png_base64(
@@ -578,7 +652,7 @@ class WinOcrEngine:
                 )
             assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
             try:
-                self._proc.stdin.write(json.dumps({"b64": image_base64}) + "\n")
+                self._proc.stdin.write(image_base64 + "\n")
                 self._proc.stdin.flush()
                 raw_resp = self._proc.stdout.readline()
                 if not raw_resp:
@@ -625,6 +699,90 @@ class WinOcrEngine:
                     error=str(exc),
                 )
 
+    def _recognize_batch_base64(
+        self,
+        images_b64: list[str],
+        *,
+        max_boxes: int = 80,
+        region_offset_px: tuple[int, int] = (0, 0),
+        norm_space_px: tuple[int, int] | None = None,
+    ) -> list[OcrResult]:
+        """Runs 1..N OCR passes concurrently via WinRT `Task.WaitAll` in a single pipe round-trip."""
+        if len(images_b64) == 1:
+            return [
+                self.recognize_base64(
+                    images_b64[0],
+                    max_boxes=max_boxes,
+                    region_offset_px=region_offset_px,
+                    norm_space_px=norm_space_px,
+                )
+            ]
+        t0 = time.perf_counter()
+        with self._lock:
+            if not self._ensure_worker_locked():
+                err = OcrResult(
+                    ok=False,
+                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    error=self._init_error or "Windows OCR unavailable",
+                )
+                return [err for _ in images_b64]
+            assert self._proc is not None and self._proc.stdin is not None and self._proc.stdout is not None
+            try:
+                self._proc.stdin.write("|".join(images_b64) + "\n")
+                self._proc.stdin.flush()
+                raw_resp = self._proc.stdout.readline()
+                if not raw_resp:
+                    self._close_locked()
+                    err = OcrResult(
+                        ok=False,
+                        elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                        error="WinRT OCR worker closed unexpectedly",
+                    )
+                    return [err for _ in images_b64]
+                data = json.loads(raw_resp)
+                elapsed = round((time.perf_counter() - t0) * 1000.0, 2)
+                if not data.get("ok"):
+                    err = OcrResult(
+                        ok=False,
+                        elapsed_ms=elapsed,
+                        active_language=self._active_lang,
+                        available_languages=list(self._available_langs),
+                        error=str(data.get("error") or "WinRT batch OCR failed"),
+                    )
+                    return [err for _ in images_b64]
+                out_list: list[OcrResult] = []
+                for item in data.get("batch") or []:
+                    w = int(item.get("width", 0))
+                    h = int(item.get("height", 0))
+                    boxes = cluster_ocr_lines_to_boxes(
+                        item.get("lines") or [],
+                        w,
+                        h,
+                        max_boxes=max_boxes,
+                        region_offset_px=region_offset_px,
+                        norm_space_px=norm_space_px,
+                    )
+                    out_list.append(
+                        OcrResult(
+                            ok=True,
+                            boxes=boxes,
+                            elapsed_ms=elapsed,
+                            width=w,
+                            height=h,
+                            active_language=self._active_lang,
+                            available_languages=list(self._available_langs),
+                        )
+                    )
+                return out_list
+            except Exception as exc:
+                self._close_locked()
+                err = OcrResult(
+                    ok=False,
+                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+                    error=str(exc),
+                )
+                return [err for _ in images_b64]
+
     def recognize_window_or_frame(
         self,
         image_base64: str,
@@ -634,39 +792,30 @@ class WinOcrEngine:
         max_boxes: int = 80,
         dual_polarity: bool = True,
     ) -> OcrResult:
-        """Prefers 100% native-resolution foreground window crop + dual-polarity CTA pass.
-
-        Pass 1 reads standard dark-on-light text; Pass 2 isolates light-on-dark/colored CTA
-        buttons (e.g. white text on blue/red/dark surfaces) and merges verified non-overlapping boxes.
-        """
+        """Prefers 100% native-resolution foreground window BGRA crop + parallel dual-polarity CTA pass."""
         t0 = time.perf_counter()
         if hwnd and monitor is not None:
-            cap = capture_hwnd_native_rgb(hwnd, monitor)
+            cap = capture_hwnd_native_bgra(hwnd, monitor)
             if cap is not None:
-                rgb, offset_px, mon_size = cap
-                png_b64 = base64.b64encode(encode_png_rgb(rgb)).decode("ascii")
-                r1 = self.recognize_base64(
-                    png_b64,
+                bgra, offset_px, mon_size = cap
+                b1 = base64.b64encode(encode_jpeg_bgra(bgra, quality=92)).decode("ascii")
+                imgs = [b1]
+                if dual_polarity:
+                    cta_bgra = extract_light_on_dark_cta_bgra(bgra)
+                    if cta_bgra is not None:
+                        imgs.append(base64.b64encode(encode_jpeg_bgra(cta_bgra, quality=90)).decode("ascii"))
+                batch_res = self._recognize_batch_base64(
+                    imgs,
                     max_boxes=max_boxes,
                     region_offset_px=offset_px,
                     norm_space_px=mon_size,
                 )
-                if not r1.ok or not dual_polarity:
-                    return r1
-                cta_rgb = extract_light_on_dark_cta_rgb(rgb)
-                if cta_rgb is not None:
-                    cta_b64 = base64.b64encode(encode_png_rgb(cta_rgb)).decode("ascii")
-                    r2 = self.recognize_base64(
-                        cta_b64,
-                        max_boxes=max_boxes,
-                        region_offset_px=offset_px,
-                        norm_space_px=mon_size,
+                r1 = batch_res[0]
+                if len(batch_res) > 1 and r1.ok and batch_res[1].ok and batch_res[1].boxes:
+                    r1.boxes = _merge_ocr_passes(
+                        r1.boxes, batch_res[1].boxes, bgra, offset_px, max_boxes=max_boxes, is_bgra=True
                     )
-                    if r2.ok and r2.boxes:
-                        r1.boxes = _merge_ocr_passes(
-                            r1.boxes, r2.boxes, rgb, offset_px, max_boxes=max_boxes
-                        )
-                        r1.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+                r1.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
                 return r1
         return self.recognize_base64(image_base64, max_boxes=max_boxes)
 
