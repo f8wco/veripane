@@ -99,6 +99,7 @@ from veripane_brain.control_state import (
     ReadDiskSpaceSpec,
     ReadDisplayThemeSpec,
     ReadFocusedControlSpec,
+    ReadInputDevicesSpec,
     ReadKeyboardStateSpec,
     ReadNetworkStateSpec,
     ReadPixelColorSpec,
@@ -123,6 +124,7 @@ from veripane_brain.control_state import (
     execute_read_disk_space,
     execute_read_display_theme,
     execute_read_focused_control,
+    execute_read_input_devices,
     execute_read_keyboard_state,
     execute_read_network_state,
     execute_read_pixel_color,
@@ -147,6 +149,7 @@ from veripane_brain.control_state import (
     parse_read_disk_space_spec,
     parse_read_display_theme_spec,
     parse_read_focused_control_spec,
+    parse_read_input_devices_spec,
     parse_read_keyboard_state_spec,
     parse_read_network_state_spec,
     parse_read_pixel_color_spec,
@@ -1238,6 +1241,19 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_is_24h_clock": {"type": "boolean", "description": "Optional 24-hour vs 12-hour clock preference assertion."},
                 "expect_decimal_separator": {"type": "string", "default": "", "description": "Optional regional decimal separator assertion ('.' or ',')."},
                 "expect_utc_offset_minutes": {"type": "integer", "minimum": -720, "maximum": 840, "description": "Optional signed UTC timezone offset assertion in minutes (e.g. 540 for UTC+9)."},
+            },
+        },
+        {
+            "title": "ReadInputDevicesAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_input_devices"},
+                "expect_mouse_present": {"type": "boolean", "description": "Optional assertion that a pointing device is attached."},
+                "expect_mouse_swapped": {"type": "boolean", "description": "Optional assertion on Windows SM_SWAPBUTTON (left-handed swapped primary/secondary mouse buttons)."},
+                "expect_touch_supported": {"type": "boolean", "description": "Optional touch digitizer capability assertion."},
+                "expect_min_keyboards": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Optional minimum RawInput keyboard count assertion (never reads device serials or paths)."},
+                "expect_min_mice": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Optional minimum RawInput mouse count assertion."},
             },
         },
     ]
@@ -2903,6 +2919,7 @@ class VeriPanePluginRuntime:
                 "read_disk_space",
                 "read_display_theme",
                 "read_system_locale",
+                "read_input_devices",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2996,6 +3013,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_display_theme_spec(raw, index=idx))
                     elif kind_s == "read_system_locale":
                         parsed_actions.append(parse_read_system_locale_spec(raw, index=idx))
+                    elif kind_s == "read_input_devices":
+                        parsed_actions.append(parse_read_input_devices_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -3232,6 +3251,7 @@ class VeriPanePluginRuntime:
                         ReadDiskSpaceSpec,
                         ReadDisplayThemeSpec,
                         ReadSystemLocaleSpec,
+                        ReadInputDevicesSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -3305,6 +3325,7 @@ class VeriPanePluginRuntime:
             ReadDiskSpaceSpec,
             ReadDisplayThemeSpec,
             ReadSystemLocaleSpec,
+            ReadInputDevicesSpec,
             ReadWindowListSpec,
             ReadMonitorsSpec,
             FillFormSpec,
@@ -5459,6 +5480,52 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
+            if isinstance(act, ReadInputDevicesSpec):
+                dispatched_count += 1
+                id_out = await execute_read_input_devices(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_id: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": id_out.ok,
+                    "executed": id_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": id_out.blocked_by_emergency_stop,
+                    "tier": id_out.tier,
+                    "rule_id": id_out.rule_id,
+                    "message": id_out.reason,
+                    "input_devices_result": id_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_input_devices_{id_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_id)
+                if not id_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if id_out.status == "denied" else "read_input_devices"
+                    failed_tier = id_out.tier
+                    failed_rule_id = id_out.rule_id
+                    top_status = id_out.status
+                    top_error_code = id_out.error_code
+                    top_reason = id_out.reason
+                    if id_out.blocked_by_emergency_stop or id_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
             if isinstance(act, FillFormSpec):
                 dispatched_count += 1
 
@@ -7553,8 +7620,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 54 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 55 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

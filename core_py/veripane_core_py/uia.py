@@ -10061,3 +10061,85 @@ def read_win32_system_locale() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_system_locale failed: %s", exc)
         return None
+
+
+class _RAWINPUTDEVICELIST(ctypes.Structure):
+    _fields_ = [
+        ("hDevice", ctypes.c_void_p),
+        ("dwType", wintypes.DWORD),
+    ]
+
+
+def read_win32_input_devices() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-serial Windows input hardware capability & RawInput count inspector.
+
+    Uses only Microsoft-signed `user32.dll` (`GetSystemMetrics` + `GetRawInputDeviceList`).
+    Never calls `GetRawInputDeviceInfoW`, so USB VID/PID, HID device paths, Bluetooth MACs,
+    and hardware serial numbers are never read or exposed.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+        u32.GetRawInputDeviceList.argtypes = [
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.UINT),
+            wintypes.UINT,
+        ]
+        u32.GetRawInputDeviceList.restype = wintypes.UINT
+
+        mouse_present = bool(u32.GetSystemMetrics(19))  # SM_MOUSEPRESENT
+        mouse_swapped = bool(u32.GetSystemMetrics(23))  # SM_SWAPBUTTON
+        mouse_buttons = max(0, int(u32.GetSystemMetrics(43)))  # SM_CMOUSEBUTTONS
+        mouse_wheel = bool(u32.GetSystemMetrics(75))  # SM_MOUSEWHEELPRESENT
+        mouse_hwheel = bool(u32.GetSystemMetrics(91))  # SM_MOUSEHORIZONTALWHEELPRESENT
+        dig_flags = int(u32.GetSystemMetrics(94))  # SM_DIGITIZER
+        touch_supported = bool(dig_flags & 0x03)  # NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH
+        pen_supported = bool(dig_flags & 0x0C)  # NID_INTEGRATED_PEN | NID_EXTERNAL_PEN
+        multi_touch = bool(touch_supported and (dig_flags & 0x40))  # NID_MULTI_INPUT
+        max_touches = max(0, int(u32.GetSystemMetrics(95))) if touch_supported else 0  # SM_MAXIMUMTOUCHES
+        slate_val = int(u32.GetSystemMetrics(0x2003))  # SM_CONVERTIBLESLATEMODE (0 = slate/tablet)
+        is_tablet_slate = bool(touch_supported and slate_val == 0)
+
+        raw_mice = 0
+        raw_kbds = 0
+        raw_hids = 0
+        num_devs = wintypes.UINT(0)
+        cb_size = ctypes.sizeof(_RAWINPUTDEVICELIST)
+        rc0 = u32.GetRawInputDeviceList(None, ctypes.byref(num_devs), cb_size)
+        if rc0 != 0xFFFFFFFF and num_devs.value > 0:
+            n_cap = min(int(num_devs.value) + 16, 1024)
+            arr = (_RAWINPUTDEVICELIST * n_cap)()
+            cnt = wintypes.UINT(n_cap)
+            n_got = int(u32.GetRawInputDeviceList(ctypes.byref(arr), ctypes.byref(cnt), cb_size))
+            if n_got != 0xFFFFFFFF and n_got >= 0:
+                for i in range(min(n_got, n_cap)):
+                    dt = int(arr[i].dwType)
+                    if dt == 0:  # RIM_TYPEMOUSE
+                        raw_mice += 1
+                    elif dt == 1:  # RIM_TYPEKEYBOARD
+                        raw_kbds += 1
+                    elif dt == 2:  # RIM_TYPEHID
+                        raw_hids += 1
+
+        return {
+            "mouse_present": mouse_present,
+            "mouse_swapped_buttons": mouse_swapped,
+            "mouse_buttons": mouse_buttons,
+            "mouse_wheel_present": mouse_wheel,
+            "mouse_horizontal_wheel": mouse_hwheel,
+            "touch_supported": touch_supported,
+            "multi_touch_supported": multi_touch,
+            "pen_supported": pen_supported,
+            "max_touch_points": max_touches,
+            "is_tablet_slate_mode": is_tablet_slate,
+            "raw_mouse_count": raw_mice,
+            "raw_keyboard_count": raw_kbds,
+            "raw_hid_count": raw_hids,
+            "total_raw_devices": raw_mice + raw_kbds + raw_hids,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_input_devices failed: %s", exc)
+        return None

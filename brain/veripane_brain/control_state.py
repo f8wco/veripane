@@ -7767,3 +7767,280 @@ async def execute_read_system_locale(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 55th Zero-Coordinate Primitive: `read_input_devices` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_READ_INPUT_DEVICES_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_mouse_present",
+        "expect_mouse_swapped",
+        "expect_touch_supported",
+        "expect_min_keyboards",
+        "expect_min_mice",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadInputDevicesSpec:
+    expect_mouse_present: bool | None = None
+    expect_mouse_swapped: bool | None = None
+    expect_touch_supported: bool | None = None
+    expect_min_keyboards: int | None = None
+    expect_min_mice: int | None = None
+
+
+@dataclass
+class ReadInputDevicesOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    mouse_present: bool = False
+    mouse_swapped_buttons: bool = False
+    mouse_buttons: int = 0
+    mouse_wheel_present: bool = False
+    mouse_horizontal_wheel: bool = False
+    touch_supported: bool = False
+    multi_touch_supported: bool = False
+    pen_supported: bool = False
+    max_touch_points: int = 0
+    is_tablet_slate_mode: bool = False
+    raw_mouse_count: int = 0
+    raw_keyboard_count: int = 0
+    raw_hid_count: int = 0
+    total_raw_devices: int = 0
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "mouse_present": self.mouse_present,
+            "mouse_swapped_buttons": self.mouse_swapped_buttons,
+            "mouse_buttons": self.mouse_buttons,
+            "mouse_wheel_present": self.mouse_wheel_present,
+            "mouse_horizontal_wheel": self.mouse_horizontal_wheel,
+            "touch_supported": self.touch_supported,
+            "multi_touch_supported": self.multi_touch_supported,
+            "pen_supported": self.pen_supported,
+            "max_touch_points": self.max_touch_points,
+            "is_tablet_slate_mode": self.is_tablet_slate_mode,
+            "raw_mouse_count": self.raw_mouse_count,
+            "raw_keyboard_count": self.raw_keyboard_count,
+            "raw_hid_count": self.raw_hid_count,
+            "total_raw_devices": self.total_raw_devices,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_input_devices_spec(raw: dict[str, Any], *, index: int = 0) -> ReadInputDevicesSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_input_devices":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_input_devices'")
+    extra = sorted(set(raw.keys()) - _READ_INPUT_DEVICES_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    opt_bools: dict[str, bool | None] = {}
+    for bname in ("expect_mouse_present", "expect_mouse_swapped", "expect_touch_supported"):
+        bv = raw.get(bname)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bname}': boolean required")
+        opt_bools[bname] = bv
+
+    opt_ints: dict[str, int | None] = {}
+    for iname in ("expect_min_keyboards", "expect_min_mice"):
+        iv = raw.get(iname)
+        if iv is not None:
+            if isinstance(iv, bool) or not isinstance(iv, int) or iv < 0 or iv > 100:
+                raise ValueError(f"Validation failed at '{prefix}.{iname}': integer in [0, 100] required")
+            opt_ints[iname] = int(iv)
+        else:
+            opt_ints[iname] = None
+
+    return ReadInputDevicesSpec(
+        expect_mouse_present=opt_bools["expect_mouse_present"],
+        expect_mouse_swapped=opt_bools["expect_mouse_swapped"],
+        expect_touch_supported=opt_bools["expect_touch_supported"],
+        expect_min_keyboards=opt_ints["expect_min_keyboards"],
+        expect_min_mice=opt_ints["expect_min_mice"],
+    )
+
+
+def _default_native_input_devices() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_input_devices
+
+        return read_win32_input_devices()
+    except Exception:
+        return None
+
+
+async def execute_read_input_devices(
+    spec: ReadInputDevicesSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_input_devices_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadInputDevicesOutcome:
+    """Zero-screenshot, zero-serial Windows input hardware capability & RawInput counter."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadInputDevicesOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_input_devices: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE inspecting OS input devices!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadInputDevicesOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_input_devices blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_input_devices_fn if native_input_devices_fn is not None else _default_native_input_devices
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadInputDevicesOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="input_devices_unavailable",
+            reason=f"read_input_devices: Windows input device metrics unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    m_pres = bool(raw.get("mouse_present", False))
+    m_swap = bool(raw.get("mouse_swapped_buttons", False))
+    m_btns = max(0, int(raw.get("mouse_buttons") or 0))
+    m_whl = bool(raw.get("mouse_wheel_present", False))
+    m_hwhl = bool(raw.get("mouse_horizontal_wheel", False))
+    t_sup = bool(raw.get("touch_supported", False))
+    mt_sup = bool(raw.get("multi_touch_supported", False))
+    p_sup = bool(raw.get("pen_supported", False))
+    max_tp = max(0, int(raw.get("max_touch_points") or 0))
+    slate = bool(raw.get("is_tablet_slate_mode", False))
+    r_mice = max(0, int(raw.get("raw_mouse_count") or 0))
+    r_kbds = max(0, int(raw.get("raw_keyboard_count") or 0))
+    r_hids = max(0, int(raw.get("raw_hid_count") or 0))
+    tot_raw = r_mice + r_kbds + r_hids
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "mouse_present": m_pres,
+        "mouse_swapped_buttons": m_swap,
+        "mouse_buttons": m_btns,
+        "mouse_wheel_present": m_whl,
+        "mouse_horizontal_wheel": m_hwhl,
+        "touch_supported": t_sup,
+        "multi_touch_supported": mt_sup,
+        "pen_supported": p_sup,
+        "max_touch_points": max_tp,
+        "is_tablet_slate_mode": slate,
+        "raw_mouse_count": r_mice,
+        "raw_keyboard_count": r_kbds,
+        "raw_hid_count": r_hids,
+        "total_raw_devices": tot_raw,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_mouse_present is not None and m_pres != spec.expect_mouse_present:
+        return ReadInputDevicesOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="input_devices_mouse_present_mismatch",
+            reason=f"read_input_devices expected mouse_present={spec.expect_mouse_present}, got {m_pres} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_mouse_swapped is not None and m_swap != spec.expect_mouse_swapped:
+        return ReadInputDevicesOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="input_devices_mouse_swapped_mismatch",
+            reason=f"read_input_devices expected mouse_swapped={spec.expect_mouse_swapped}, got {m_swap} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_touch_supported is not None and t_sup != spec.expect_touch_supported:
+        return ReadInputDevicesOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="input_devices_touch_mismatch",
+            reason=f"read_input_devices expected touch_supported={spec.expect_touch_supported}, got {t_sup} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_keyboards is not None and r_kbds < spec.expect_min_keyboards:
+        return ReadInputDevicesOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="input_devices_keyboards_below_min",
+            reason=f"read_input_devices expected raw_keyboard_count >= {spec.expect_min_keyboards}, got {r_kbds} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_mice is not None and r_mice < spec.expect_min_mice:
+        return ReadInputDevicesOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="input_devices_mice_below_min",
+            reason=f"read_input_devices expected raw_mouse_count >= {spec.expect_min_mice}, got {r_mice} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadInputDevicesOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_input_devices: mice={r_mice} (swapped={m_swap}, buttons={m_btns}), "
+            f"keyboards={r_kbds}, hid={r_hids}, touch={t_sup} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
