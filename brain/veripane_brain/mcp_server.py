@@ -94,6 +94,7 @@ from veripane_brain.control_state import (
     ReadControlTreeSpec,
     ReadCursorStateSpec,
     ReadFocusedControlSpec,
+    ReadKeyboardStateSpec,
     ReadPixelColorSpec,
     ReadProgressBarSpec,
     ReadScrollPositionSpec,
@@ -106,6 +107,7 @@ from veripane_brain.control_state import (
     execute_read_control_tree,
     execute_read_cursor_state,
     execute_read_focused_control,
+    execute_read_keyboard_state,
     execute_read_pixel_color,
     execute_read_progress_bar,
     execute_read_scroll_position,
@@ -118,6 +120,7 @@ from veripane_brain.control_state import (
     parse_read_control_tree_spec,
     parse_read_cursor_state_spec,
     parse_read_focused_control_spec,
+    parse_read_keyboard_state_spec,
     parse_read_pixel_color_spec,
     parse_read_progress_bar_spec,
     parse_read_scroll_position_spec,
@@ -1028,6 +1031,20 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 },
                 "expect_not_busy": {"type": "boolean", "default": False, "description": "Fail if the live cursor is in a busy/loading state (wait or appstarting)."},
                 "expect_visible": {"type": "boolean", "description": "Optional cursor visibility assertion."},
+            },
+        },
+        {
+            "title": "ReadKeyboardStateAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_keyboard_state"},
+                "expect_caps_lock": {"type": "boolean", "description": "Optional Caps Lock toggle state assertion."},
+                "expect_num_lock": {"type": "boolean", "description": "Optional Num Lock toggle state assertion."},
+                "expect_scroll_lock": {"type": "boolean", "description": "Optional Scroll Lock toggle state assertion."},
+                "expect_no_modifiers_pressed": {"type": "boolean", "default": False, "description": "Fail if Ctrl/Shift/Alt/Win is currently held down."},
+                "expect_locale_prefix": {"type": "string", "default": "", "description": "Optional case-insensitive BCP-47 keyboard layout prefix assertion (e.g. 'en', 'en-US', 'zh-CN', 'ja')."},
+                "expect_ime_open": {"type": "boolean", "description": "Optional foreground IME open/closed status assertion."},
             },
         },
     ]
@@ -2681,6 +2698,7 @@ class VeriPanePluginRuntime:
                 "read_tooltip",
                 "read_scroll_position",
                 "read_cursor_state",
+                "read_keyboard_state",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2750,6 +2768,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_scroll_position_spec(raw, index=idx))
                     elif kind_s == "read_cursor_state":
                         parsed_actions.append(parse_read_cursor_state_spec(raw, index=idx))
+                    elif kind_s == "read_keyboard_state":
+                        parsed_actions.append(parse_read_keyboard_state_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -2974,6 +2994,7 @@ class VeriPanePluginRuntime:
                         ReadTooltipSpec,
                         ReadScrollPositionSpec,
                         ReadCursorStateSpec,
+                        ReadKeyboardStateSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -4611,6 +4632,52 @@ class VeriPanePluginRuntime:
                     top_error_code = cs_out.error_code
                     top_reason = cs_out.reason
                     if cs_out.blocked_by_emergency_stop or cs_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadKeyboardStateSpec):
+                dispatched_count += 1
+                ks_out = await execute_read_keyboard_state(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_ks: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": ks_out.ok,
+                    "executed": ks_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": ks_out.blocked_by_emergency_stop,
+                    "tier": ks_out.tier,
+                    "rule_id": ks_out.rule_id,
+                    "message": ks_out.reason,
+                    "keyboard_state_result": ks_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_keyboard_state_{ks_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_ks)
+                if not ks_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if ks_out.status == "denied" else "read_keyboard_state"
+                    failed_tier = ks_out.tier
+                    failed_rule_id = ks_out.rule_id
+                    top_status = ks_out.status
+                    top_error_code = ks_out.error_code
+                    top_reason = ks_out.reason
+                    if ks_out.blocked_by_emergency_stop or ks_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -6710,8 +6777,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 42 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 43 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

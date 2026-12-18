@@ -5012,6 +5012,193 @@ def read_win32_cursor_state(monitor: MonitorInfo | None = None) -> dict[str, Any
         return None
 
 
+_FALLBACK_LANGID_LOCALES: dict[int, str] = {
+    0x0409: "en-US",
+    0x0809: "en-GB",
+    0x0804: "zh-CN",
+    0x0404: "zh-TW",
+    0x0C04: "zh-HK",
+    0x0411: "ja-JP",
+    0x0412: "ko-KR",
+    0x0407: "de-DE",
+    0x040C: "fr-FR",
+    0x040A: "es-ES",
+    0x0410: "it-IT",
+    0x0419: "ru-RU",
+    0x0416: "pt-BR",
+    0x0816: "pt-PT",
+    0x0413: "nl-NL",
+    0x0415: "pl-PL",
+    0x041F: "tr-TR",
+    0x0401: "ar-SA",
+    0x0439: "hi-IN",
+    0x041E: "th-TH",
+    0x042A: "vi-VN",
+}
+
+
+class _GUITHREADINFO_KBD(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", RECT),
+    ]
+
+
+def read_win32_keyboard_state(hwnd: int = 0) -> dict[str, Any] | None:
+    """Sub-millisecond pure-`ctypes` keyboard layout, lock-key, modifier, and IME state reader.
+
+    Uses Microsoft-signed `user32.dll`, `kernel32.dll`, and `imm32.dll` (`GetKeyState`,
+    `GetAsyncKeyState`, `GetKeyboardLayout`, `LCIDToLocaleName`, `ImmGetDefaultIMEWnd` +
+    `SendMessageTimeoutW`) with zero screenshots, zero keystrokes, and zero cursor movement.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u32.GetKeyboardLayout.argtypes = [wintypes.DWORD]
+        u32.GetKeyboardLayout.restype = wintypes.HKL
+        u32.GetKeyState.argtypes = [ctypes.c_int]
+        u32.GetKeyState.restype = ctypes.c_short
+        u32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+        u32.GetAsyncKeyState.restype = ctypes.c_short
+        u32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO_KBD)]
+        u32.GetGUIThreadInfo.restype = wintypes.BOOL
+        u32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            ctypes.c_size_t,
+            ctypes.c_ssize_t,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
+        k32.LCIDToLocaleName.argtypes = [wintypes.LCID, wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD]
+        k32.LCIDToLocaleName.restype = ctypes.c_int
+        k32.GetLocaleInfoEx.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPWSTR, ctypes.c_int]
+        k32.GetLocaleInfoEx.restype = ctypes.c_int
+
+        fg_h = int(hwnd or 0)
+        if not fg_h:
+            fg_h = int(u32.GetForegroundWindow() or 0)
+
+        pid_out = wintypes.DWORD(0)
+        fg_tid = int(u32.GetWindowThreadProcessId(wintypes.HWND(fg_h), ctypes.byref(pid_out)) or 0) if fg_h else 0
+
+        focus_h = 0
+        if fg_tid:
+            gti = _GUITHREADINFO_KBD()
+            gti.cbSize = ctypes.sizeof(_GUITHREADINFO_KBD)
+            if u32.GetGUIThreadInfo(fg_tid, ctypes.byref(gti)):
+                focus_h = int(gti.hwndFocus or 0)
+
+        raw_hkl = u32.GetKeyboardLayout(fg_tid) if fg_tid else u32.GetKeyboardLayout(0)
+        if not raw_hkl and fg_tid:
+            raw_hkl = u32.GetKeyboardLayout(0)
+        hkl_int = int(raw_hkl or 0) & 0xFFFFFFFFFFFFFFFF
+        lang_id = hkl_int & 0xFFFF
+        layout_id = (hkl_int >> 16) & 0xFFFF
+
+        locale_name = ""
+        if lang_id:
+            loc_buf = ctypes.create_unicode_buffer(85)
+            if k32.LCIDToLocaleName(lang_id, loc_buf, 85, 0) > 0:
+                locale_name = loc_buf.value
+        if not locale_name:
+            locale_name = _FALLBACK_LANGID_LOCALES.get(lang_id, "")
+
+        language_name = ""
+        if locale_name:
+            # LOCALE_SENGLISHLANGUAGENAME = 0x00001001
+            lang_buf = ctypes.create_unicode_buffer(128)
+            if k32.GetLocaleInfoEx(locale_name, 0x00001001, lang_buf, 128) > 0:
+                language_name = lang_buf.value
+
+        caps_lock = bool(u32.GetKeyState(0x14) & 0x0001)   # VK_CAPITAL
+        num_lock = bool(u32.GetKeyState(0x90) & 0x0001)    # VK_NUMLOCK
+        scroll_lock = bool(u32.GetKeyState(0x91) & 0x0001)  # VK_SCROLL
+
+        ctrl_down = bool(u32.GetAsyncKeyState(0x11) & 0x8000)
+        shift_down = bool(u32.GetAsyncKeyState(0x10) & 0x8000)
+        alt_down = bool(u32.GetAsyncKeyState(0x12) & 0x8000)
+        win_down = bool(
+            (u32.GetAsyncKeyState(0x5B) & 0x8000) or (u32.GetAsyncKeyState(0x5C) & 0x8000)
+        )
+        modifiers = {
+            "ctrl": ctrl_down,
+            "shift": shift_down,
+            "alt": alt_down,
+            "win": win_down,
+        }
+        pressed_modifiers = [k for k, v in modifiers.items() if v]
+
+        ime_open: bool | None = None
+        ime_native_mode: bool | None = None
+        ime_fullshape: bool | None = None
+        ime_conversion_mode: int | None = None
+        try:
+            imm32 = ctypes.WinDLL("imm32", use_last_error=True)
+            imm32.ImmGetDefaultIMEWnd.argtypes = [wintypes.HWND]
+            imm32.ImmGetDefaultIMEWnd.restype = wintypes.HWND
+            ime_target = focus_h or fg_h
+            ime_hwnd = int(imm32.ImmGetDefaultIMEWnd(wintypes.HWND(ime_target)) or 0) if ime_target else 0
+            if not ime_hwnd and fg_h and focus_h and fg_h != focus_h:
+                ime_hwnd = int(imm32.ImmGetDefaultIMEWnd(wintypes.HWND(fg_h)) or 0)
+            if ime_hwnd:
+                # WM_IME_CONTROL = 0x0283, SMTO_ABORTIFHUNG = 0x0002
+                res_open = ctypes.c_size_t(0)
+                if u32.SendMessageTimeoutW(
+                    wintypes.HWND(ime_hwnd), 0x0283, 0x0005, 0, 0x0002, 200, ctypes.byref(res_open)
+                ):
+                    ime_open = bool(res_open.value)
+                res_conv = ctypes.c_size_t(0)
+                if u32.SendMessageTimeoutW(
+                    wintypes.HWND(ime_hwnd), 0x0283, 0x0001, 0, 0x0002, 200, ctypes.byref(res_conv)
+                ):
+                    conv_val = int(res_conv.value)
+                    ime_conversion_mode = conv_val
+                    ime_native_mode = bool(conv_val & 0x0001)   # IME_CMODE_NATIVE
+                    ime_fullshape = bool(conv_val & 0x0008)     # IME_CMODE_FULLSHAPE
+        except Exception:
+            pass
+
+        return {
+            "caps_lock": caps_lock,
+            "num_lock": num_lock,
+            "scroll_lock": scroll_lock,
+            "modifiers": modifiers,
+            "pressed_modifiers": pressed_modifiers,
+            "any_modifier_pressed": bool(pressed_modifiers),
+            "hkl_hex": f"0x{hkl_int:08X}",
+            "lang_id": int(lang_id),
+            "lang_id_hex": f"0x{lang_id:04X}",
+            "layout_id": int(layout_id),
+            "locale": locale_name,
+            "language_name": language_name,
+            "ime_open": ime_open,
+            "ime_native_mode": ime_native_mode,
+            "ime_fullshape": ime_fullshape,
+            "ime_conversion_mode": ime_conversion_mode,
+            "thread_id": fg_tid,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_keyboard_state failed cleanly: %s", exc)
+        return None
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,

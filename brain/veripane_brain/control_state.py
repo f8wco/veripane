@@ -3846,3 +3846,323 @@ async def execute_read_cursor_state(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 43rd Zero-Coordinate Primitive: `read_keyboard_state`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadKeyboardStateSpec:
+    expect_caps_lock: bool | None = None
+    expect_num_lock: bool | None = None
+    expect_scroll_lock: bool | None = None
+    expect_no_modifiers_pressed: bool = False
+    expect_locale_prefix: str = ""
+    expect_ime_open: bool | None = None
+
+
+@dataclass
+class ReadKeyboardStateOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "read_failed" | "denied" | "blocked_by_emergency_stop"
+    caps_lock: bool = False
+    num_lock: bool = False
+    scroll_lock: bool = False
+    modifiers: dict[str, bool] = field(
+        default_factory=lambda: {"ctrl": False, "shift": False, "alt": False, "win": False}
+    )
+    pressed_modifiers: list[str] = field(default_factory=list)
+    any_modifier_pressed: bool = False
+    hkl_hex: str = "0x00000000"
+    lang_id: int = 0
+    lang_id_hex: str = "0x0000"
+    locale: str = ""
+    language_name: str = ""
+    ime_open: bool | None = None
+    ime_native_mode: bool | None = None
+    ime_fullshape: bool | None = None
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = "tier0_read"
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "caps_lock": self.caps_lock,
+            "num_lock": self.num_lock,
+            "scroll_lock": self.scroll_lock,
+            "modifiers": dict(self.modifiers),
+            "pressed_modifiers": list(self.pressed_modifiers),
+            "any_modifier_pressed": self.any_modifier_pressed,
+            "hkl_hex": self.hkl_hex,
+            "lang_id": self.lang_id,
+            "lang_id_hex": self.lang_id_hex,
+            "locale": self.locale,
+            "language_name": self.language_name,
+            "ime_open": self.ime_open,
+            "ime_native_mode": self.ime_native_mode,
+            "ime_fullshape": self.ime_fullshape,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_KEYBOARD_STATE_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_caps_lock",
+        "expect_num_lock",
+        "expect_scroll_lock",
+        "expect_no_modifiers_pressed",
+        "expect_locale_prefix",
+        "expect_ime_open",
+    }
+)
+
+
+def parse_read_keyboard_state_spec(raw: dict[str, Any], *, index: int = 0) -> ReadKeyboardStateSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_keyboard_state":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_keyboard_state'")
+    extra = sorted(set(raw.keys()) - _READ_KEYBOARD_STATE_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    opt_bools: dict[str, bool | None] = {}
+    for fname in ("expect_caps_lock", "expect_num_lock", "expect_scroll_lock", "expect_ime_open"):
+        val = raw.get(fname)
+        if val is not None and not isinstance(val, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{fname}': boolean required")
+        opt_bools[fname] = val
+
+    no_mods = raw.get("expect_no_modifiers_pressed", False)
+    if not isinstance(no_mods, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_no_modifiers_pressed': boolean required")
+
+    loc_raw = raw.get("expect_locale_prefix", "")
+    if loc_raw is None:
+        loc_raw = ""
+    if not isinstance(loc_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_locale_prefix': string required")
+    loc = loc_raw.strip()
+    if len(loc) > 32:
+        raise ValueError(f"Validation failed at '{prefix}.expect_locale_prefix': max length 32")
+
+    return ReadKeyboardStateSpec(
+        expect_caps_lock=opt_bools["expect_caps_lock"],
+        expect_num_lock=opt_bools["expect_num_lock"],
+        expect_scroll_lock=opt_bools["expect_scroll_lock"],
+        expect_no_modifiers_pressed=no_mods,
+        expect_locale_prefix=loc,
+        expect_ime_open=opt_bools["expect_ime_open"],
+    )
+
+
+def _default_native_keyboard_state(hwnd: int) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_keyboard_state
+
+        return read_win32_keyboard_state(hwnd)
+    except Exception:
+        return None
+
+
+async def execute_read_keyboard_state(
+    spec: ReadKeyboardStateSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_keyboard_fn: Callable[[int], dict[str, Any] | None] | None = None,
+) -> ReadKeyboardStateOutcome:
+    """Zero-screenshot Win32 keyboard layout, lock keys, modifiers & IME reader with Tier-3 shield."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadKeyboardStateOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_keyboard_state: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+
+    # Hard-block Tier-3 foreground windows BEFORE reading live keyboard / IME state!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadKeyboardStateOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_keyboard_state blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader = native_keyboard_fn if native_keyboard_fn is not None else _default_native_keyboard_state
+    raw = await asyncio.to_thread(reader, fg_hwnd)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadKeyboardStateOutcome(
+            ok=False,
+            status="read_failed",
+            foreground=fg_dict,
+            error_code="keyboard_state_read_failed",
+            reason=f"read_keyboard_state: Win32 keyboard state unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    caps_lock = bool(raw.get("caps_lock", False))
+    num_lock = bool(raw.get("num_lock", False))
+    scroll_lock = bool(raw.get("scroll_lock", False))
+    raw_mods = raw.get("modifiers") if isinstance(raw.get("modifiers"), dict) else {}
+    modifiers = {
+        "ctrl": bool(raw_mods.get("ctrl", False)),
+        "shift": bool(raw_mods.get("shift", False)),
+        "alt": bool(raw_mods.get("alt", False)),
+        "win": bool(raw_mods.get("win", False)),
+    }
+    pressed_modifiers = [k for k, v in modifiers.items() if v]
+    any_mod = bool(pressed_modifiers)
+    hkl_hex = str(raw.get("hkl_hex") or "0x00000000")
+    lang_id = int(raw.get("lang_id") or 0)
+    lang_id_hex = str(raw.get("lang_id_hex") or f"0x{lang_id:04X}")
+    locale = str(raw.get("locale") or "")
+    language_name = str(raw.get("language_name") or "")
+    ime_open = raw.get("ime_open") if isinstance(raw.get("ime_open"), bool) else None
+    ime_native = raw.get("ime_native_mode") if isinstance(raw.get("ime_native_mode"), bool) else None
+    ime_full = raw.get("ime_fullshape") if isinstance(raw.get("ime_fullshape"), bool) else None
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "caps_lock": caps_lock,
+        "num_lock": num_lock,
+        "scroll_lock": scroll_lock,
+        "modifiers": modifiers,
+        "pressed_modifiers": pressed_modifiers,
+        "any_modifier_pressed": any_mod,
+        "hkl_hex": hkl_hex,
+        "lang_id": lang_id,
+        "lang_id_hex": lang_id_hex,
+        "locale": locale,
+        "language_name": language_name,
+        "ime_open": ime_open,
+        "ime_native_mode": ime_native,
+        "ime_fullshape": ime_full,
+        "foreground": fg_dict,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_caps_lock is not None and caps_lock != spec.expect_caps_lock:
+        return ReadKeyboardStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="keyboard_state_assertion_failed",
+            reason=f"read_keyboard_state expected caps_lock={spec.expect_caps_lock}, got {caps_lock} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_num_lock is not None and num_lock != spec.expect_num_lock:
+        return ReadKeyboardStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="keyboard_state_assertion_failed",
+            reason=f"read_keyboard_state expected num_lock={spec.expect_num_lock}, got {num_lock} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_scroll_lock is not None and scroll_lock != spec.expect_scroll_lock:
+        return ReadKeyboardStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="keyboard_state_assertion_failed",
+            reason=f"read_keyboard_state expected scroll_lock={spec.expect_scroll_lock}, got {scroll_lock} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_no_modifiers_pressed and any_mod:
+        return ReadKeyboardStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="keyboard_modifiers_pressed",
+            reason=(
+                f"read_keyboard_state expected no modifiers pressed, got {pressed_modifiers} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_locale_prefix:
+        if not locale.lower().startswith(spec.expect_locale_prefix.lower()):
+            return ReadKeyboardStateOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="keyboard_locale_mismatch",
+                reason=(
+                    f"read_keyboard_state expected locale starting with {spec.expect_locale_prefix!r}, "
+                    f"got {locale!r} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_ime_open is not None and ime_open != spec.expect_ime_open:
+        return ReadKeyboardStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="keyboard_ime_assertion_failed",
+            reason=f"read_keyboard_state expected ime_open={spec.expect_ime_open}, got {ime_open} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadKeyboardStateOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_keyboard_state: locale={locale or lang_id_hex!r}, caps={caps_lock}, "
+            f"num={num_lock}, ime_open={ime_open}, mods={pressed_modifiers} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
