@@ -10,6 +10,7 @@ from __future__ import annotations
 import datetime as _dt
 import html
 import json
+from json import encoder as _json_encoder
 from pathlib import Path
 from typing import Any
 
@@ -56,6 +57,7 @@ _STEP_DURATION_KEYS = (
     "process_list_result",
     "disk_space_result",
     "display_theme_result",
+    "system_locale_result",
     "form_result",
     "window_list_result",
     "monitors_result",
@@ -66,9 +68,41 @@ _STEP_DURATION_KEYS = (
     "select_list_item_result",
 )
 
-# Compact C-accelerated `_json.make_encoder` avoids pure-Python `indent=2` formatting overhead;
+_STEP_DURATION_KEY_SET: frozenset[str] = frozenset(_STEP_DURATION_KEYS)
+
+# Pre-built C `_json.make_encoder` skips per-call `JSONEncoder.iterencode` setup overhead;
 # collapsed `<details><pre class="json-pre">` blocks pretty-print lazily in browser JS on click.
-_FAST_JSON_ENCODE = json.JSONEncoder(ensure_ascii=False, separators=(", ", ": ")).encode
+_FALLBACK_JSON_ENCODE = json.JSONEncoder(ensure_ascii=False, separators=(", ", ": ")).encode
+_C_MAKE_ENCODER = getattr(_json_encoder, "c_make_encoder", None)
+if _C_MAKE_ENCODER is not None:
+    _C_ENCODER_CALL = _C_MAKE_ENCODER(
+        None, None, _json_encoder.encode_basestring, None, ": ", ", ", False, False, True
+    )
+    _JOIN_EMPTY = "".join
+
+    def _FAST_JSON_ENCODE(obj: Any) -> str:
+        return _JOIN_EMPTY(_C_ENCODER_CALL(obj, 0))
+
+    def _encode_sanitized_json(obj: Any) -> str:
+        """Encode-first mathematical fast path: 100% bit-exact equivalent to `_FAST_JSON_ENCODE(_sanitize_for_trace(obj))`."""
+        try:
+            raw = _JOIN_EMPTY(_C_ENCODER_CALL(obj, 0))
+        except Exception:
+            return _FALLBACK_JSON_ENCODE(_sanitize_for_trace(obj))
+        if len(raw) <= 2000 and "image_base64" not in raw and "raw_title" not in raw:
+            return raw
+        return _JOIN_EMPTY(_C_ENCODER_CALL(_sanitize_for_trace(obj), 0))
+else:
+    _FAST_JSON_ENCODE = _FALLBACK_JSON_ENCODE
+
+    def _encode_sanitized_json(obj: Any) -> str:
+        try:
+            raw = _FALLBACK_JSON_ENCODE(obj)
+        except Exception:
+            return _FALLBACK_JSON_ENCODE(_sanitize_for_trace(obj))
+        if len(raw) <= 2000 and "image_base64" not in raw and "raw_title" not in raw:
+            return raw
+        return _FALLBACK_JSON_ENCODE(_sanitize_for_trace(obj))
 
 
 def _escape_html_text(text: str) -> str:
@@ -83,18 +117,20 @@ def _escape_html_text(text: str) -> str:
 
 
 def _extract_step_duration_ms(step: dict[str, Any]) -> float:
-    for key in _STEP_DURATION_KEYS:
-        sub = step.get(key)
-        if isinstance(sub, dict):
+    key_set = _STEP_DURATION_KEY_SET
+    for k, sub in step.items():
+        if type(sub) is dict and k in key_set:
             ems = sub.get("elapsed_ms")
-            if isinstance(ems, (int, float)):
+            if type(ems) is float or type(ems) is int:
                 return float(ems) if ems > 0 else 0.0
     gt = step.get("resolved_target") or step.get("grounding")
-    if isinstance(gt, dict):
-        for k in ("grounding_ms", "elapsed_ms"):
-            val = gt.get(k)
-            if isinstance(val, (int, float)):
-                return float(val) if val > 0 else 0.0
+    if type(gt) is dict:
+        ems = gt.get("grounding_ms")
+        if type(ems) is float or type(ems) is int:
+            return float(ems) if ems > 0 else 0.0
+        ems = gt.get("elapsed_ms")
+        if type(ems) is float or type(ems) is int:
+            return float(ems) if ems > 0 else 0.0
     return 0.0
 
 
@@ -188,36 +224,49 @@ def render_trace_html(
     bar_scale = max(total_ms, sum(step_durs), 1.0)
     inv_scale = 100.0 / bar_scale
 
-    _enc = _FAST_JSON_ENCODE
-    _san = _sanitize_for_trace
+    _enc_san = _encode_sanitized_json
     _esc = _escape_html_text
     rows_html: list[str] = []
     _append = rows_html.append
     for idx, step in enumerate(steps):
         step_no = int(step.get("step") or (idx + 1))
         act = step.get("action")
-        kind = str(act.get("kind") or "unknown") if isinstance(act, dict) else "unknown"
+        kind = str(act.get("kind") or "unknown") if type(act) is dict else "unknown"
         badge_txt, badge_cls = _step_badge(step)
         tier = str(step.get("tier") or "")
         msg = str(step.get("message") or "")
         dur = step_durs[idx]
-        pct = min(100.0, max(2.0 if dur > 0 else 0.0, dur * inv_scale))
-        detail_json = _esc(_enc(_san(step)))
+        pct = dur * inv_scale
+        if pct > 100.0:
+            pct = 100.0
+        elif dur > 0.0 and pct < 2.0:
+            pct = 2.0
+        elif dur <= 0.0:
+            pct = 0.0
+        detail_json = _enc_san(step)
+        if "&" in detail_json or "<" in detail_json or ">" in detail_json:
+            detail_json = _esc(detail_json)
+        if "&" in kind or "<" in kind or ">" in kind:
+            kind = _esc(kind)
+        if "&" in tier or "<" in tier or ">" in tier:
+            tier = _esc(tier)
+        if "&" in msg or "<" in msg or ">" in msg:
+            msg = _esc(msg)
         _append(
-            f"""<tr>
-  <td class="mono">#{step_no}</td>
-  <td><span class="kind-pill">{_esc(kind)}</span></td>
-  <td><span class="badge {badge_cls}">{_esc(badge_txt)}</span></td>
-  <td class="mono">{_esc(tier)}</td>
-  <td class="dur-cell">
-    <div class="dur-val mono">{dur:.1f} ms</div>
-    <div class="bar-track"><div class="bar-fill {badge_cls}" style="width:{pct:.1f}%"></div></div>
-  </td>
-  <td>
-    <div class="msg">{_esc(msg)}</div>
-    <details><summary>Inspect JSON evidence</summary><pre class="json-pre">{detail_json}</pre></details>
-  </td>
-</tr>"""
+            f'<tr>\n'
+            f'  <td class="mono">#{step_no}</td>\n'
+            f'  <td><span class="kind-pill">{kind}</span></td>\n'
+            f'  <td><span class="badge {badge_cls}">{badge_txt}</span></td>\n'
+            f'  <td class="mono">{tier}</td>\n'
+            f'  <td class="dur-cell">\n'
+            f'    <div class="dur-val mono">{dur:.1f} ms</div>\n'
+            f'    <div class="bar-track"><div class="bar-fill {badge_cls}" style="width:{pct:.1f}%"></div></div>\n'
+            f'  </td>\n'
+            f'  <td>\n'
+            f'    <div class="msg">{msg}</div>\n'
+            f'    <details><summary>Inspect JSON evidence</summary><pre class="json-pre">{detail_json}</pre></details>\n'
+            f'  </td>\n'
+            f'</tr>'
         )
 
     if not rows_html:

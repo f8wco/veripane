@@ -17,6 +17,7 @@ from typing import Any
 from veripane_brain.audit import iter_lines_reverse
 from veripane_brain.trace_report import (
     _FAST_JSON_ENCODE,
+    _encode_sanitized_json,
     _escape_html_text,
     _sanitize_for_trace,
 )
@@ -193,63 +194,103 @@ def render_audit_replay_html(
     danger_confirm_count = 0
     undo_count = 0
     max_ms = 1.0
-    durs: list[float] = []
-    _durs_append = durs.append
+    # Single-pass field extraction + classification avoids re-reading 5 dict keys per entry on pass 2!
+    parsed_meta: list[tuple[str, str, str, str, str, str, str, float]] = []
+    _meta_append = parsed_meta.append
+    _auth_events = ("one_time_auth", "session", "danger_confirm", "safety")
 
     for e in entries:
         ok = bool(e.get("ok"))
-        ev_type = str(e.get("event_type") or "")
-        tool = str(e.get("tool") or "unknown")
-        verdict = str(e.get("verdict") or "")
-        dur = float(e.get("duration_ms") or 0.0)
-        _durs_append(dur)
+        ev_type = e.get("event_type") or ""
+        if type(ev_type) is not str:
+            ev_type = str(ev_type)
+        tool = e.get("tool") or "unknown"
+        if type(tool) is not str:
+            tool = str(tool)
+        verdict = e.get("verdict") or ""
+        if type(verdict) is not str:
+            verdict = str(verdict)
+        ts = e.get("timestamp") or ""
+        if type(ts) is not str:
+            ts = str(ts)
+        tier = e.get("auth_tier") or ""
+        if type(tier) is not str:
+            tier = str(tier)
+        dur_raw = e.get("duration_ms")
+        dur = float(dur_raw) if dur_raw else 0.0
         if dur > max_ms:
             max_ms = dur
         if ok:
             ok_count += 1
-        if (not ok) or ("denied" in verdict) or ("blocked" in verdict) or ("confirmation" in verdict):
+        has_denied = "denied" in verdict
+        if (not ok) or has_denied or ("blocked" in verdict) or ("confirmation" in verdict):
             blocked_count += 1
-        if "stop" in verdict or tool == "safety_emergency_stop":
+        is_stop = ("stop" in verdict) or (tool == "safety_emergency_stop")
+        if is_stop:
             estop_count += 1
-        if ev_type == "one_time_auth":
-            one_time_count += 1
-        elif ev_type == "danger_confirm":
-            danger_confirm_count += 1
+            grp, btxt, bcls = "estop", "E-STOP", "badge-estop"
+        elif ev_type in _auth_events:
+            if ev_type == "one_time_auth":
+                one_time_count += 1
+            elif ev_type == "danger_confirm":
+                danger_confirm_count += 1
+            if (not ok) or has_denied:
+                grp, btxt, bcls = "blocked", "DENIED", "badge-fail"
+            else:
+                grp, btxt, bcls = "auth", (verdict.upper()[:14] or "AUTH"), "badge-auth"
         elif ev_type == "undo":
             undo_count += 1
+            grp, btxt, bcls = "action", "UNDO", "badge-warn"
+        elif not ok:
+            grp = "blocked"
+            btxt = "BLOCKED" if (has_denied or "confirm" in verdict) else "FAIL"
+            bcls = "badge-fail"
+        else:
+            grp, btxt, bcls = "action", "OK", "badge-pass"
+        _meta_append((grp, btxt, bcls, ts, tool, verdict, tier, dur))
 
     inv_max_ms = 100.0 / max_ms
     gen_ts = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
-    _enc = _FAST_JSON_ENCODE
-    _san = _sanitize_for_trace
+    _enc_san = _encode_sanitized_json
     _esc = _escape_html_text
-    _classify = _classify_event_group
     rows: list[str] = []
     _append = rows.append
-    for idx, entry in enumerate(entries, 1):
-        grp, btxt, bcls = _classify(entry)
-        ts = str(entry.get("timestamp") or "")
-        tool = str(entry.get("tool") or "unknown")
-        verdict = str(entry.get("verdict") or "")
-        tier = str(entry.get("auth_tier") or "")
-        dur = durs[idx - 1]
-        pct = min(100.0, max(2.0 if dur > 0 else 0.0, dur * inv_max_ms))
-        sanitized = _esc(_enc(_san(entry)))
+    for idx, (entry, (grp, btxt, bcls, ts, tool, verdict, tier, dur)) in enumerate(zip(entries, parsed_meta), 1):
+        pct = dur * inv_max_ms
+        if pct > 100.0:
+            pct = 100.0
+        elif dur > 0.0 and pct < 2.0:
+            pct = 2.0
+        elif dur <= 0.0:
+            pct = 0.0
+        sanitized = _enc_san(entry)
+        if "&" in sanitized or "<" in sanitized or ">" in sanitized:
+            sanitized = _esc(sanitized)
+        if "&" in ts or "<" in ts or ">" in ts:
+            ts = _esc(ts)
+        if "&" in tool or "<" in tool or ">" in tool:
+            tool = _esc(tool)
+        if "&" in btxt or "<" in btxt or ">" in btxt:
+            btxt = _esc(btxt)
+        if "&" in verdict or "<" in verdict or ">" in verdict:
+            verdict = _esc(verdict)
+        if "&" in tier or "<" in tier or ">" in tier:
+            tier = _esc(tier)
         _append(
-            f"""<tr data-group="{grp}">
-  <td class="mono">#{idx}</td>
-  <td class="mono ts">{_esc(ts)}</td>
-  <td><span class="kind-pill">{_esc(tool)}</span></td>
-  <td><span class="badge {bcls}">{_esc(btxt)}</span></td>
-  <td class="mono">{_esc(verdict)}</td>
-  <td class="mono">{_esc(tier)}</td>
-  <td class="dur-cell">
-    <div class="dur-val mono">{dur:.1f} ms</div>
-    <div class="bar-track"><div class="bar-fill {bcls}" style="width:{pct:.1f}%"></div></div>
-  </td>
-  <td><details><summary>Inspect JSON</summary><pre class="json-pre">{sanitized}</pre></details></td>
-</tr>"""
+            f'<tr data-group="{grp}">\n'
+            f'  <td class="mono">#{idx}</td>\n'
+            f'  <td class="mono ts">{ts}</td>\n'
+            f'  <td><span class="kind-pill">{tool}</span></td>\n'
+            f'  <td><span class="badge {bcls}">{btxt}</span></td>\n'
+            f'  <td class="mono">{verdict}</td>\n'
+            f'  <td class="mono">{tier}</td>\n'
+            f'  <td class="dur-cell">\n'
+            f'    <div class="dur-val mono">{dur:.1f} ms</div>\n'
+            f'    <div class="bar-track"><div class="bar-fill {bcls}" style="width:{pct:.1f}%"></div></div>\n'
+            f'  </td>\n'
+            f'  <td><details><summary>Inspect JSON</summary><pre class="json-pre">{sanitized}</pre></details></td>\n'
+            f'</tr>'
         )
 
     summary = {

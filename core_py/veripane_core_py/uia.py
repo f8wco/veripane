@@ -9957,3 +9957,107 @@ def read_win32_display_theme() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_display_theme failed: %s", exc)
         return None
+
+
+class _SYSTEMTIME_TZ(ctypes.Structure):
+    _fields_ = [
+        ("wYear", wintypes.WORD),
+        ("wMonth", wintypes.WORD),
+        ("wDayOfWeek", wintypes.WORD),
+        ("wDay", wintypes.WORD),
+        ("wHour", wintypes.WORD),
+        ("wMinute", wintypes.WORD),
+        ("wSecond", wintypes.WORD),
+        ("wMilliseconds", wintypes.WORD),
+    ]
+
+
+class _TIME_ZONE_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("Bias", wintypes.LONG),
+        ("StandardName", ctypes.c_wchar * 32),
+        ("StandardDate", _SYSTEMTIME_TZ),
+        ("StandardBias", wintypes.LONG),
+        ("DaylightName", ctypes.c_wchar * 32),
+        ("DaylightDate", _SYSTEMTIME_TZ),
+        ("DaylightBias", wintypes.LONG),
+    ]
+
+
+def read_win32_system_locale() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows UI language, regional format, timezone & clock inspector.
+
+    Uses only Microsoft-signed `kernel32.dll` (`GetUserDefaultLocaleName`,
+    `GetSystemDefaultLocaleName`, `GetUserDefaultUILanguage`, `LCIDToLocaleName`,
+    `GetLocaleInfoEx`, `GetTimeZoneInformation`) + stdlib `datetime`. Never reads usernames,
+    computer names, GPS/location, or IP addresses.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import datetime as _dt
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetUserDefaultLocaleName.argtypes = [ctypes.c_wchar_p, ctypes.c_int]
+        k32.GetUserDefaultLocaleName.restype = ctypes.c_int
+        k32.GetSystemDefaultLocaleName.argtypes = [ctypes.c_wchar_p, ctypes.c_int]
+        k32.GetSystemDefaultLocaleName.restype = ctypes.c_int
+        k32.GetUserDefaultUILanguage.argtypes = []
+        k32.GetUserDefaultUILanguage.restype = wintypes.WORD
+        k32.LCIDToLocaleName.argtypes = [wintypes.DWORD, ctypes.c_wchar_p, ctypes.c_int, wintypes.DWORD]
+        k32.LCIDToLocaleName.restype = ctypes.c_int
+        k32.GetLocaleInfoEx.argtypes = [ctypes.c_wchar_p, wintypes.DWORD, ctypes.c_wchar_p, ctypes.c_int]
+        k32.GetLocaleInfoEx.restype = ctypes.c_int
+        k32.GetTimeZoneInformation.argtypes = [ctypes.POINTER(_TIME_ZONE_INFORMATION)]
+        k32.GetTimeZoneInformation.restype = wintypes.DWORD
+
+        buf = ctypes.create_unicode_buffer(85)
+        user_locale = buf.value if k32.GetUserDefaultLocaleName(buf, 85) > 0 else ""
+
+        buf2 = ctypes.create_unicode_buffer(85)
+        system_locale = buf2.value if k32.GetSystemDefaultLocaleName(buf2, 85) > 0 else ""
+
+        ui_lang_id = int(k32.GetUserDefaultUILanguage())
+        buf3 = ctypes.create_unicode_buffer(85)
+        ui_language = buf3.value if k32.LCIDToLocaleName(ui_lang_id, buf3, 85, 0) > 0 else user_locale
+
+        def _loc_info(lctype: int) -> str:
+            b = ctypes.create_unicode_buffer(64)
+            n = int(k32.GetLocaleInfoEx(None, lctype, b, 64))
+            return b.value if n > 0 else ""
+
+        short_date_fmt = _loc_info(0x0000001F)  # LOCALE_SSHORTDATE
+        short_time_fmt = _loc_info(0x00000079)  # LOCALE_SSHORTTIME
+        decimal_sep = _loc_info(0x0000000E) or "."  # LOCALE_SDECIMAL
+        list_sep = _loc_info(0x0000000C) or ","  # LOCALE_SLIST
+        is_24h = "H" in short_time_fmt
+
+        tzi = _TIME_ZONE_INFORMATION()
+        tz_state = int(k32.GetTimeZoneInformation(ctypes.byref(tzi)))
+        is_dst = tz_state == 2  # TIME_ZONE_ID_DAYLIGHT
+        active_bias = int(tzi.DaylightBias) if is_dst else int(tzi.StandardBias)
+        # Windows Bias = UTC - Local (in minutes), so UTC offset = -(Bias + active_bias)
+        utc_offset_min = -(int(tzi.Bias) + active_bias)
+        tz_name = (tzi.DaylightName if is_dst and tzi.DaylightName else tzi.StandardName) or ""
+
+        now_local = _dt.datetime.now().astimezone()
+        return {
+            "ui_language": ui_language[:32],
+            "user_locale": user_locale[:32],
+            "system_locale": system_locale[:32],
+            "short_date_format": short_date_fmt[:32],
+            "short_time_format": short_time_fmt[:32],
+            "is_24h_clock": is_24h,
+            "decimal_separator": decimal_sep[:4],
+            "list_separator": list_sep[:4],
+            "timezone_name": tz_name[:64],
+            "utc_offset_minutes": utc_offset_min,
+            "is_dst": is_dst,
+            "local_date": now_local.strftime("%Y-%m-%d"),
+            "local_time": now_local.strftime("%H:%M:%S"),
+            "local_iso": now_local.isoformat(timespec="seconds"),
+            "weekday": now_local.strftime("%A"),
+        }
+    except Exception as exc:
+        logger.debug("read_win32_system_locale failed: %s", exc)
+        return None

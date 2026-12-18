@@ -7460,3 +7460,310 @@ async def execute_read_display_theme(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 54th Zero-Coordinate Primitive: `read_system_locale` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_READ_SYSTEM_LOCALE_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_ui_language_prefix",
+        "expect_user_locale_prefix",
+        "expect_is_24h_clock",
+        "expect_decimal_separator",
+        "expect_utc_offset_minutes",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadSystemLocaleSpec:
+    expect_ui_language_prefix: str = ""
+    expect_user_locale_prefix: str = ""
+    expect_is_24h_clock: bool | None = None
+    expect_decimal_separator: str = ""
+    expect_utc_offset_minutes: int | None = None
+
+
+@dataclass
+class ReadSystemLocaleOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    ui_language: str = ""
+    user_locale: str = ""
+    system_locale: str = ""
+    short_date_format: str = ""
+    short_time_format: str = ""
+    is_24h_clock: bool = True
+    decimal_separator: str = "."
+    list_separator: str = ","
+    timezone_name: str = ""
+    utc_offset_minutes: int = 0
+    is_dst: bool = False
+    local_date: str = ""
+    local_time: str = ""
+    local_iso: str = ""
+    weekday: str = ""
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "ui_language": self.ui_language,
+            "user_locale": self.user_locale,
+            "system_locale": self.system_locale,
+            "short_date_format": self.short_date_format,
+            "short_time_format": self.short_time_format,
+            "is_24h_clock": self.is_24h_clock,
+            "decimal_separator": self.decimal_separator,
+            "list_separator": self.list_separator,
+            "timezone_name": self.timezone_name,
+            "utc_offset_minutes": self.utc_offset_minutes,
+            "is_dst": self.is_dst,
+            "local_date": self.local_date,
+            "local_time": self.local_time,
+            "local_iso": self.local_iso,
+            "weekday": self.weekday,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_system_locale_spec(raw: dict[str, Any], *, index: int = 0) -> ReadSystemLocaleSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_system_locale":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_system_locale'")
+    extra = sorted(set(raw.keys()) - _READ_SYSTEM_LOCALE_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    strs: dict[str, str] = {}
+    for fname, max_len in (
+        ("expect_ui_language_prefix", 32),
+        ("expect_user_locale_prefix", 32),
+        ("expect_decimal_separator", 4),
+    ):
+        sv = raw.get(fname, "")
+        if sv is None:
+            sv = ""
+        if not isinstance(sv, str):
+            raise ValueError(f"Validation failed at '{prefix}.{fname}': string required")
+        sv_s = sv.strip()
+        if len(sv_s) > max_len:
+            raise ValueError(f"Validation failed at '{prefix}.{fname}': max length {max_len}")
+        strs[fname] = sv_s
+
+    is_24 = raw.get("expect_is_24h_clock")
+    if is_24 is not None and not isinstance(is_24, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_is_24h_clock': boolean required")
+
+    off_raw = raw.get("expect_utc_offset_minutes")
+    off_val: int | None = None
+    if off_raw is not None:
+        if isinstance(off_raw, bool) or not isinstance(off_raw, int) or off_raw < -720 or off_raw > 840:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_utc_offset_minutes': integer in [-720, 840] required"
+            )
+        off_val = int(off_raw)
+
+    return ReadSystemLocaleSpec(
+        expect_ui_language_prefix=strs["expect_ui_language_prefix"],
+        expect_user_locale_prefix=strs["expect_user_locale_prefix"],
+        expect_is_24h_clock=is_24,
+        expect_decimal_separator=strs["expect_decimal_separator"],
+        expect_utc_offset_minutes=off_val,
+    )
+
+
+def _default_native_system_locale() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_system_locale
+
+        return read_win32_system_locale()
+    except Exception:
+        return None
+
+
+async def execute_read_system_locale(
+    spec: ReadSystemLocaleSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_system_locale_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadSystemLocaleOutcome:
+    """Zero-screenshot, zero-PII Windows UI language, regional formatting, timezone & clock sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadSystemLocaleOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_system_locale: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE reading OS locale & clock!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadSystemLocaleOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_system_locale blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_system_locale_fn if native_system_locale_fn is not None else _default_native_system_locale
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadSystemLocaleOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="system_locale_unavailable",
+            reason=f"read_system_locale: Windows locale & timezone metrics unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    ui_lang = str(raw.get("ui_language") or "")[:32]
+    user_loc = str(raw.get("user_locale") or "")[:32]
+    sys_loc = str(raw.get("system_locale") or "")[:32]
+    sd_fmt = str(raw.get("short_date_format") or "")[:32]
+    st_fmt = str(raw.get("short_time_format") or "")[:32]
+    is_24h = bool(raw.get("is_24h_clock", True))
+    dec_sep = str(raw.get("decimal_separator") or ".")[:4]
+    list_sep = str(raw.get("list_separator") or ",")[:4]
+    tz_name = str(raw.get("timezone_name") or "")[:64]
+    utc_off = int(raw.get("utc_offset_minutes") or 0)
+    is_dst = bool(raw.get("is_dst", False))
+    loc_date = str(raw.get("local_date") or "")[:16]
+    loc_time = str(raw.get("local_time") or "")[:16]
+    loc_iso = str(raw.get("local_iso") or "")[:40]
+    wkday = str(raw.get("weekday") or "")[:16]
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "ui_language": ui_lang,
+        "user_locale": user_loc,
+        "system_locale": sys_loc,
+        "short_date_format": sd_fmt,
+        "short_time_format": st_fmt,
+        "is_24h_clock": is_24h,
+        "decimal_separator": dec_sep,
+        "list_separator": list_sep,
+        "timezone_name": tz_name,
+        "utc_offset_minutes": utc_off,
+        "is_dst": is_dst,
+        "local_date": loc_date,
+        "local_time": loc_time,
+        "local_iso": loc_iso,
+        "weekday": wkday,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_ui_language_prefix:
+        if not ui_lang.lower().startswith(spec.expect_ui_language_prefix.lower()):
+            return ReadSystemLocaleOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="system_locale_ui_language_mismatch",
+                reason=(
+                    f"read_system_locale expected ui_language starting with {spec.expect_ui_language_prefix!r}, "
+                    f"got {ui_lang!r} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_user_locale_prefix:
+        if not user_loc.lower().startswith(spec.expect_user_locale_prefix.lower()):
+            return ReadSystemLocaleOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="system_locale_user_locale_mismatch",
+                reason=(
+                    f"read_system_locale expected user_locale starting with {spec.expect_user_locale_prefix!r}, "
+                    f"got {user_loc!r} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_is_24h_clock is not None and is_24h != spec.expect_is_24h_clock:
+        return ReadSystemLocaleOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="system_locale_clock_format_mismatch",
+            reason=f"read_system_locale expected is_24h_clock={spec.expect_is_24h_clock}, got {is_24h} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_decimal_separator and dec_sep != spec.expect_decimal_separator:
+        return ReadSystemLocaleOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="system_locale_decimal_separator_mismatch",
+            reason=(
+                f"read_system_locale expected decimal_separator={spec.expect_decimal_separator!r}, "
+                f"got {dec_sep!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_utc_offset_minutes is not None and utc_off != spec.expect_utc_offset_minutes:
+        return ReadSystemLocaleOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="system_locale_utc_offset_mismatch",
+            reason=(
+                f"read_system_locale expected utc_offset_minutes={spec.expect_utc_offset_minutes}, "
+                f"got {utc_off} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadSystemLocaleOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_system_locale: ui={ui_lang}, locale={user_loc}, date_fmt={sd_fmt!r}, "
+            f"24h={is_24h}, utc_offset={utc_off:+d}m in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
