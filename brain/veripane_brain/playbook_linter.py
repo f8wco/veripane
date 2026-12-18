@@ -45,6 +45,7 @@ from veripane_brain.control_state import (
     parse_read_control_tree_spec,
     parse_read_cursor_state_spec,
     parse_read_disk_space_spec,
+    parse_read_display_theme_spec,
     parse_read_focused_control_spec,
     parse_read_keyboard_state_spec,
     parse_read_network_state_spec,
@@ -140,6 +141,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_network_state": parse_read_network_state_spec,
     "read_process_list": parse_read_process_list_spec,
     "read_disk_space": parse_read_disk_space_spec,
+    "read_display_theme": parse_read_display_theme_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -260,6 +262,39 @@ def _scan_and_substitute_single_pass(
                     out_l[i] = ni
             return v if out_l is None else out_l
         return v
+
+    # Specialized flat-action-list fast path eliminates 1 recursive `_walk` call per action dict!
+    if type(raw_actions) is list:
+        out_actions: list[Any] | None = None
+        for i, act in enumerate(raw_actions):
+            if type(act) is dict:
+                out_d: dict[Any, Any] | None = None
+                for k, val in act.items():
+                    vt = type(val)
+                    if vt is str:
+                        if len(val) >= 20 and _has_secret(val):
+                            secret_hit = True
+                        nv: Any = _rx_sub(_rep, val) if "{{" in val else val
+                    elif vt is int or vt is bool or vt is float or val is None:
+                        continue
+                    elif vt is list or vt is dict or isinstance(val, (list, dict)):
+                        nv = _walk(val)
+                    else:
+                        continue
+                    if out_d is not None:
+                        out_d[k] = nv
+                    elif nv is not val:
+                        out_d = dict(act)
+                        out_d[k] = nv
+                na: Any = act if out_d is None else out_d
+            else:
+                na = _walk(act)
+            if out_actions is not None:
+                out_actions[i] = na
+            elif na is not act:
+                out_actions = list(raw_actions)
+                out_actions[i] = na
+        return (raw_actions if out_actions is None else out_actions, unresolved, secret_hit)
 
     return (_walk(raw_actions), unresolved, secret_hit)
 
@@ -410,7 +445,7 @@ def validate_playbook_payload(
                     }
                 )
         elif kind == "file_dialog":
-            why = is_sensitive_file_path(Path(parsed.path))
+            why = is_sensitive_file_path(parsed.path)
             if why:
                 errors.append(
                     {

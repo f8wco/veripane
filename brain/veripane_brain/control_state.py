@@ -7183,3 +7183,280 @@ async def execute_read_disk_space(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 53rd Zero-Coordinate Primitive: `read_display_theme` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_VALID_THEME_MODES = frozenset({"", "light", "dark"})
+_READ_DISPLAY_THEME_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_apps_theme",
+        "expect_system_theme",
+        "expect_high_contrast",
+        "expect_transparency",
+        "expect_animations",
+        "expect_taskbar_auto_hide",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadDisplayThemeSpec:
+    expect_apps_theme: str = ""  # "" | "light" | "dark"
+    expect_system_theme: str = ""  # "" | "light" | "dark"
+    expect_high_contrast: bool | None = None
+    expect_transparency: bool | None = None
+    expect_animations: bool | None = None
+    expect_taskbar_auto_hide: bool | None = None
+
+
+@dataclass
+class ReadDisplayThemeOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    apps_theme: str = "light"
+    system_theme: str = "light"
+    is_dark_mode: bool = False
+    high_contrast_enabled: bool = False
+    transparency_enabled: bool = True
+    animations_enabled: bool = True
+    accent_color_hex: str = ""
+    accent_on_taskbar: bool = False
+    accent_on_titlebar: bool = False
+    taskbar_auto_hide: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "apps_theme": self.apps_theme,
+            "system_theme": self.system_theme,
+            "is_dark_mode": self.is_dark_mode,
+            "high_contrast_enabled": self.high_contrast_enabled,
+            "transparency_enabled": self.transparency_enabled,
+            "animations_enabled": self.animations_enabled,
+            "accent_color_hex": self.accent_color_hex,
+            "accent_on_taskbar": self.accent_on_taskbar,
+            "accent_on_titlebar": self.accent_on_titlebar,
+            "taskbar_auto_hide": self.taskbar_auto_hide,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_display_theme_spec(raw: dict[str, Any], *, index: int = 0) -> ReadDisplayThemeSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_display_theme":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_display_theme'")
+    extra = sorted(set(raw.keys()) - _READ_DISPLAY_THEME_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    themes: dict[str, str] = {}
+    for tname in ("expect_apps_theme", "expect_system_theme"):
+        tv = raw.get(tname, "")
+        if tv is None:
+            tv = ""
+        if not isinstance(tv, str):
+            raise ValueError(f"Validation failed at '{prefix}.{tname}': string required")
+        tv_norm = tv.strip().lower()
+        if tv_norm not in _VALID_THEME_MODES:
+            raise ValueError(f"Validation failed at '{prefix}.{tname}': must be '', 'light', or 'dark'")
+        themes[tname] = tv_norm
+
+    opt_bools: dict[str, bool | None] = {}
+    for bname in ("expect_high_contrast", "expect_transparency", "expect_animations", "expect_taskbar_auto_hide"):
+        bv = raw.get(bname)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bname}': boolean required")
+        opt_bools[bname] = bv
+
+    return ReadDisplayThemeSpec(
+        expect_apps_theme=themes["expect_apps_theme"],
+        expect_system_theme=themes["expect_system_theme"],
+        expect_high_contrast=opt_bools["expect_high_contrast"],
+        expect_transparency=opt_bools["expect_transparency"],
+        expect_animations=opt_bools["expect_animations"],
+        expect_taskbar_auto_hide=opt_bools["expect_taskbar_auto_hide"],
+    )
+
+
+def _default_native_display_theme() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_display_theme
+
+        return read_win32_display_theme()
+    except Exception:
+        return None
+
+
+async def execute_read_display_theme(
+    spec: ReadDisplayThemeSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_display_theme_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadDisplayThemeOutcome:
+    """Zero-screenshot, zero-PII Windows theme, high-contrast, accent & taskbar-state sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadDisplayThemeOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_display_theme: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE reading desktop preferences!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadDisplayThemeOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_display_theme blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_display_theme_fn if native_display_theme_fn is not None else _default_native_display_theme
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadDisplayThemeOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="display_theme_unavailable",
+            reason=f"read_display_theme: Windows theme settings unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    apps_t = "dark" if str(raw.get("apps_theme") or "light").strip().lower() == "dark" else "light"
+    sys_t = "dark" if str(raw.get("system_theme") or apps_t).strip().lower() == "dark" else "light"
+    is_dark = apps_t == "dark"
+    hc = bool(raw.get("high_contrast_enabled", False))
+    transp = bool(raw.get("transparency_enabled", True))
+    anim = bool(raw.get("animations_enabled", True))
+    acc_raw = str(raw.get("accent_color_hex") or "").strip().upper()
+    acc_hex = acc_raw if (len(acc_raw) == 7 and acc_raw.startswith("#")) else ""
+    acc_tb = bool(raw.get("accent_on_taskbar", False))
+    acc_title = bool(raw.get("accent_on_titlebar", False))
+    tb_hide = bool(raw.get("taskbar_auto_hide", False))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "apps_theme": apps_t,
+        "system_theme": sys_t,
+        "is_dark_mode": is_dark,
+        "high_contrast_enabled": hc,
+        "transparency_enabled": transp,
+        "animations_enabled": anim,
+        "accent_color_hex": acc_hex,
+        "accent_on_taskbar": acc_tb,
+        "accent_on_titlebar": acc_title,
+        "taskbar_auto_hide": tb_hide,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_apps_theme and apps_t != spec.expect_apps_theme:
+        return ReadDisplayThemeOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="display_theme_apps_mismatch",
+            reason=f"read_display_theme expected apps_theme={spec.expect_apps_theme!r}, got {apps_t!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_system_theme and sys_t != spec.expect_system_theme:
+        return ReadDisplayThemeOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="display_theme_system_mismatch",
+            reason=f"read_display_theme expected system_theme={spec.expect_system_theme!r}, got {sys_t!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_high_contrast is not None and hc != spec.expect_high_contrast:
+        return ReadDisplayThemeOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="display_theme_high_contrast_mismatch",
+            reason=f"read_display_theme expected high_contrast={spec.expect_high_contrast}, got {hc} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_transparency is not None and transp != spec.expect_transparency:
+        return ReadDisplayThemeOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="display_theme_transparency_mismatch",
+            reason=f"read_display_theme expected transparency={spec.expect_transparency}, got {transp} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_animations is not None and anim != spec.expect_animations:
+        return ReadDisplayThemeOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="display_theme_animations_mismatch",
+            reason=f"read_display_theme expected animations={spec.expect_animations}, got {anim} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_taskbar_auto_hide is not None and tb_hide != spec.expect_taskbar_auto_hide:
+        return ReadDisplayThemeOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="display_theme_taskbar_autohide_mismatch",
+            reason=f"read_display_theme expected taskbar_auto_hide={spec.expect_taskbar_auto_hide}, got {tb_hide} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadDisplayThemeOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_display_theme: apps={apps_t}, system={sys_t}, high_contrast={hc}, "
+            f"accent={acc_hex or 'none'}, taskbar_auto_hide={tb_hide} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

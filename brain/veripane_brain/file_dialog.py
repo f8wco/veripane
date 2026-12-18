@@ -78,15 +78,31 @@ _EDIT_TYPES = frozenset({"Edit", "ComboBox"})
 _BTN_TYPES = frozenset({"Button", "SplitButton"})
 
 
-def is_sensitive_file_path(path: Path) -> str:
+def is_sensitive_file_path(path: Path | str) -> str:
     """Returns matched security rule if `path` targets a protected OS or credential location, else ''."""
-    raw = str(path)
+    raw = path if type(path) is str else str(path)
     if "/" in raw:
         raw = raw.replace("/", "\\")
     norm_str = raw.lower()
-    m = _SENSITIVE_SUB_RX.search(norm_str)
-    if m is not None:
-        return f"sensitive_path:{m.group(0).strip('\\')}"
+    # Exact C-level prefilter over all 13 `_SENSITIVE_PATH_SUBSTRINGS` avoids regex engine on clean paths
+    if (
+        ("\\windows\\" in norm_str)
+        or (" " in norm_str and (
+            "\\program files" in norm_str
+            or "user data" in norm_str
+            or "login data" in norm_str
+            or "local state" in norm_str
+        ))
+        or ("_" in norm_str and (
+            "github_token" in norm_str
+            or "id_rsa" in norm_str
+            or "id_ed25519" in norm_str
+        ))
+        or ("firefox\\profiles" in norm_str)
+    ):
+        m = _SENSITIVE_SUB_RX.search(norm_str)
+        if m is not None:
+            return f"sensitive_path:{m.group(0).strip('\\')}"
 
     segs = norm_str.split("\\")
     sensitive_parts = _SENSITIVE_PATH_PARTS

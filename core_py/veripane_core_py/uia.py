@@ -9811,3 +9811,149 @@ def read_win32_disk_space(
     except Exception as exc:
         logger.debug("read_win32_disk_space failed: %s", exc)
         return None
+
+
+class _HIGHCONTRASTW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("dwFlags", wintypes.DWORD),
+        ("lpszDefaultScheme", ctypes.c_wchar_p),
+    ]
+
+
+class _APPBARDATA(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("hWnd", ctypes.c_void_p),
+        ("uCallbackMessage", wintypes.UINT),
+        ("uEdge", wintypes.UINT),
+        ("rc", RECT),
+        ("lParam", ctypes.c_ssize_t),
+    ]
+
+
+def read_win32_display_theme() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows display theme, accessibility & taskbar-state inspector.
+
+    Reads only UI rendering preferences via stdlib `winreg` + Microsoft-signed `user32.dll`
+    (`SystemParametersInfoW`) and `shell32.dll` (`SHAppBarMessage`). Never reads wallpaper
+    paths, `.theme` file paths, or user account identifiers.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        apps_light = True
+        sys_light = True
+        transparency = True
+        accent_taskbar = False
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            ) as k:
+                try:
+                    v, _ = winreg.QueryValueEx(k, "AppsUseLightTheme")
+                    apps_light = bool(int(v))
+                except OSError:
+                    pass
+                try:
+                    v, _ = winreg.QueryValueEx(k, "SystemUsesLightTheme")
+                    sys_light = bool(int(v))
+                except OSError:
+                    sys_light = apps_light
+                try:
+                    v, _ = winreg.QueryValueEx(k, "EnableTransparency")
+                    transparency = bool(int(v))
+                except OSError:
+                    pass
+                try:
+                    v, _ = winreg.QueryValueEx(k, "ColorPrevalence")
+                    accent_taskbar = bool(int(v))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+        accent_hex = ""
+        accent_titlebar = False
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM") as k:
+                try:
+                    # Windows stores DWM AccentColor in 0xAABBGGRR little-endian order
+                    abgr, _ = winreg.QueryValueEx(k, "AccentColor")
+                    abgr_i = int(abgr) & 0xFFFFFFFF
+                    r = abgr_i & 0xFF
+                    g = (abgr_i >> 8) & 0xFF
+                    b = (abgr_i >> 16) & 0xFF
+                    accent_hex = f"#{r:02X}{g:02X}{b:02X}"
+                except OSError:
+                    try:
+                        # ColorizationColor is stored in 0xAARRGGBB order
+                        argb, _ = winreg.QueryValueEx(k, "ColorizationColor")
+                        argb_i = int(argb) & 0xFFFFFFFF
+                        r = (argb_i >> 16) & 0xFF
+                        g = (argb_i >> 8) & 0xFF
+                        b = argb_i & 0xFF
+                        accent_hex = f"#{r:02X}{g:02X}{b:02X}"
+                    except OSError:
+                        pass
+                try:
+                    v, _ = winreg.QueryValueEx(k, "ColorPrevalence")
+                    accent_titlebar = bool(int(v))
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+        high_contrast = False
+        animations = True
+        try:
+            u32 = ctypes.WinDLL("user32", use_last_error=True)
+            u32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+            u32.SystemParametersInfoW.restype = wintypes.BOOL
+
+            hc = _HIGHCONTRASTW()
+            hc.cbSize = ctypes.sizeof(_HIGHCONTRASTW)
+            # SPI_GETHIGHCONTRAST = 0x0042; HCF_HIGHCONTRASTON = 0x0001
+            if u32.SystemParametersInfoW(0x0042, hc.cbSize, ctypes.byref(hc), 0):
+                high_contrast = bool(hc.dwFlags & 0x0001)
+
+            anim_val = wintypes.BOOL(1)
+            # SPI_GETCLIENTAREAANIMATION = 0x1042
+            if u32.SystemParametersInfoW(0x1042, 0, ctypes.byref(anim_val), 0):
+                animations = bool(anim_val.value)
+        except Exception:
+            pass
+
+        taskbar_auto_hide = False
+        try:
+            sh32 = ctypes.WinDLL("shell32", use_last_error=True)
+            sh32.SHAppBarMessage.argtypes = [wintypes.DWORD, ctypes.POINTER(_APPBARDATA)]
+            sh32.SHAppBarMessage.restype = ctypes.c_size_t
+            abd = _APPBARDATA()
+            abd.cbSize = ctypes.sizeof(_APPBARDATA)
+            # ABM_GETSTATE = 0x00000004; ABS_AUTOHIDE = 0x00000001
+            state = int(sh32.SHAppBarMessage(0x00000004, ctypes.byref(abd)))
+            taskbar_auto_hide = bool(state & 0x00000001)
+        except Exception:
+            pass
+
+        apps_theme = "light" if apps_light else "dark"
+        system_theme = "light" if sys_light else "dark"
+        return {
+            "apps_theme": apps_theme,
+            "system_theme": system_theme,
+            "is_dark_mode": apps_theme == "dark",
+            "high_contrast_enabled": high_contrast,
+            "transparency_enabled": transparency,
+            "animations_enabled": animations,
+            "accent_color_hex": accent_hex,
+            "accent_on_taskbar": accent_taskbar,
+            "accent_on_titlebar": accent_titlebar,
+            "taskbar_auto_hide": taskbar_auto_hide,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_display_theme failed: %s", exc)
+        return None

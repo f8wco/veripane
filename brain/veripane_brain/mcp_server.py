@@ -97,6 +97,7 @@ from veripane_brain.control_state import (
     ReadControlTreeSpec,
     ReadCursorStateSpec,
     ReadDiskSpaceSpec,
+    ReadDisplayThemeSpec,
     ReadFocusedControlSpec,
     ReadKeyboardStateSpec,
     ReadNetworkStateSpec,
@@ -119,6 +120,7 @@ from veripane_brain.control_state import (
     execute_read_control_tree,
     execute_read_cursor_state,
     execute_read_disk_space,
+    execute_read_display_theme,
     execute_read_focused_control,
     execute_read_keyboard_state,
     execute_read_network_state,
@@ -141,6 +143,7 @@ from veripane_brain.control_state import (
     parse_read_control_tree_spec,
     parse_read_cursor_state_spec,
     parse_read_disk_space_spec,
+    parse_read_display_theme_spec,
     parse_read_focused_control_spec,
     parse_read_keyboard_state_spec,
     parse_read_network_state_spec,
@@ -1205,6 +1208,20 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_min_free_gb": {"type": "number", "minimum": 0.0, "description": "Optional minimum available free space (GiB) assertion across matched drives."},
                 "expect_min_free_pct": {"type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Optional minimum free space percentage [0, 100] assertion."},
                 "expect_max_used_pct": {"type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Optional maximum used space percentage [0, 100] assertion."},
+            },
+        },
+        {
+            "title": "ReadDisplayThemeAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_display_theme"},
+                "expect_apps_theme": {"type": "string", "enum": ["", "light", "dark"], "default": "", "description": "Optional Windows apps Light/Dark theme assertion."},
+                "expect_system_theme": {"type": "string", "enum": ["", "light", "dark"], "default": "", "description": "Optional Windows system shell Light/Dark theme assertion."},
+                "expect_high_contrast": {"type": "boolean", "description": "Optional High Contrast accessibility mode assertion."},
+                "expect_transparency": {"type": "boolean", "description": "Optional Acrylic/Mica transparency effect assertion."},
+                "expect_animations": {"type": "boolean", "description": "Optional client-area animation preference assertion."},
+                "expect_taskbar_auto_hide": {"type": "boolean", "description": "Optional Windows taskbar auto-hide state assertion."},
             },
         },
     ]
@@ -2868,6 +2885,7 @@ class VeriPanePluginRuntime:
                 "read_network_state",
                 "read_process_list",
                 "read_disk_space",
+                "read_display_theme",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2957,6 +2975,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_process_list_spec(raw, index=idx))
                     elif kind_s == "read_disk_space":
                         parsed_actions.append(parse_read_disk_space_spec(raw, index=idx))
+                    elif kind_s == "read_display_theme":
+                        parsed_actions.append(parse_read_display_theme_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -3191,6 +3211,7 @@ class VeriPanePluginRuntime:
                         ReadNetworkStateSpec,
                         ReadProcessListSpec,
                         ReadDiskSpaceSpec,
+                        ReadDisplayThemeSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -3262,6 +3283,7 @@ class VeriPanePluginRuntime:
             ReadNetworkStateSpec,
             ReadProcessListSpec,
             ReadDiskSpaceSpec,
+            ReadDisplayThemeSpec,
             ReadWindowListSpec,
             ReadMonitorsSpec,
             FillFormSpec,
@@ -5319,6 +5341,52 @@ class VeriPanePluginRuntime:
                     top_error_code = ds_out.error_code
                     top_reason = ds_out.reason
                     if ds_out.blocked_by_emergency_stop or ds_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadDisplayThemeSpec):
+                dispatched_count += 1
+                dt_out = await execute_read_display_theme(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_dt: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": dt_out.ok,
+                    "executed": dt_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": dt_out.blocked_by_emergency_stop,
+                    "tier": dt_out.tier,
+                    "rule_id": dt_out.rule_id,
+                    "message": dt_out.reason,
+                    "display_theme_result": dt_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_display_theme_{dt_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_dt)
+                if not dt_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if dt_out.status == "denied" else "read_display_theme"
+                    failed_tier = dt_out.tier
+                    failed_rule_id = dt_out.rule_id
+                    top_status = dt_out.status
+                    top_error_code = dt_out.error_code
+                    top_reason = dt_out.reason
+                    if dt_out.blocked_by_emergency_stop or dt_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -7418,8 +7486,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 52 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 53 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
