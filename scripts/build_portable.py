@@ -49,7 +49,7 @@ def _copy_pkg(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, ignore=_ignore)
 
 
-def build_portable() -> dict:
+def build_portable(*, skip_doctor: bool = False) -> dict:
     DIST.mkdir(parents=True, exist_ok=True)
     pyz_path = DIST / "veripane-portable.pyz"
     zip_path = DIST / "veripane-portable-win64.zip"
@@ -80,6 +80,7 @@ def build_portable() -> dict:
     sums_path.write_text(
         f"{pyz_sha}  {pyz_path.name}\n{zip_sha}  {zip_path.name}\n",
         encoding="utf-8",
+        newline="\n",
     )
 
     # Benchmark real cold-start time of the single-file .pyz under clean environment (NO PYTHONPATH!)
@@ -97,16 +98,36 @@ def build_portable() -> dict:
         assert p.returncode == 0, f"Portable --help failed: {p.stderr}"
         help_times.append((time.perf_counter() - t0) * 1000.0)
 
-    t_doc = time.perf_counter()
-    p_doc = subprocess.run(
-        [sys.executable, str(pyz_path), "doctor", "--json"],
+    p_setup = subprocess.run(
+        [sys.executable, str(pyz_path), "setup", "--target", "all", "--transport", "stdio", "--json"],
         env=clean_env,
         capture_output=True,
         text=True,
-        timeout=20,
+        timeout=15,
     )
-    doc_ms = round((time.perf_counter() - t_doc) * 1000.0, 1)
-    assert p_doc.returncode == 0, f"Portable doctor failed: {p_doc.stderr}"
+    assert p_setup.returncode == 0, f"Portable setup failed: {p_setup.stderr}"
+
+    p_mcp = subprocess.run(
+        [sys.executable, str(pyz_path), "mcp", "--help"],
+        env=clean_env,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert p_mcp.returncode == 0, f"Portable mcp --help failed: {p_mcp.stderr}"
+
+    doc_ms: float | None = None
+    if not skip_doctor:
+        t_doc = time.perf_counter()
+        p_doc = subprocess.run(
+            [sys.executable, str(pyz_path), "doctor", "--json"],
+            env=clean_env,
+            capture_output=True,
+            text=True,
+            timeout=20,
+        )
+        doc_ms = round((time.perf_counter() - t_doc) * 1000.0, 1)
+        assert p_doc.returncode == 0, f"Portable doctor failed: {p_doc.stderr}"
 
     return {
         "pyz_path": str(pyz_path),
@@ -117,6 +138,7 @@ def build_portable() -> dict:
         "zip_size_bytes": zip_path.stat().st_size,
         "zip_size_kb": round(zip_path.stat().st_size / 1024.0, 1),
         "zip_sha256": zip_sha,
+        "sums_path": str(sums_path),
         "cold_start_help_p50_ms": round(statistics.median(help_times), 1),
         "cold_start_help_min_ms": round(min(help_times), 1),
         "cold_start_help_max_ms": round(max(help_times), 1),
@@ -126,7 +148,17 @@ def build_portable() -> dict:
 
 
 if __name__ == "__main__":
+    import argparse
     import json
 
-    info = build_portable()
+    parser = argparse.ArgumentParser(description="Build VeriPane portable .pyz, .zip, and SHA256SUMS.txt")
+    parser.add_argument(
+        "--ci",
+        "--skip-doctor",
+        dest="skip_doctor",
+        action="store_true",
+        help="Skip live interactive desktop doctor check (for headless CI runners)",
+    )
+    args = parser.parse_args()
+    info = build_portable(skip_doctor=args.skip_doctor)
     print(json.dumps(info, ensure_ascii=False, indent=2))

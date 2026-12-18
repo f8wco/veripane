@@ -66,3 +66,6 @@ jobs:
         run: |
           veripane-core-py --self-test
           veripane-brain check-config --config brain/config.example.toml
+
+      - name: Build & verify portable zipapp (.pyz)
+        run: python scripts/build_portable.py --ci

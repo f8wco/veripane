@@ -1,0 +1,84 @@
+name: Release (Portable Bundle & SHA256SUMS)
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Build & Publish Portable Release (${{ github.ref_name }})
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install core_py and brain with dev dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -e "./core_py[dev]" -e "./brain[dev]"
+
+      - name: Run full test suite before publishing
+        run: pytest core_py/tests brain/tests -q
+
+      - name: Build veripane-portable.pyz, win64 zip, and SHA256SUMS.txt
+        run: python scripts/build_portable.py --ci
+
+      - name: Verify standalone veripane-portable.pyz outside repo (clean PYTHONPATH)
+        shell: pwsh
+        run: |
+          $tmp = Join-Path $env:RUNNER_TEMP "veripane-pyz-verify"
+          New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+          Copy-Item "dist/veripane-portable.pyz" (Join-Path $tmp "veripane-portable.pyz")
+          Push-Location $tmp
+          try {
+            $env:PYTHONPATH = ""
+            python veripane-portable.pyz --help
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python veripane-portable.pyz setup --target all --transport stdio --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            python veripane-portable.pyz mcp --help
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } finally {
+            Pop-Location
+            Remove-Item -Recurse -Force $tmp
+          }
+
+      - name: Verify SHA256SUMS.txt and render bilingual release notes
+        shell: pwsh
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          $outFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          python scripts/prepare_release_notes.py --tag $env:TAG --out $outFile
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Publish GitHub Release with default GITHUB_TOKEN
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          $outFile = Join-Path $env:RUNNER_TEMP "release-notes.md"
+          $ErrorActionPreference = "Continue"
+          gh release view $env:TAG 2>&1 | Out-Null
+          $releaseExists = ($LASTEXITCODE -eq 0)
+          $ErrorActionPreference = "Stop"
+
+          if ($releaseExists) {
+            gh release edit $env:TAG --title "VeriPane $env:TAG" --notes-file $outFile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+            gh release upload $env:TAG "dist/veripane-portable.pyz" "dist/veripane-portable-win64.zip" "dist/SHA256SUMS.txt" --clobber
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          } else {
+            gh release create $env:TAG "dist/veripane-portable.pyz" "dist/veripane-portable-win64.zip" "dist/SHA256SUMS.txt" --title "VeriPane $env:TAG" --notes-file $outFile
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
