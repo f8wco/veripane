@@ -71,7 +71,7 @@ Apply **ONLY** the `veripane` server entry to your target host:
 
 ## 4. Recommended Agent Workflow — Zero-Coordinate First (Zero Image Tokens!)
 
-Prefer single-batch **`desktop_perform_actions`** with VeriPane's **11 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
+Prefer single-batch **`desktop_perform_actions`** with VeriPane's **12 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
 
 | Action `kind` | What it does | Grounding / Safety |
 |---|---|---|
@@ -82,6 +82,7 @@ Prefer single-batch **`desktop_perform_actions`** with VeriPane's **11 zero-coor
 | `click_text` | Locate & click any visible button/menu/Canvas label by text (`contains`/`exact`/`regex`) | COM UIA first (`~28 ms`), OCR fallback (`~65 ms`), full Tier-2/3 checks |
 | `hover_text` | Move cursor over any visible control/menu/tooltip label without clicking (optional `dwell_ms` for hover menus/tooltips) | Hybrid COM UIA + OCR + full 4-tier gatekeeper + E-Stop |
 | `drag_text` | Drag directly from `from_text` to `to_text` (or relative `dx_norm`/`dy_norm` offset for sliders/cards/lists) with zero coordinates | Hybrid COM UIA + OCR + full 4-tier gatekeeper + `PostActionVerifier` + E-Stop |
+| `set_toggle` | Idempotently set any CheckBox / ToggleSwitch / RadioButton to `on`/`off` (reads live COM UIA `TogglePattern` first — **0 clicks** if already in desired state!) | Full 4-tier gatekeeper + post-toggle COM UIA verification + E-Stop |
 | `type_into` | Focus input field (direct `Edit`/`ComboBox` or label-adjacent `Edit` + OCR fallback), clear, type Unicode, optional `submit` | Audits BOTH click & typed payload BEFORE first click |
 | `wait_until` | Deterministic poll for `uia_text`, `ocr_text`, `window_title`, `process_name`, `screen_changed`, or `screen_stable` | E-Stop checked every poll tick |
 | `assert_screen` | Playwright-style instant assertion (`uia_text`, `ocr_text`, `window_title`, `process_name`, `window_open`, `negate`) with zero wait overhead | Tier-3 privacy redaction + E-Stop |
@@ -107,11 +108,11 @@ When visual layout inspection IS needed (e.g., Paint canvas, unlabeled icons, di
 
 ### Declarative CLI Playbooks & HTML Execution Traces (`veripane run`)
 
-Run reusable JSON action batches directly from the terminal or CI (defaults strictly to safe **Dry-Run**; pass `--live` for real Win32 input and `--trace-out report.html` to export a self-contained offline waterfall trace):
+Run reusable parameterized JSON action batches (`{{var}}` placeholders via `--var KEY=VALUE` or playbook `"vars"` defaults) directly from the terminal or CI (defaults strictly to safe **Dry-Run**; pass `--live` for real Win32 input and `--trace-out report.html` to export a self-contained offline waterfall trace):
 
 ```powershell
-.\veripane.cmd run .\playbook.json --json
-.\veripane.cmd run .\playbook.json --live --trace-out .\trace.html --json
+.\veripane.cmd run .\playbook.json --var app=charmap --var query=alpha --json
+.\veripane.cmd run .\playbook.json --live --var app=charmap --trace-out .\trace.html --json
 ```
 
 ## 5. Optional: Connect Any Vision Model (BYOM) via `.secrets/env`

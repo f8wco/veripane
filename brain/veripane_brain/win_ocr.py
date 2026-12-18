@@ -12,6 +12,7 @@ import atexit
 import base64
 import ctypes
 from ctypes import wintypes
+import hashlib
 import json
 import logging
 import re
@@ -42,14 +43,6 @@ Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {
     $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1'
 })[0]
-function ToTask($op, $resultType) {
-    return $asTaskGeneric.MakeGenericMethod($resultType).Invoke($null, @($op))
-}
-function AwaitWinRT($op, $resultType) {
-    $t = ToTask $op $resultType
-    $t.Wait()
-    return $t.Result
-}
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
 $null = [Windows.Globalization.Language, Windows.Foundation, ContentType = WindowsRuntime]
 $null = [Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation, ContentType = WindowsRuntime]
@@ -57,28 +50,42 @@ $null = [Windows.Graphics.Imaging.SoftwareBitmap, Windows.Foundation, ContentTyp
 $null = [Windows.Storage.Streams.InMemoryRandomAccessStream, Windows.Foundation, ContentType = WindowsRuntime]
 $null = [Windows.Storage.Streams.DataWriter, Windows.Foundation, ContentType = WindowsRuntime]
 
+# Pre-bind generic AsTask MethodInfo delegates ONCE at startup (eliminates per-frame reflection!)
+$mTaskDec = $asTaskGeneric.MakeGenericMethod([Windows.Graphics.Imaging.BitmapDecoder])
+$mTaskBmp = $asTaskGeneric.MakeGenericMethod([Windows.Graphics.Imaging.SoftwareBitmap])
+$mTaskOcr = $asTaskGeneric.MakeGenericMethod([Windows.Media.Ocr.OcrResult])
+$mTaskU32 = $asTaskGeneric.MakeGenericMethod([uint32])
+$mTaskBool = $asTaskGeneric.MakeGenericMethod([bool])
+
+# Check synchronous MemoryStream -> IRandomAccessStream bridge (avoids DataWriter StoreAsync/FlushAsync!)
+$asRasMethod = [System.IO.WindowsRuntimeStreamExtensions].GetMethod('AsRandomAccessStream', [Type[]]@([System.IO.Stream]))
+$escChars = [char[]]@('"', '\', "`r", "`n", "`t")
+
 $langs = @([Windows.Media.Ocr.OcrEngine]::AvailableRecognizerLanguages | ForEach-Object { $_.LanguageTag })
+$eng0 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 $eng1 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
 $eng2 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-if ($null -eq $eng1 -and $langs.Count -gt 0) {
+if ($null -eq $eng0 -and $langs.Count -gt 0) {
     $langObj = [Windows.Globalization.Language]::new($langs[0])
+    $eng0 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
     $eng1 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
     $eng2 = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage($langObj)
 }
+$engines = @($eng0, $eng1, $eng2)
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-if ($null -eq $eng1) {
-    Write-Output (ConvertTo-Json -Compress @{ready=$false; langs=$langs; active_lang=''; error='No Windows.Media.Ocr language pack installed'})
+if ($null -eq $eng0) {
+    [Console]::Out.WriteLine((ConvertTo-Json -Compress @{ready=$false; langs=$langs; active_lang=''; error='No Windows.Media.Ocr language pack installed'}))
     exit 0
 }
-Write-Output (ConvertTo-Json -Compress @{ready=$true; langs=$langs; active_lang=$eng1.RecognizerLanguage.LanguageTag})
+[Console]::Out.WriteLine((ConvertTo-Json -Compress @{ready=$true; langs=$langs; active_lang=$eng0.RecognizerLanguage.LanguageTag}))
 
+$sb = [System.Text.StringBuilder]::new(16384)
 while ($true) {
     $line = [Console]::In.ReadLine()
     if ($null -eq $line -or $line -eq '__EXIT__') { break }
     $sw = [System.Diagnostics.Stopwatch]::StartNew()
-    $streams = @(); $bmps = @()
+    $disposables = [System.Collections.Generic.List[object]]::new()
     try {
-        # Fast raw protocol: "b64_1" or "b64_1|b64_2" (also accepts legacy JSON {"b64": ...})
         if ($line.StartsWith('{')) {
             $req = ConvertFrom-Json $line
             $b64List = @([string]$req.b64)
@@ -87,73 +94,92 @@ while ($true) {
             $b64List = $line.Split('|')
             $isBatch = ($b64List.Count -gt 1)
         }
-        $tasks = @(); $dims = @()
-        for ($i = 0; $i -lt $b64List.Count; $i++) {
+        $n = $b64List.Count
+        $tasks = New-Object 'System.Threading.Tasks.Task[]' $n
+        $widths = New-Object 'int[]' $n
+        $heights = New-Object 'int[]' $n
+        for ($i = 0; $i -lt $n; $i++) {
             $bytes = [Convert]::FromBase64String($b64List[$i])
-            $stream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
-            $writer = [Windows.Storage.Streams.DataWriter]::new($stream.GetOutputStreamAt(0))
-            $writer.WriteBytes($bytes)
-            $null = AwaitWinRT ($writer.StoreAsync()) ([uint32])
-            $null = AwaitWinRT ($writer.FlushAsync()) ([bool])
-            $writer.DetachStream() | Out-Null
-            $writer.Dispose()
-            $stream.Seek(0)
-
-            $dec = AwaitWinRT ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-            $bmp = AwaitWinRT ($dec.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-            $eng = if ($i % 2 -eq 0) { $eng1 } else { $eng2 }
-            $t = ToTask ($eng.RecognizeAsync($bmp)) ([Windows.Media.Ocr.OcrResult])
-            $streams += $stream; $bmps += $bmp; $tasks += $t
-            $dims += ,@([int]$dec.PixelWidth, [int]$dec.PixelHeight)
-        }
-        [System.Threading.Tasks.Task]::WaitAll([System.Threading.Tasks.Task[]]$tasks)
-
-        $resultsOut = @()
-        for ($i = 0; $i -lt $tasks.Count; $i++) {
-            $ocr = $tasks[$i].Result
-            $linesOut = @()
-            foreach ($ln in $ocr.Lines) {
-                $wordsOut = @()
-                foreach ($w in $ln.Words) {
-                    $r = $w.BoundingRect
-                    $wordsOut += @{
-                        t = $w.Text
-                        x = [int][math]::Round($r.X)
-                        y = [int][math]::Round($r.Y)
-                        w = [int][math]::Round($r.Width)
-                        h = [int][math]::Round($r.Height)
-                    }
-                }
-                $linesOut += @{line = $ln.Text; words = $wordsOut}
+            if ($null -ne $asRasMethod) {
+                $ms = [System.IO.MemoryStream]::new($bytes, $false)
+                $ras = $asRasMethod.Invoke($null, @($ms))
+                $disposables.Add($ras)
+                $disposables.Add($ms)
+            } else {
+                $ras = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
+                $writer = [Windows.Storage.Streams.DataWriter]::new($ras.GetOutputStreamAt(0))
+                $writer.WriteBytes($bytes)
+                $t1 = $mTaskU32.Invoke($null, @($writer.StoreAsync())); $t1.Wait()
+                $t2 = $mTaskBool.Invoke($null, @($writer.FlushAsync())); $t2.Wait()
+                $null = $writer.DetachStream()
+                $writer.Dispose()
+                $ras.Seek(0)
+                $disposables.Add($ras)
             }
-            $resultsOut += @{width = $dims[$i][0]; height = $dims[$i][1]; lines = $linesOut}
+            $tDec = $mTaskDec.Invoke($null, @([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($ras)))
+            $tDec.Wait()
+            $dec = $tDec.Result
+            $tBmp = $mTaskBmp.Invoke($null, @($dec.GetSoftwareBitmapAsync()))
+            $tBmp.Wait()
+            $bmp = $tBmp.Result
+            $disposables.Add($bmp)
+            $eng = $engines[$i % $engines.Count]
+            $tasks[$i] = $mTaskOcr.Invoke($null, @($eng.RecognizeAsync($bmp)))
+            $widths[$i] = [int]$dec.PixelWidth
+            $heights[$i] = [int]$dec.PixelHeight
         }
+        [System.Threading.Tasks.Task]::WaitAll($tasks)
+
+        $null = $sb.Clear()
         $sw.Stop()
+        $msVal = [math]::Round($sw.Elapsed.TotalMilliseconds, 2).ToString([System.Globalization.CultureInfo]::InvariantCulture)
         if ($isBatch) {
-            Write-Output (ConvertTo-Json -Compress -Depth 6 @{
-                ok = $true
-                ocr_ms = [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
-                batch = $resultsOut
-            })
+            $null = $sb.Append('{"ok":true,"ocr_ms":').Append($msVal).Append(',"batch":[')
         } else {
-            Write-Output (ConvertTo-Json -Compress -Depth 5 @{
-                ok = $true
-                width = $resultsOut[0].width
-                height = $resultsOut[0].height
-                ocr_ms = [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
-                lines = $resultsOut[0].lines
-            })
+            $null = $sb.Append('{"ok":true,"width":').Append($widths[0]).Append(',"height":').Append($heights[0]).Append(',"ocr_ms":').Append($msVal).Append(',"lines":')
         }
+        for ($i = 0; $i -lt $n; $i++) {
+            if ($isBatch) {
+                if ($i -gt 0) { $null = $sb.Append(',') }
+                $null = $sb.Append('{"width":').Append($widths[$i]).Append(',"height":').Append($heights[$i]).Append(',"lines":')
+            }
+            $null = $sb.Append('[')
+            $firstLn = $true
+            foreach ($ln in $tasks[$i].Result.Lines) {
+                if (-not $firstLn) { $null = $sb.Append(',') }
+                $firstLn = $false
+                $lt = $ln.Text
+                if ($lt.IndexOfAny($escChars) -ge 0) {
+                    $lt = $lt.Replace('\','\\').Replace('"','\"').Replace("`r",'\r').Replace("`n",'\n').Replace("`t",'\t')
+                }
+                $null = $sb.Append('{"line":"').Append($lt).Append('","words":[')
+                $firstW = $true
+                foreach ($w in $ln.Words) {
+                    if (-not $firstW) { $null = $sb.Append(',') }
+                    $firstW = $false
+                    $wt = $w.Text
+                    if ($wt.IndexOfAny($escChars) -ge 0) {
+                        $wt = $wt.Replace('\','\\').Replace('"','\"').Replace("`r",'\r').Replace("`n",'\n').Replace("`t",'\t')
+                    }
+                    $r = $w.BoundingRect
+                    $null = $sb.Append('{"t":"').Append($wt).Append('","x":').Append([int][math]::Round($r.X)).Append(',"y":').Append([int][math]::Round($r.Y)).Append(',"w":').Append([int][math]::Round($r.Width)).Append(',"h":').Append([int][math]::Round($r.Height)).Append('}')
+                }
+                $null = $sb.Append(']}')
+            }
+            $null = $sb.Append(']')
+            if ($isBatch) { $null = $sb.Append('}') }
+        }
+        if ($isBatch) { $null = $sb.Append(']}') } else { $null = $sb.Append('}') }
+        [Console]::Out.WriteLine($sb.ToString())
     } catch {
         $sw.Stop()
-        Write-Output (ConvertTo-Json -Compress @{
-            ok = $false
-            ocr_ms = [math]::Round($sw.Elapsed.TotalMilliseconds, 2)
-            error = $_.Exception.Message
-        })
+        $null = $sb.Clear()
+        $msVal = [math]::Round($sw.Elapsed.TotalMilliseconds, 2).ToString([System.Globalization.CultureInfo]::InvariantCulture)
+        $em = $_.Exception.Message.Replace('\','\\').Replace('"','\"').Replace("`r",' ').Replace("`n",' ')
+        $null = $sb.Append('{"ok":false,"ocr_ms":').Append($msVal).Append(',"error":"').Append($em).Append('"}')
+        [Console]::Out.WriteLine($sb.ToString())
     } finally {
-        foreach ($b in $bmps) { try { $b.Dispose() } catch {} }
-        foreach ($s in $streams) { try { $s.Dispose() } catch {} }
+        foreach ($d in $disposables) { try { $d.Dispose() } catch {} }
     }
 }
 """
@@ -436,6 +462,32 @@ def extract_light_on_dark_cta_rgb(rgb: np.ndarray) -> np.ndarray | None:
     return out
 
 
+def _find_quiet_horizontal_seam(bgra: np.ndarray) -> int | None:
+    """Finds a uniform low-contrast horizontal gap row near `h // 2` for safe 2-strip parallel OCR.
+
+    Returns row index `seam` when a clean inter-line gap exists (`h >= 420`, `w >= 480`, row ptp <= 25),
+    otherwise `None` so tall graphics/fonts are never sliced mid-character.
+    """
+    if bgra.ndim != 3:
+        return None
+    h, w, _ = bgra.shape
+    if h < 420 or w < 480:
+        return None
+    mid = h // 2
+    half_win = min(32, h // 8)
+    y0 = max(64, mid - half_win)
+    y1 = min(h - 64, mid + half_win)
+    if y1 <= y0:
+        return None
+    # Sample green channel every 4 px across candidate rows (~0.05 ms!)
+    band = bgra[y0:y1, ::4, 1]
+    row_ptp = np.ptp(band, axis=1)
+    best_rel = int(np.argmin(row_ptp))
+    if int(row_ptp[best_rel]) > 25:
+        return None
+    return y0 + best_rel
+
+
 def extract_light_on_dark_cta_bgra(bgra: np.ndarray) -> np.ndarray | None:
     """Zero-swizzle BGRA counterpart of `extract_light_on_dark_cta_rgb` for direct GDI+ JPEG encode."""
     if bgra.ndim != 3 or bgra.shape[2] < 4:
@@ -628,7 +680,41 @@ class WinOcrEngine:
         self._active_lang = ""
         self._available_langs: list[str] = []
         self._init_error = ""
+        # Bounded exact-content BLAKE2b cache (eliminates redundant WinRT OCR on unchanged frames
+        # across consecutive `drag_text` from->to or `wait_until` -> `assert_screen`/`click_text` steps)
+        self._result_cache: dict[tuple[Any, ...], OcrResult] = {}
         atexit.register(self.close)
+
+    def _cache_get(self, key: tuple[Any, ...], t0: float) -> OcrResult | None:
+        hit = self._result_cache.get(key)
+        if hit is None:
+            return None
+        return OcrResult(
+            ok=hit.ok,
+            boxes=list(hit.boxes),
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 2),
+            width=hit.width,
+            height=hit.height,
+            active_language=hit.active_language,
+            available_languages=list(hit.available_languages),
+            error=hit.error,
+        )
+
+    def _cache_put(self, key: tuple[Any, ...], res: OcrResult) -> None:
+        if not res.ok:
+            return
+        if len(self._result_cache) >= 4:
+            self._result_cache.pop(next(iter(self._result_cache)))
+        self._result_cache[key] = OcrResult(
+            ok=res.ok,
+            boxes=list(res.boxes),
+            elapsed_ms=res.elapsed_ms,
+            width=res.width,
+            height=res.height,
+            active_language=res.active_language,
+            available_languages=list(res.available_languages),
+            error=res.error,
+        )
 
     def _ensure_worker_locked(self) -> bool:
         if not IS_WINDOWS:
@@ -685,12 +771,21 @@ class WinOcrEngine:
         max_boxes: int = 80,
         region_offset_px: tuple[int, int] = (0, 0),
         norm_space_px: tuple[int, int] | None = None,
+        use_cache: bool = True,
     ) -> OcrResult:
         """Runs offline WinRT OCR directly on a base64 JPEG/PNG screenshot in memory."""
         t0 = time.perf_counter()
         if not image_base64:
             return OcrResult(ok=False, error="Empty image_base64")
+        cache_key: tuple[Any, ...] | None = None
+        if use_cache:
+            digest = hashlib.blake2b(image_base64.encode("ascii", errors="ignore"), digest_size=16).digest()
+            cache_key = ("b64", digest, max_boxes, region_offset_px, norm_space_px)
         with self._lock:
+            if cache_key is not None:
+                cached = self._cache_get(cache_key, t0)
+                if cached is not None:
+                    return cached
             if not self._ensure_worker_locked():
                 return OcrResult(
                     ok=False,
@@ -729,7 +824,7 @@ class WinOcrEngine:
                     region_offset_px=region_offset_px,
                     norm_space_px=norm_space_px,
                 )
-                return OcrResult(
+                res_ok = OcrResult(
                     ok=True,
                     boxes=boxes,
                     elapsed_ms=elapsed,
@@ -738,6 +833,9 @@ class WinOcrEngine:
                     active_language=self._active_lang,
                     available_languages=list(self._available_langs),
                 )
+                if cache_key is not None:
+                    self._cache_put(cache_key, res_ok)
+                return res_ok
             except Exception as exc:
                 self._close_locked()
                 return OcrResult(
@@ -752,16 +850,19 @@ class WinOcrEngine:
         *,
         max_boxes: int = 80,
         region_offset_px: tuple[int, int] = (0, 0),
+        region_offsets_px: list[tuple[int, int]] | None = None,
         norm_space_px: tuple[int, int] | None = None,
     ) -> list[OcrResult]:
         """Runs 1..N OCR passes concurrently via WinRT `Task.WaitAll` in a single pipe round-trip."""
         if len(images_b64) == 1:
+            off0 = region_offsets_px[0] if region_offsets_px else region_offset_px
             return [
                 self.recognize_base64(
                     images_b64[0],
                     max_boxes=max_boxes,
-                    region_offset_px=region_offset_px,
+                    region_offset_px=off0,
                     norm_space_px=norm_space_px,
+                    use_cache=False,
                 )
             ]
         t0 = time.perf_counter()
@@ -798,15 +899,20 @@ class WinOcrEngine:
                     )
                     return [err for _ in images_b64]
                 out_list: list[OcrResult] = []
-                for item in data.get("batch") or []:
+                for idx_b, item in enumerate(data.get("batch") or []):
                     w = int(item.get("width", 0))
                     h = int(item.get("height", 0))
+                    off_i = (
+                        region_offsets_px[idx_b]
+                        if (region_offsets_px is not None and idx_b < len(region_offsets_px))
+                        else region_offset_px
+                    )
                     boxes = cluster_ocr_lines_to_boxes(
                         item.get("lines") or [],
                         w,
                         h,
                         max_boxes=max_boxes,
-                        region_offset_px=region_offset_px,
+                        region_offset_px=off_i,
                         norm_space_px=norm_space_px,
                     )
                     out_list.append(
@@ -830,6 +936,87 @@ class WinOcrEngine:
                 )
                 return [err for _ in images_b64]
 
+    def recognize_bgra(
+        self,
+        bgra: np.ndarray,
+        *,
+        offset_px: tuple[int, int] = (0, 0),
+        norm_space_px: tuple[int, int] | None = None,
+        max_boxes: int = 80,
+        dual_polarity: bool = True,
+        parallel_strip: bool = True,
+        use_cache: bool = True,
+    ) -> OcrResult:
+        """Runs parallel quiet-seam 2-strip + optional 3rd-engine Dual-Polarity CTA OCR on a BGRA buffer."""
+        t0 = time.perf_counter()
+        h, w, _ = bgra.shape
+        mon_size = norm_space_px or (w, h)
+        win_key: tuple[Any, ...] | None = None
+        if use_cache:
+            win_digest = hashlib.blake2b(memoryview(bgra), digest_size=16).digest()
+            win_key = ("win_bgra", win_digest, offset_px, mon_size, max_boxes, dual_polarity, parallel_strip)
+            with self._lock:
+                cached_w = self._cache_get(win_key, t0)
+                if cached_w is not None:
+                    return cached_w
+
+        seam = _find_quiet_horizontal_seam(bgra) if parallel_strip else None
+        imgs: list[str] = []
+        offsets: list[tuple[int, int]] = []
+        if seam is not None:
+            imgs.append(base64.b64encode(encode_jpeg_bgra(bgra[:seam], quality=92)).decode("ascii"))
+            offsets.append(offset_px)
+            imgs.append(base64.b64encode(encode_jpeg_bgra(bgra[seam:], quality=92)).decode("ascii"))
+            offsets.append((offset_px[0], offset_px[1] + seam))
+        else:
+            imgs.append(base64.b64encode(encode_jpeg_bgra(bgra, quality=92)).decode("ascii"))
+            offsets.append(offset_px)
+
+        has_cta = False
+        if dual_polarity:
+            cta_bgra = extract_light_on_dark_cta_bgra(bgra)
+            if cta_bgra is not None:
+                imgs.append(base64.b64encode(encode_jpeg_bgra(cta_bgra, quality=90)).decode("ascii"))
+                offsets.append(offset_px)
+                has_cta = True
+
+        batch_res = self._recognize_batch_base64(
+            imgs,
+            max_boxes=max_boxes,
+            region_offset_px=offset_px,
+            region_offsets_px=offsets,
+            norm_space_px=mon_size,
+        )
+        if seam is not None and len(batch_res) >= 2:
+            r_top, r_bot = batch_res[0], batch_res[1]
+            if r_top.ok and r_bot.ok:
+                merged_boxes = (r_top.boxes + r_bot.boxes)[:max_boxes]
+                r1 = OcrResult(
+                    ok=True,
+                    boxes=merged_boxes,
+                    elapsed_ms=r_top.elapsed_ms,
+                    width=w,
+                    height=h,
+                    active_language=r_top.active_language,
+                    available_languages=list(r_top.available_languages),
+                )
+            else:
+                r1 = r_top if not r_top.ok else r_bot
+            cta_res = batch_res[2] if (has_cta and len(batch_res) >= 3) else None
+        else:
+            r1 = batch_res[0]
+            cta_res = batch_res[1] if (has_cta and len(batch_res) >= 2) else None
+
+        if cta_res is not None and r1.ok and cta_res.ok and cta_res.boxes:
+            r1.boxes = _merge_ocr_passes(
+                r1.boxes, cta_res.boxes, bgra, offset_px, max_boxes=max_boxes, is_bgra=True
+            )
+        r1.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+        if win_key is not None and r1.ok:
+            with self._lock:
+                self._cache_put(win_key, r1)
+        return r1
+
     def recognize_window_or_frame(
         self,
         image_base64: str,
@@ -838,36 +1025,27 @@ class WinOcrEngine:
         monitor: MonitorInfo | None = None,
         max_boxes: int = 80,
         dual_polarity: bool = True,
+        use_cache: bool = True,
     ) -> OcrResult:
-        """Prefers 100% native-resolution foreground window BGRA crop + parallel dual-polarity CTA pass."""
-        t0 = time.perf_counter()
+        """Prefers 100% native-resolution foreground window BGRA crop + 3-way parallel quiet-seam/CTA OCR."""
         if hwnd and monitor is not None:
             cap = capture_hwnd_native_bgra(hwnd, monitor)
             if cap is not None:
                 bgra, offset_px, mon_size = cap
-                b1 = base64.b64encode(encode_jpeg_bgra(bgra, quality=92)).decode("ascii")
-                imgs = [b1]
-                if dual_polarity:
-                    cta_bgra = extract_light_on_dark_cta_bgra(bgra)
-                    if cta_bgra is not None:
-                        imgs.append(base64.b64encode(encode_jpeg_bgra(cta_bgra, quality=90)).decode("ascii"))
-                batch_res = self._recognize_batch_base64(
-                    imgs,
-                    max_boxes=max_boxes,
-                    region_offset_px=offset_px,
+                return self.recognize_bgra(
+                    bgra,
+                    offset_px=offset_px,
                     norm_space_px=mon_size,
+                    max_boxes=max_boxes,
+                    dual_polarity=dual_polarity,
+                    parallel_strip=True,
+                    use_cache=use_cache,
                 )
-                r1 = batch_res[0]
-                if len(batch_res) > 1 and r1.ok and batch_res[1].ok and batch_res[1].boxes:
-                    r1.boxes = _merge_ocr_passes(
-                        r1.boxes, batch_res[1].boxes, bgra, offset_px, max_boxes=max_boxes, is_bgra=True
-                    )
-                r1.elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-                return r1
-        return self.recognize_base64(image_base64, max_boxes=max_boxes)
+        return self.recognize_base64(image_base64, max_boxes=max_boxes, use_cache=use_cache)
 
     def _close_locked(self) -> None:
         self._ready = False
+        self._result_cache.clear()
         proc = self._proc
         self._proc = None
         if proc is None:

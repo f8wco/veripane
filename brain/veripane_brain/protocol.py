@@ -148,6 +148,7 @@ class UiaElementInfo(BaseModel):
     bbox_norm: tuple[int, int, int, int]
     bbox_px: tuple[int, int, int, int]
     is_enabled: bool = True
+    toggle_state: Literal["on", "off", "indeterminate"] | None = None
 
     @property
     def center_norm(self) -> tuple[int, int]:

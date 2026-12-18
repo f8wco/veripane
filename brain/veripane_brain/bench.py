@@ -229,13 +229,13 @@ async def run_benchmarks(
     if last_pkt is not None and last_pkt.image_base64 and sys.platform == "win32":
         ocr_eng = WinOcrEngine()
         try:
-            warm_ocr = ocr_eng.recognize_base64(last_pkt.image_base64, max_boxes=80)
+            warm_ocr = ocr_eng.recognize_base64(last_pkt.image_base64, max_boxes=80, use_cache=False)
             if warm_ocr.ok:
                 win_ocr_available = True
                 win_ocr_boxes = len(warm_ocr.boxes)
                 for _ in range(5):
                     t0 = time.perf_counter()
-                    r_o = ocr_eng.recognize_base64(last_pkt.image_base64, max_boxes=80)
+                    r_o = ocr_eng.recognize_base64(last_pkt.image_base64, max_boxes=80, use_cache=False)
                     if r_o.ok:
                         win_ocr_samples.append((time.perf_counter() - t0) * 1000.0)
                         win_ocr_boxes = len(r_o.boxes)

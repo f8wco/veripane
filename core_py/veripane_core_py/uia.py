@@ -139,6 +139,41 @@ _UIA_PROP_NAME = 30005
 _UIA_PROP_IS_ENABLED = 30010
 _UIA_PROP_AUTOMATION_ID = 30011
 _UIA_PROP_IS_OFFSCREEN = 30022
+_UIA_PROP_IS_SELECTED = 30079
+_UIA_PROP_TOGGLE_STATE = 30086
+_VT_ELEM_GET_CACHED_PROP_VAL = 12
+
+
+class _COM_VARIANT(ctypes.Structure):
+    _fields_ = [
+        ("vt", wintypes.USHORT),
+        ("wReserved1", wintypes.USHORT),
+        ("wReserved2", wintypes.USHORT),
+        ("wReserved3", wintypes.USHORT),
+        ("lVal", ctypes.c_longlong),
+        ("pad", ctypes.c_longlong),
+    ]
+
+
+def _read_cached_toggle_state(fn_prop: Any, elem: ctypes.c_void_p, ctype: int, var: _COM_VARIANT) -> str | None:
+    """Reads cached TogglePattern (`30086`) / SelectionItem (`30079`) state with zero extra COM IPC."""
+    if fn_prop is None or ctype not in (50000, 50002, 50013):
+        return None
+    var.vt = 0
+    var.lVal = 0
+    if ctype == 50013:  # RadioButton: UIA_SelectionItemIsSelectedPropertyId (VT_BOOL = 11)
+        if fn_prop(elem, _UIA_PROP_IS_SELECTED, ctypes.byref(var)) >= 0 and var.vt == 11:
+            return "on" if (var.lVal & 0xFFFF) != 0 else "off"
+        return None
+    if fn_prop(elem, _UIA_PROP_TOGGLE_STATE, ctypes.byref(var)) >= 0 and var.vt == 3:
+        v = int(var.lVal & 0xFFFFFFFF)
+        if v == 1:
+            return "on"
+        if v == 0:
+            return "off"
+        if v == 2:
+            return "indeterminate"
+    return None
 _TREE_SCOPE_ELEMENT = 1
 _TREE_SCOPE_CHILDREN = 2
 _TREE_SCOPE_DESCENDANTS = 4
@@ -268,6 +303,7 @@ class _ThreadUiaContext:
         self._fn_cached_name = None
         self._fn_cached_aid = None
         self._fn_cached_en = None
+        self._fn_cached_prop = None
         self._fn_elem_release = None
         self._init()
 
@@ -292,6 +328,8 @@ class _ThreadUiaContext:
             _UIA_PROP_IS_ENABLED,
             _UIA_PROP_AUTOMATION_ID,
             _UIA_PROP_IS_OFFSCREEN,
+            _UIA_PROP_TOGGLE_STATE,
+            _UIA_PROP_IS_SELECTED,
         ):
             _vcall(cr, _VT_CACHE_ADD_PROPERTY, ctypes.c_long, [ctypes.c_int], pid)
         _vcall(cr, _VT_CACHE_PUT_TREE_SCOPE, ctypes.c_long, [ctypes.c_int], scope)
@@ -386,6 +424,9 @@ class _ThreadUiaContext:
         self._fn_cached_en = _bind_vfn(
             elem, _VT_ELEM_CACHED_IS_ENABLED, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)]
         )
+        self._fn_cached_prop = _bind_vfn(
+            elem, _VT_ELEM_GET_CACHED_PROP_VAL, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_VARIANT)]
+        )
         self._fn_elem_release = _bind_vfn(elem, _VT_RELEASE, wintypes.ULONG, [])
 
     def walk_hybrid_cached(self, hwnd: int, monitor: MonitorInfo, max_elements: int) -> list[UiaElementInfo] | None:
@@ -437,6 +478,8 @@ class _ThreadUiaContext:
             b_name = ctypes.c_void_p()
             b_aid = ctypes.c_void_p()
             enabled = wintypes.BOOL(1)
+            prop_var = _COM_VARIANT()
+            fn_prop = self._fn_cached_prop
             cnt = ctypes.c_int(0)
 
             while queue and len(result) < max_elements and visited < max_visited:
@@ -478,6 +521,7 @@ class _ThreadUiaContext:
                             if not (ctype in (50020, 50025) and not name.strip() and not aid.strip()):
                                 enabled.value = 1
                                 fn_en(elem, ctypes.byref(enabled))
+                                tstate = _read_cached_toggle_state(fn_prop, elem, ctype, prop_var)
                                 x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
                                 x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
                                 result.append(
@@ -488,6 +532,7 @@ class _ThreadUiaContext:
                                         bbox_norm=(x1n, y1n, x2n, y2n),
                                         bbox_px=(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
                                         is_enabled=bool(enabled.value),
+                                        toggle_state=tstate,
                                     )
                                 )
                                 if len(result) >= max_elements:
@@ -597,6 +642,8 @@ class _ThreadUiaContext:
             b_name = ctypes.c_void_p()
             b_aid = ctypes.c_void_p()
             enabled = wintypes.BOOL(1)
+            prop_var = _COM_VARIANT()
+            fn_prop = self._fn_cached_prop
             cnt = ctypes.c_int(0)
 
             while queue and len(result) < max_elements and visited < max_visited:
@@ -635,6 +682,7 @@ class _ThreadUiaContext:
                             if not (ctrl_id.value in (50020, 50025) and not name.strip() and not aid.strip()):
                                 enabled.value = 1
                                 fn_en(elem, ctypes.byref(enabled))
+                                tstate = _read_cached_toggle_state(fn_prop, elem, ctrl_id.value, prop_var)
                                 x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
                                 x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
                                 result.append(
@@ -645,6 +693,7 @@ class _ThreadUiaContext:
                                         bbox_norm=(x1n, y1n, x2n, y2n),
                                         bbox_px=(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
                                         is_enabled=bool(enabled.value),
+                                        toggle_state=tstate,
                                     )
                                 )
                                 if len(result) >= max_elements:

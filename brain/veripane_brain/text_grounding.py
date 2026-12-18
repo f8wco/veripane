@@ -21,6 +21,7 @@ VALID_CLICK_TEXT_SOURCES = frozenset({"auto", "uia", "ocr"})
 VALID_MATCH_MODES = frozenset({"contains", "exact", "regex"})
 VALID_BUTTONS = frozenset({"left", "right", "middle"})
 VALID_SCROLL_DIRECTIONS = frozenset({"down", "up"})
+VALID_TOGGLE_STATES = frozenset({"on", "off"})
 
 _CHROME_NAMES_LOW = frozenset(
     {
@@ -72,6 +73,50 @@ class HoverTextSpec:
     poll_ms: int = 60
     dwell_ms: int = 0
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
+class SetToggleSpec:
+    target: str
+    state: str  # "on" | "off"
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    index: int = 0
+    timeout_ms: int = 2000
+    poll_ms: int = 60
+    verify_state: bool = True
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class SetToggleOutcome:
+    ok: bool
+    status: str  # "toggled" | "already_in_state" | "dry_run" | "target_not_found" | "toggle_state_unavailable" | "toggle_verify_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
+    target_name: str = ""
+    control_type: str = ""
+    before_state: str | None = None
+    after_state: str | None = None
+    clicks_performed: int = 0
+    center_norm: tuple[int, int] = (0, 0)
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    countdown_ms: int = 0
+    reason: str = ""
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "target_name": self.target_name,
+            "control_type": self.control_type,
+            "before_state": self.before_state,
+            "after_state": self.after_state,
+            "clicks_performed": self.clicks_performed,
+            "center_norm": list(self.center_norm),
+            "elapsed_ms": self.elapsed_ms,
+        }
 
 
 @dataclass(frozen=True)
@@ -1620,4 +1665,323 @@ async def resolve_drag_text_targets(
         elapsed_ms=elapsed,
         reason=f"Resolved drag_text('{from_out.name}' {(fx, fy)} -> {(tx, ty)}) in {elapsed:.1f} ms",
         last_uia=from_out.last_uia,
+    )
+
+
+def parse_set_toggle_spec(raw: dict[str, Any], *, index: int = 0) -> SetToggleSpec:
+    """Strictly validates a `set_toggle` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "target", "state", "match_mode", "index", "timeout_ms", "poll_ms", "verify_state"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    target = raw.get("target")
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError(f"Validation failed at '{prefix}.target': non-empty string required")
+
+    state_raw = raw.get("state")
+    if isinstance(state_raw, bool):
+        state = "on" if state_raw else "off"
+    elif isinstance(state_raw, str) and state_raw.strip().lower() in VALID_TOGGLE_STATES:
+        state = state_raw.strip().lower()
+    else:
+        raise ValueError(
+            f"Validation failed at '{prefix}.state': must be 'on', 'off', or boolean, got {state_raw!r}"
+        )
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+        )
+
+    compiled_re: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        try:
+            compiled_re = re.compile(target, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex ({exc})") from exc
+
+    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
+        v = raw.get(name, default)
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(
+                f"Validation failed at '{prefix}.{name}': must be integer in [{lo}, {hi}], got {v!r}"
+            )
+        return int(v)
+
+    verify_state = raw.get("verify_state", True)
+    if not isinstance(verify_state, bool):
+        raise ValueError(f"Validation failed at '{prefix}.verify_state': boolean required")
+
+    return SetToggleSpec(
+        target=target.strip(),
+        state=state,
+        match_mode=match_mode,
+        index=_check_int("index", 0, 0, 50),
+        timeout_ms=_check_int("timeout_ms", 2000, 0, 15000),
+        poll_ms=_check_int("poll_ms", 60, 30, 500),
+        verify_state=verify_state,
+        compiled_regex=compiled_re,
+    )
+
+
+def select_best_toggle_uia_match(
+    elements: list[UiaElementInfo], spec: SetToggleSpec
+) -> tuple[UiaElementInfo | None, int]:
+    """Ranks toggleable UIA controls (`CheckBox`, `RadioButton`, toggle `Button`) matching `spec`."""
+    matches: list[tuple[int, int, int, UiaElementInfo]] = []
+    for el in elements:
+        x1, y1, x2, y2 = el.bbox_norm
+        if (x2 - x1) < 2 or (y2 - y1) < 2:
+            continue
+        ok, is_exact = _matches_text(el.name or "", spec.target, spec.match_mode, spec.compiled_regex)
+        if not ok and el.automation_id:
+            ok, is_exact = _matches_text(el.automation_id, spec.target, spec.match_mode, spec.compiled_regex)
+        if not ok:
+            continue
+        has_state = getattr(el, "toggle_state", None) in ("on", "off", "indeterminate")
+        is_toggle_type = el.control_type in ("CheckBox", "RadioButton")
+        if has_state and is_toggle_type and is_exact:
+            prio = 0
+        elif has_state and is_toggle_type:
+            prio = 1
+        elif has_state:
+            prio = 2
+        elif is_toggle_type:
+            prio = 3
+        else:
+            prio = 4
+        matches.append((prio, int(y1), int(x1), el))
+
+    if not matches:
+        return (None, 0)
+    matches.sort(key=lambda item: (item[0], item[1], item[2]))
+    if spec.index >= len(matches):
+        return (None, len(matches))
+    return (matches[spec.index][3], len(matches))
+
+
+async def execute_set_toggle(
+    spec: SetToggleSpec,
+    *,
+    ipc: Any,
+    gatekeeper: Any,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    max_uia: int = 80,
+) -> SetToggleOutcome:
+    """Idempotently sets a Windows COM UIA CheckBox / ToggleSwitch / RadioButton to `'on'` or `'off'`."""
+    from veripane_brain.auth import AuthTier
+    from veripane_brain.gatekeeper import GateVerdict
+    from veripane_brain.protocol import ClickAction
+
+    t0 = time.perf_counter()
+    if is_emergency_stopped():
+        return SetToggleOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            tier=AuthTier.TIER_0_DEFAULT_OPEN.value,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=True,
+            reason="Blocked set_toggle: EMERGENCY_STOP is active",
+        )
+
+    deadline = t0 + (spec.timeout_ms / 1000.0)
+    poll_sec = spec.poll_ms / 1000.0
+    matched_el: UiaElementInfo | None = None
+    uia: Any = None
+    while True:
+        if is_emergency_stopped():
+            return SetToggleOutcome(
+                ok=False,
+                status="blocked_by_emergency_stop",
+                error_code="emergency_stop_active",
+                tier=AuthTier.TIER_0_DEFAULT_OPEN.value,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                blocked_by_emergency_stop=True,
+                reason="Aborted set_toggle poll: EMERGENCY_STOP activated",
+                last_uia=uia,
+            )
+        uia = await ipc.request_uia(max_elements=max_uia)
+        el, _cnt = select_best_toggle_uia_match(uia.elements, spec)
+        if el is not None:
+            matched_el = el
+            break
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(poll_sec, remaining))
+
+    if matched_el is None:
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        fg_proc = uia.foreground.process_name if (uia and uia.foreground) else "<none>"
+        return SetToggleOutcome(
+            ok=False,
+            status="target_not_found",
+            error_code="set_toggle_target_not_found",
+            tier=AuthTier.TIER_0_DEFAULT_OPEN.value,
+            elapsed_ms=elapsed,
+            reason=f"set_toggle({spec.target!r}) found no matching UIA toggle control on '{fg_proc}'",
+            last_uia=uia,
+        )
+
+    x1, y1, x2, y2 = matched_el.bbox_norm
+    cx = max(0, min(1000, (int(x1) + int(x2)) // 2))
+    cy = max(0, min(1000, (int(y1) + int(y2)) // 2))
+    click_act = ClickAction(x=cx, y=cy, button="left", clicks=1)
+
+    # Full 4-Tier Gatekeeper check BEFORE reading/changing any UI state!
+    dec = gatekeeper.evaluate(
+        action=click_act,
+        foreground=uia.foreground,
+        target_text=matched_el.name or spec.target,
+        session_id=session_id,
+        screen_uia=uia.elements,
+    )
+    if dec.verdict != GateVerdict.ALLOW:
+        is_confirm = dec.verdict == GateVerdict.REQUIRE_CONFIRMATION
+        return SetToggleOutcome(
+            ok=False,
+            status="confirmation_required" if is_confirm else "denied",
+            error_code="tier2_confirmation_required" if is_confirm else (dec.rule_id or "gatekeeper_denied"),
+            tier=dec.tier.value,
+            rule_id=dec.rule_id,
+            countdown_ms=dec.countdown_ms,
+            target_name=matched_el.name,
+            control_type=matched_el.control_type,
+            center_norm=(cx, cy),
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            reason=dec.reason,
+            last_uia=uia,
+        )
+
+    cur_state = getattr(matched_el, "toggle_state", None)
+    if cur_state not in ("on", "off", "indeterminate"):
+        return SetToggleOutcome(
+            ok=False,
+            status="toggle_state_unavailable",
+            error_code="toggle_state_unavailable",
+            tier=dec.tier.value,
+            target_name=matched_el.name,
+            control_type=matched_el.control_type,
+            before_state=cur_state,
+            center_norm=(cx, cy),
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            reason=(
+                f"Control '{matched_el.name}' ({matched_el.control_type}) does not expose COM UIA "
+                "TogglePattern/SelectionItem state; use click_text instead."
+            ),
+            last_uia=uia,
+        )
+
+    # Idempotent fast-path: ALREADY in requested state -> ZERO clicks!
+    if cur_state == spec.state:
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        return SetToggleOutcome(
+            ok=True,
+            status="already_in_state",
+            tier=dec.tier.value,
+            target_name=matched_el.name,
+            control_type=matched_el.control_type,
+            before_state=cur_state,
+            after_state=cur_state,
+            clicks_performed=0,
+            center_norm=(cx, cy),
+            elapsed_ms=elapsed,
+            reason=f"Toggle '{matched_el.name}' is already '{cur_state}' (0 clicks performed, {elapsed:.1f} ms)",
+            last_uia=uia,
+        )
+
+    if not is_live:
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        return SetToggleOutcome(
+            ok=True,
+            status="dry_run",
+            tier=dec.tier.value,
+            target_name=matched_el.name,
+            control_type=matched_el.control_type,
+            before_state=cur_state,
+            after_state=spec.state,
+            clicks_performed=0,
+            center_norm=(cx, cy),
+            elapsed_ms=elapsed,
+            reason=f"[dry-run] Would toggle '{matched_el.name}' from '{cur_state}' -> '{spec.state}'",
+            last_uia=uia,
+        )
+
+    exec_res = await ipc.execute_action(click_act)
+    if not exec_res.ok:
+        return SetToggleOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop" if exec_res.blocked_by_emergency_stop else "execution_failed",
+            error_code="emergency_stop_active" if exec_res.blocked_by_emergency_stop else "core_execution_failed",
+            tier=dec.tier.value,
+            target_name=matched_el.name,
+            control_type=matched_el.control_type,
+            before_state=cur_state,
+            after_state=cur_state,
+            clicks_performed=0,
+            center_norm=(cx, cy),
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=exec_res.blocked_by_emergency_stop,
+            reason=exec_res.message,
+            last_uia=uia,
+        )
+
+    after_state: str | None = spec.state
+    if spec.verify_state:
+        verify_dl = time.perf_counter() + 0.8
+        after_state = cur_state
+        while time.perf_counter() < verify_dl:
+            if is_emergency_stopped():
+                break
+            await asyncio.sleep(0.06)
+            uia = await ipc.request_uia(max_elements=max_uia)
+            el2, _ = select_best_toggle_uia_match(uia.elements, spec)
+            if el2 is not None:
+                after_state = getattr(el2, "toggle_state", None)
+                if after_state == spec.state:
+                    break
+        if after_state != spec.state:
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            return SetToggleOutcome(
+                ok=False,
+                status="toggle_verify_failed",
+                error_code="toggle_state_mismatch",
+                tier=dec.tier.value,
+                target_name=matched_el.name,
+                control_type=matched_el.control_type,
+                before_state=cur_state,
+                after_state=after_state,
+                clicks_performed=1,
+                center_norm=(cx, cy),
+                elapsed_ms=elapsed,
+                reason=(
+                    f"Clicked '{matched_el.name}' expecting state '{spec.state}', "
+                    f"but live COM UIA still reports '{after_state}'"
+                ),
+                last_uia=uia,
+            )
+
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+    return SetToggleOutcome(
+        ok=True,
+        status="toggled",
+        tier=dec.tier.value,
+        target_name=matched_el.name,
+        control_type=matched_el.control_type,
+        before_state=cur_state,
+        after_state=after_state,
+        clicks_performed=1,
+        center_norm=(cx, cy),
+        elapsed_ms=elapsed,
+        reason=f"Toggled '{matched_el.name}' from '{cur_state}' -> '{after_state}' in {elapsed:.1f} ms",
+        last_uia=uia,
     )

@@ -15,7 +15,16 @@ from typing import Any
 
 
 def _extract_step_duration_ms(step: dict[str, Any]) -> float:
-    for key in ("launch_result", "close_result", "focus_result", "assert_result", "wait_result", "scroll_result", "read_result"):
+    for key in (
+        "launch_result",
+        "close_result",
+        "focus_result",
+        "assert_result",
+        "wait_result",
+        "scroll_result",
+        "read_result",
+        "toggle_result",
+    ):
         sub = step.get(key)
         if isinstance(sub, dict) and isinstance(sub.get("elapsed_ms"), (int, float)):
             return max(0.0, float(sub["elapsed_ms"]))

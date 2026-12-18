@@ -83,6 +83,30 @@ if IS_WINDOWS and gdi32 is not None:
     ]
     gdi32.CreateDIBSection.restype = wintypes.HBITMAP
 
+if IS_WINDOWS and user32 is not None:
+    user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    user32.OpenInputDesktop.restype = wintypes.HANDLE
+    user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+    user32.CloseDesktop.restype = wintypes.BOOL
+
+
+def is_interactive_desktop_available() -> bool:
+    """Returns True when an active, unlocked Windows interactive desktop surface is attached.
+
+    Returns False when the workstation is locked or an RDP session is disconnected (where
+    DXGI and GDI BitBlt legitimately fail with ERROR_INVALID_HANDLE until reconnected).
+    """
+    if not IS_WINDOWS or user32 is None:
+        return True
+    try:
+        hdesk = user32.OpenInputDesktop(0, False, 0x0001)
+        if hdesk:
+            user32.CloseDesktop(hdesk)
+            return True
+        return False
+    except Exception:
+        return False
+
 
 # ---- Pure-ctypes DirectX 11 DXGI Desktop Duplication ----
 

@@ -16,6 +16,7 @@ import argparse
 import asyncio
 import json
 import os
+import re
 import socket
 import sys
 import time
@@ -112,30 +113,44 @@ def run_doctor() -> dict[str, Any]:
 
     # 3. DPI + Screen Capture (DXGI / GDI)
     try:
-        from veripane_core_py.capture import ScreenCapturer
+        from veripane_core_py.capture import ScreenCapturer, is_interactive_desktop_available
         from veripane_core_py.dpi import init_dpi_awareness, query_monitors
 
+        desktop_avail = is_interactive_desktop_available()
         dpi_ok = init_dpi_awareness()
         mon = query_monitors()[0]
-        cap = ScreenCapturer(mon, scale_width=1280, jpeg_quality=78, min_dirty_ratio=0.0)
-        t0 = time.perf_counter()
-        pkt = cap.capture_next(force=True)
-        cap_ms = round((time.perf_counter() - t0) * 1000.0, 2)
-        backend = cap.backend_name
-        cap.close()
-        checks.append(
-            {
-                "name": "capture_and_dpi",
-                "ok": pkt is not None,
-                "dpi_aware": dpi_ok,
-                "monitor": f"{mon.width}x{mon.height}@{mon.dpi_x}dpi",
-                "backend": backend,
-                "sample_capture_ms": cap_ms,
-                "detail": f"{backend}: {mon.width}x{mon.height} -> {pkt.encoded_width}x{pkt.encoded_height} in {cap_ms}ms"
-                if pkt
-                else "Capture returned empty frame",
-            }
-        )
+        if not desktop_avail:
+            checks.append(
+                {
+                    "name": "capture_and_dpi",
+                    "ok": False,
+                    "dpi_aware": dpi_ok,
+                    "desktop_available": False,
+                    "monitor": f"{mon.width}x{mon.height}@{mon.dpi_x}dpi",
+                    "detail": "Interactive Windows desktop session is locked or RDP-disconnected; reconnect/unlock to capture frames",
+                }
+            )
+        else:
+            cap = ScreenCapturer(mon, scale_width=1280, jpeg_quality=78, min_dirty_ratio=0.0)
+            t0 = time.perf_counter()
+            pkt = cap.capture_next(force=True)
+            cap_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+            backend = cap.backend_name
+            cap.close()
+            checks.append(
+                {
+                    "name": "capture_and_dpi",
+                    "ok": pkt is not None,
+                    "dpi_aware": dpi_ok,
+                    "desktop_available": True,
+                    "monitor": f"{mon.width}x{mon.height}@{mon.dpi_x}dpi",
+                    "backend": backend,
+                    "sample_capture_ms": cap_ms,
+                    "detail": f"{backend}: {mon.width}x{mon.height} -> {pkt.encoded_width}x{pkt.encoded_height} in {cap_ms}ms"
+                    if pkt
+                    else "Capture returned empty frame",
+                }
+            )
     except Exception as exc:
         checks.append({"name": "capture_and_dpi", "ok": False, "detail": str(exc)})
 
@@ -355,8 +370,63 @@ def generate_mcp_configs(
     }
 
 
-def load_playbook_payload(source: str) -> dict[str, Any]:
-    """Loads a JSON action playbook from a file path or '-' (stdin)."""
+_VAR_EXACT_RX = re.compile(r"^\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}$")
+_VAR_EMBED_RX = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_]*)\s*\}\}")
+
+
+def parse_cli_vars(raw_vars: list[str] | None) -> dict[str, str]:
+    """Parses repeatable `--var KEY=VALUE` CLI flags strictly (zero eval)."""
+    out: dict[str, str] = {}
+    for item in raw_vars or []:
+        if "=" not in item:
+            raise ValueError(f"Invalid --var {item!r}: expected KEY=VALUE format")
+        key, val = item.split("=", 1)
+        k = key.strip()
+        if not re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k):
+            raise ValueError(f"Invalid --var key {k!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+        out[k] = val
+    return out
+
+
+def render_playbook_templates(obj: Any, variables: dict[str, Any]) -> Any:
+    """Recursively resolves `{{var}}` placeholders in playbook JSON structures (zero eval, strict errors)."""
+    missing: set[str] = set()
+
+    def _walk(node: Any) -> Any:
+        if isinstance(node, str):
+            m_exact = _VAR_EXACT_RX.match(node)
+            if m_exact:
+                k = m_exact.group(1)
+                if k in variables:
+                    return variables[k]
+                missing.add(k)
+                return node
+            if "{{" in node:
+                def _sub(m: re.Match[str]) -> str:
+                    k = m.group(1)
+                    if k in variables:
+                        return str(variables[k])
+                    missing.add(k)
+                    return m.group(0)
+                return _VAR_EMBED_RX.sub(_sub, node)
+            return node
+        if isinstance(node, list):
+            return [_walk(x) for x in node]
+        if isinstance(node, dict):
+            return {k: _walk(v) for k, v in node.items()}
+        return node
+
+    rendered = _walk(obj)
+    if missing:
+        raise ValueError(
+            f"Unresolved playbook variable(s): {', '.join(sorted(missing))} "
+            "(pass via --var KEY=VALUE or define defaults in playbook 'vars')"
+        )
+    return rendered
+
+
+def load_playbook_payload(source: str, *, cli_vars: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Loads a JSON action playbook from a file path or '-' (stdin) and renders `{{var}}` templates."""
     src = str(source or "").strip()
     if not src:
         raise ValueError("Playbook path cannot be empty (pass a JSON file path or '-' for stdin)")
@@ -375,26 +445,40 @@ def load_playbook_payload(source: str) -> dict[str, Any]:
     except json.JSONDecodeError as exc:
         raise ValueError(f"Invalid playbook JSON ({default_name}): {exc}") from exc
 
+    merged_vars: dict[str, Any] = {}
+    if isinstance(parsed, dict) and parsed.get("vars") is not None:
+        raw_defaults = parsed.get("vars")
+        if not isinstance(raw_defaults, dict):
+            raise ValueError(f"Playbook 'vars' ({default_name}) must be a JSON object")
+        merged_vars.update(raw_defaults)
+    if cli_vars:
+        merged_vars.update(cli_vars)
+
     if isinstance(parsed, list):
-        return {
+        payload: dict[str, Any] = {
             "name": default_name,
             "actions": parsed,
             "expect": None,
             "target_text": "",
             "verify_after": True,
         }
-    if isinstance(parsed, dict):
+    elif isinstance(parsed, dict):
         actions = parsed.get("actions")
         if not isinstance(actions, list):
             raise ValueError(f"Playbook object ({default_name}) must contain an 'actions' list")
-        return {
+        payload = {
             "name": str(parsed.get("name") or default_name),
             "actions": actions,
             "expect": parsed.get("expect"),
             "target_text": str(parsed.get("target_text") or ""),
             "verify_after": bool(parsed.get("verify_after", True)),
         }
-    raise ValueError(f"Playbook ({default_name}) must be a JSON object or action list")
+    else:
+        raise ValueError(f"Playbook ({default_name}) must be a JSON object or action list")
+
+    rendered = render_playbook_templates(payload, merged_vars)
+    rendered["resolved_vars_count"] = len(merged_vars)
+    return rendered
 
 
 async def run_playbook_async(
@@ -524,6 +608,13 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="Optional path to export a self-contained offline HTML execution trace report",
     )
+    p_run.add_argument(
+        "--var",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Repeatable template variable override for {{KEY}} placeholders inside playbooks",
+    )
     p_run.add_argument("--json", action="store_true", help="Output structured JSON report")
 
     p_mcp = sub.add_parser("mcp", help="Launch VeriPane MCP server (forwards remaining args)")
@@ -569,7 +660,8 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "run":
         try:
-            pb = load_playbook_payload(args.playbook)
+            cli_vars = parse_cli_vars(args.var)
+            pb = load_playbook_payload(args.playbook, cli_vars=cli_vars)
             rep = asyncio.run(
                 run_playbook_async(
                     pb,
@@ -578,14 +670,21 @@ def main(argv: list[str] | None = None) -> int:
                     verify_after=False if args.no_verify else None,
                 )
             )
+            rep["resolved_vars_count"] = int(pb.get("resolved_vars_count", 0))
         except Exception as exc:
+            err_msg = str(exc)
+            err_code = (
+                "unresolved_playbook_var"
+                if "Unresolved playbook variable" in err_msg
+                else "playbook_load_error"
+            )
             err_rep = {
                 "ok": False,
                 "status": "invalid_playbook",
-                "error_code": "playbook_load_error",
+                "error_code": err_code,
                 "mode": "live" if args.live else "dry_run",
                 "version": get_build_version(),
-                "reason": str(exc),
+                "reason": err_msg,
             }
             if args.json:
                 print(json.dumps(err_rep, ensure_ascii=False, indent=2))

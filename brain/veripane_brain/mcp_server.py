@@ -57,14 +57,17 @@ from veripane_brain.text_grounding import (
     HoverTextSpec,
     ReadTextSpec,
     ScrollUntilSpec,
+    SetToggleSpec,
     TypeIntoSpec,
     execute_read_text,
     execute_scroll_until,
+    execute_set_toggle,
     parse_click_text_spec,
     parse_drag_text_spec,
     parse_hover_text_spec,
     parse_read_text_spec,
     parse_scroll_until_spec,
+    parse_set_toggle_spec,
     parse_type_into_spec,
     resolve_click_text_target,
     resolve_drag_text_targets,
@@ -279,6 +282,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
                 "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 2000},
                 "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
+            },
+        },
+        {
+            "title": "SetToggleAction",
+            "type": "object",
+            "required": ["kind", "target", "state"],
+            "properties": {
+                "kind": {"const": "set_toggle"},
+                "target": {"type": "string", "minLength": 1, "description": "Visible CheckBox / ToggleSwitch / RadioButton name or automation_id."},
+                "state": {"oneOf": [{"type": "string", "enum": ["on", "off"]}, {"type": "boolean"}], "description": "Desired idempotent target state ('on'/'off' or true/false)."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 2000},
+                "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
+                "verify_state": {"type": "boolean", "default": True, "description": "Re-read COM UIA TogglePattern after clicking to verify state flipped."},
             },
         },
         {
@@ -1384,6 +1402,7 @@ class VeriPanePluginRuntime:
             | ClickTextSpec
             | HoverTextSpec
             | DragTextSpec
+            | SetToggleSpec
             | TypeIntoSpec
             | ScrollUntilSpec
             | ReadTextSpec
@@ -1399,6 +1418,7 @@ class VeriPanePluginRuntime:
                 "click_text",
                 "hover_text",
                 "drag_text",
+                "set_toggle",
                 "type_into",
                 "scroll_until",
                 "read_text",
@@ -1421,6 +1441,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_hover_text_spec(raw, index=idx))
                     elif kind_s == "drag_text":
                         parsed_actions.append(parse_drag_text_spec(raw, index=idx))
+                    elif kind_s == "set_toggle":
+                        parsed_actions.append(parse_set_toggle_spec(raw, index=idx))
                     elif kind_s == "type_into":
                         parsed_actions.append(parse_type_into_spec(raw, index=idx))
                     elif kind_s == "scroll_until":
@@ -1606,6 +1628,7 @@ class VeriPanePluginRuntime:
             ClickTextSpec,
             HoverTextSpec,
             DragTextSpec,
+            SetToggleSpec,
             TypeIntoSpec,
             ScrollUntilSpec,
             ReadTextSpec,
@@ -2090,6 +2113,69 @@ class VeriPanePluginRuntime:
                         failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
                         top_status = "target_text_not_found"
                         top_error_code = "scroll_until_not_found"
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, SetToggleSpec):
+                dispatched_count += 1
+                tog_out = await execute_set_toggle(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                if tog_out.last_uia is not None:
+                    uia = tog_out.last_uia
+                step_rec_tog: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": tog_out.ok,
+                    "executed": tog_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": tog_out.blocked_by_emergency_stop,
+                    "tier": tog_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value,
+                    "rule_id": tog_out.rule_id,
+                    "message": tog_out.reason,
+                    "toggle_result": tog_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"set_toggle_{tog_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                if tog_out.status == "confirmation_required":
+                    confirmation_required = True
+                    confirmation_status = "confirmation_required_not_prompted"
+                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                    confirmation_countdown_ms = tog_out.countdown_ms
+                    step_rec_tog["confirmation_required"] = True
+                    step_rec_tog["confirmation_status"] = confirmation_status
+                    step_rec_tog["confirmation_id"] = confirmation_id
+                    step_rec_tog["countdown_ms"] = confirmation_countdown_ms
+                results.append(step_rec_tog)
+                if not tog_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if tog_out.status in ("denied", "confirmation_required")
+                        else "set_toggle"
+                    )
+                    failed_tier = tog_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value
+                    failed_rule_id = tog_out.rule_id
+                    top_status = tog_out.status
+                    top_error_code = tog_out.error_code
+                    top_reason = tog_out.reason
+                    if tog_out.blocked_by_emergency_stop or tog_out.status in ("denied", "confirmation_required"):
+                        blocked_count += 1
                     break
                 executed_count += 1
                 continue
@@ -3430,8 +3516,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/hover_text/drag_text/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 11 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/hover_text/drag_text/set_toggle/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 12 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

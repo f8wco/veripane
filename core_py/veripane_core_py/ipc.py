@@ -178,7 +178,11 @@ class CoreEngineServer:
             pass
 
     def _capture_loop(self) -> None:
+        from veripane_core_py.capture import is_interactive_desktop_available
+
         interval = self.config.frame_interval_sec()
+        last_err_log_ts = 0.0
+        suppressed_err_count = 0
         while not self._capture_stop.is_set():
             forced = self._force_frame.is_set()
             if forced:
@@ -187,12 +191,27 @@ class CoreEngineServer:
             if self._clients or forced:
                 try:
                     pkt = self.capturer.capture_next(force=forced)
+                    if suppressed_err_count > 0:
+                        logger.info("Capture recovered after %d failed tick(s)", suppressed_err_count)
+                        suppressed_err_count = 0
                     if pkt is not None and self._loop is not None and not self._loop.is_closed():
                         self._loop.call_soon_threadsafe(
                             self._schedule_broadcast, _serialize_frame_event(pkt)
                         )
                 except Exception as exc:
-                    logger.warning("Capture tick failed: %s", exc)
+                    now_ts = time.monotonic()
+                    if (now_ts - last_err_log_ts) >= 10.0:
+                        hint = (
+                            " (interactive Windows desktop locked or RDP-disconnected)"
+                            if not is_interactive_desktop_available()
+                            else ""
+                        )
+                        extra = f" (+{suppressed_err_count} suppressed)" if suppressed_err_count else ""
+                        logger.warning("Capture tick failed: %s%s%s", exc, hint, extra)
+                        last_err_log_ts = now_ts
+                        suppressed_err_count = 0
+                    else:
+                        suppressed_err_count += 1
 
             # Wake up early when a forced frame is requested or shutting down
             self._force_frame.wait(timeout=interval)
