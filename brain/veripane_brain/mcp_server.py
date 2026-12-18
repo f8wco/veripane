@@ -89,6 +89,7 @@ from veripane_brain.menu_bar import (
 )
 from veripane_brain.control_state import (
     ReadActiveDialogSpec,
+    ReadActiveMenuSpec,
     ReadCaretPositionSpec,
     ReadControlStateSpec,
     ReadControlTreeSpec,
@@ -103,6 +104,7 @@ from veripane_brain.control_state import (
     ReadTextSelectionSpec,
     ReadTooltipSpec,
     execute_read_active_dialog,
+    execute_read_active_menu,
     execute_read_caret_position,
     execute_read_control_state,
     execute_read_control_tree,
@@ -117,6 +119,7 @@ from veripane_brain.control_state import (
     execute_read_text_selection,
     execute_read_tooltip,
     parse_read_active_dialog_spec,
+    parse_read_active_menu_spec,
     parse_read_caret_position_spec,
     parse_read_control_state_spec,
     parse_read_control_tree_spec,
@@ -1061,6 +1064,19 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_max_memory_load_pct": {"type": "integer", "minimum": 1, "maximum": 100, "description": "Optional maximum system RAM load percentage guard."},
                 "expect_on_ac_power": {"type": "boolean", "description": "Optional AC mains power assertion."},
                 "expect_min_battery_pct": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Optional minimum battery percentage guard when a battery is present."},
+            },
+        },
+        {
+            "title": "ReadActiveMenuAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_active_menu"},
+                "require_open": {"type": "boolean", "default": False, "description": "Fail with active_menu_not_open if no popup/context menu is currently open."},
+                "expect_item_contains": {"type": "string", "default": "", "description": "Optional case-insensitive substring assertion against open menu item labels."},
+                "expect_item_enabled": {"type": "boolean", "description": "Optional enabled/disabled assertion on the item matched by expect_item_contains."},
+                "include_separators": {"type": "boolean", "default": False, "description": "Include Win32 menu separator entries in items."},
+                "max_items": {"type": "integer", "minimum": 1, "maximum": 200, "default": 80, "description": "Maximum menu items to return."},
             },
         },
     ]
@@ -2716,6 +2732,7 @@ class VeriPanePluginRuntime:
                 "read_cursor_state",
                 "read_keyboard_state",
                 "read_system_metrics",
+                "read_active_menu",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2789,6 +2806,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_keyboard_state_spec(raw, index=idx))
                     elif kind_s == "read_system_metrics":
                         parsed_actions.append(parse_read_system_metrics_spec(raw, index=idx))
+                    elif kind_s == "read_active_menu":
+                        parsed_actions.append(parse_read_active_menu_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -3015,6 +3034,7 @@ class VeriPanePluginRuntime:
                         ReadCursorStateSpec,
                         ReadKeyboardStateSpec,
                         ReadSystemMetricsSpec,
+                        ReadActiveMenuSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -4744,6 +4764,52 @@ class VeriPanePluginRuntime:
                     top_error_code = sm_out.error_code
                     top_reason = sm_out.reason
                     if sm_out.blocked_by_emergency_stop or sm_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadActiveMenuSpec):
+                dispatched_count += 1
+                am_out = await execute_read_active_menu(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_am: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": am_out.ok,
+                    "executed": am_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": am_out.blocked_by_emergency_stop,
+                    "tier": am_out.tier,
+                    "rule_id": am_out.rule_id,
+                    "message": am_out.reason,
+                    "active_menu_result": am_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_active_menu_{am_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_am)
+                if not am_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if am_out.status == "denied" else "read_active_menu"
+                    failed_tier = am_out.tier
+                    failed_rule_id = am_out.rule_id
+                    top_status = am_out.status
+                    top_error_code = am_out.error_code
+                    top_reason = am_out.reason
+                    if am_out.blocked_by_emergency_stop or am_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -6843,8 +6909,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 44 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 45 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

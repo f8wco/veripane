@@ -5354,6 +5354,540 @@ def read_win32_system_metrics() -> dict[str, Any] | None:
         return None
 
 
+class _MENUITEMINFOW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("fMask", wintypes.UINT),
+        ("fType", wintypes.UINT),
+        ("fState", wintypes.UINT),
+        ("wID", wintypes.UINT),
+        ("hSubMenu", wintypes.HMENU),
+        ("hbmpChecked", wintypes.HBITMAP),
+        ("hbmpUnchecked", wintypes.HBITMAP),
+        ("dwItemData", ctypes.c_size_t),
+        ("dwTypeData", wintypes.LPWSTR),
+        ("cch", wintypes.UINT),
+        ("hbmpItem", wintypes.HBITMAP),
+    ]
+
+
+def _clean_menu_label_and_shortcut(raw_text: str, accel: str = "") -> tuple[str, str]:
+    txt = (raw_text or "").strip()
+    shortcut = (accel or "").strip()
+    if "\t" in txt:
+        left, right = txt.split("\t", 1)
+        txt = left.strip()
+        if not shortcut:
+            shortcut = right.strip()
+    # Strip Win32 mnemonic ampersands (`&Copy` -> `Copy`, `A && B` -> `A & B`)
+    if "&" in txt:
+        txt = txt.replace("&&", "\x00").replace("&", "").replace("\x00", "&").strip()
+    return (txt, shortcut)
+
+
+def read_win32_active_menu(
+    monitor: MonitorInfo | None = None,
+    *,
+    fg_hwnd: int = 0,
+    include_separators: bool = False,
+    max_items: int = 80,
+) -> dict[str, Any] | None:
+    """Dual-engine active popup/context menu reader (zero screenshots, zero cursor movement, zero dismissal).
+
+    1. Classic Win32 `#32768` menus: retrieves live `HMENU` via `MN_GETHMENU (0x01E1)` +
+       `GetMenuItemInfoW` + `GetMenuItemRect` to report exact labels, shortcuts, enabled/disabled,
+       checked, separator, submenu flags, and bounding boxes.
+    2. Modern WinUI 3 / XAML / WinForms `ContextMenuStrip` / Chromium menus: inspects visible popup
+       windows and COM UIA `Menu (50009)` / `MenuItem (50011)` with `TogglePattern`,
+       `ExpandCollapsePattern`, and `AcceleratorKey` properties.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+    try:
+        if monitor is None:
+            from veripane_core_py.dpi import query_monitors
+
+            mons = query_monitors()
+            if not mons:
+                return None
+            monitor = mons[0]
+
+        cap = max(1, min(200, int(max_items)))
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetClassNameW.restype = ctypes.c_int
+        u32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+        u32.GetWindow.restype = wintypes.HWND
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+        u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.GetWindowLongW.restype = ctypes.c_long
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            ctypes.c_size_t,
+            ctypes.c_ssize_t,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+        u32.GetMenuItemCount.argtypes = [wintypes.HMENU]
+        u32.GetMenuItemCount.restype = ctypes.c_int
+        u32.GetMenuItemInfoW.argtypes = [wintypes.HMENU, wintypes.UINT, wintypes.BOOL, ctypes.POINTER(_MENUITEMINFOW)]
+        u32.GetMenuItemInfoW.restype = wintypes.BOOL
+        u32.GetMenuItemRect.argtypes = [wintypes.HWND, wintypes.HMENU, wintypes.UINT, ctypes.POINTER(RECT)]
+        u32.GetMenuItemRect.restype = wintypes.BOOL
+
+        fg_pid = 0
+        if fg_hwnd:
+            p_dw = wintypes.DWORD(0)
+            u32.GetWindowThreadProcessId(wintypes.HWND(int(fg_hwnd)), ctypes.byref(p_dw))
+            fg_pid = int(p_dw.value)
+
+        GW_OWNER = 4
+        GWL_STYLE = -16
+        WS_POPUP = 0x80000000
+        classic_hwnds: list[int] = []
+        popup_hwnds: list[tuple[int, str, list[int]]] = []
+        cbuf = ctypes.create_unicode_buffer(128)
+        rc = RECT()
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _rect_to_norm(r: RECT) -> list[int]:
+            x1n, y1n = physical_to_norm(int(r.left), int(r.top), monitor)
+            x2n, y2n = physical_to_norm(int(r.right), int(r.bottom), monitor)
+            return [x1n, y1n, x2n, y2n]
+
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            if not u32.IsWindowVisible(hwnd):
+                return True
+            ln = u32.GetClassNameW(hwnd, cbuf, 128)
+            cls_raw = cbuf.value[:ln] if ln > 0 else ""
+            cls = cls_raw.lower()
+            if cls == "tooltips_class32":
+                return True
+            if cls == "#32768":
+                classic_hwnds.append(int(hwnd))
+                if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                    popup_hwnds.append((int(hwnd), cls_raw, _rect_to_norm(rc)))
+                return True
+            is_popup_cls = cls in _POPUP_MENU_CLASSES or ("popup" in cls and "host" in cls)
+            is_owned_popup = False
+            if not is_popup_cls and fg_hwnd:
+                owner = int(u32.GetWindow(hwnd, GW_OWNER) or 0)
+                same_owner = owner == int(fg_hwnd)
+                if not same_owner and fg_pid and cls.startswith("windowsforms10.window"):
+                    wpid = wintypes.DWORD(0)
+                    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
+                    style = int(u32.GetWindowLongW(hwnd, GWL_STYLE)) & 0xFFFFFFFF
+                    if int(wpid.value) == fg_pid and int(hwnd) != int(fg_hwnd) and (style & WS_POPUP):
+                        same_owner = True
+                if same_owner and u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                    w = int(rc.right - rc.left)
+                    h = int(rc.bottom - rc.top)
+                    if 40 <= w <= 800 and 18 <= h <= 1100:
+                        is_owned_popup = True
+            if is_popup_cls or is_owned_popup:
+                if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                    popup_hwnds.append((int(hwnd), cls_raw, _rect_to_norm(rc)))
+            return True
+
+        u32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+
+        items: list[dict[str, Any]] = []
+        source_used = "none"
+        menu_hwnd = 0
+        menu_class = ""
+        menu_bbox_norm = [0, 0, 0, 0]
+        menu_count = 0
+
+        # Engine 1: Classic Win32 #32768 HMENU inspection (MN_GETHMENU = 0x01E1)
+        if classic_hwnds:
+            menu_count = len(classic_hwnds)
+            MIIM_STATE = 0x00000001
+            MIIM_ID = 0x00000002
+            MIIM_SUBMENU = 0x00000004
+            MIIM_STRING = 0x00000040
+            MIIM_FTYPE = 0x00000100
+            MFT_SEPARATOR = 0x00000800
+            MFS_GRAYED = 0x00000003
+            MFS_CHECKED = 0x00000008
+
+            for mh in classic_hwnds[:3]:
+                res_hm = ctypes.c_size_t(0)
+                if not u32.SendMessageTimeoutW(
+                    wintypes.HWND(mh), 0x01E1, 0, 0, 0x0002, 150, ctypes.byref(res_hm)
+                ):
+                    continue
+                hmenu = wintypes.HMENU(res_hm.value)
+                if not res_hm.value:
+                    continue
+                cnt = int(u32.GetMenuItemCount(hmenu))
+                if cnt <= 0:
+                    continue
+                if not menu_hwnd:
+                    menu_hwnd = mh
+                    menu_class = "#32768"
+                    mrc = RECT()
+                    if u32.GetWindowRect(wintypes.HWND(mh), ctypes.byref(mrc)):
+                        menu_bbox_norm = _rect_to_norm(mrc)
+                for idx_i in range(min(cnt, 200)):
+                    if len(items) >= cap:
+                        break
+                    mii = _MENUITEMINFOW()
+                    mii.cbSize = ctypes.sizeof(_MENUITEMINFOW)
+                    mii.fMask = MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_FTYPE | MIIM_STRING
+                    mii.dwTypeData = None
+                    mii.cch = 0
+                    if not u32.GetMenuItemInfoW(hmenu, idx_i, True, ctypes.byref(mii)):
+                        continue
+                    is_sep = bool(int(mii.fType) & MFT_SEPARATOR)
+                    if is_sep and not include_separators:
+                        continue
+                    raw_txt = ""
+                    if not is_sep and mii.cch > 0:
+                        tbuf = ctypes.create_unicode_buffer(int(mii.cch) + 2)
+                        mii2 = _MENUITEMINFOW()
+                        mii2.cbSize = ctypes.sizeof(_MENUITEMINFOW)
+                        mii2.fMask = MIIM_STRING
+                        mii2.dwTypeData = ctypes.cast(tbuf, wintypes.LPWSTR)
+                        mii2.cch = int(mii.cch) + 1
+                        if u32.GetMenuItemInfoW(hmenu, idx_i, True, ctypes.byref(mii2)):
+                            raw_txt = tbuf.value
+                    label, shortcut = _clean_menu_label_and_shortcut(raw_txt)
+                    if not is_sep and not label:
+                        continue
+                    irc = RECT()
+                    ibbox = _rect_to_norm(irc) if u32.GetMenuItemRect(None, hmenu, idx_i, ctypes.byref(irc)) else [0, 0, 0, 0]
+                    fstate = int(mii.fState)
+                    items.append(
+                        {
+                            "index": len(items),
+                            "label": label[:160],
+                            "shortcut": shortcut[:40],
+                            "is_enabled": (not is_sep) and (not bool(fstate & MFS_GRAYED)),
+                            "is_checked": bool(fstate & MFS_CHECKED),
+                            "has_submenu": bool(mii.hSubMenu),
+                            "is_separator": is_sep,
+                            "automation_id": f"menu_id_{int(mii.wID)}" if not is_sep else "",
+                            "bbox_norm": ibbox,
+                        }
+                    )
+                if items:
+                    source_used = "win32_hmenu"
+                    break
+
+        # Engine 2: COM UIA Menu / MenuItem inspection (WinForms ContextMenuStrip, WinUI 3, XAML, Chromium)
+        if not items:
+            ctx = _get_thread_uia()
+            if ctx.ready:
+                def _read_uia_menu_items_from_elem(root_el: ctypes.c_void_p) -> list[dict[str, Any]]:
+                    out_list: list[dict[str, Any]] = []
+                    to_rel: list[ctypes.c_void_p] = []
+                    try:
+                        # Find MenuItem (50011) elements under the popup / menu container
+                        cond_mi = ctypes.c_void_p()
+                        v_mi = _COM_VARIANT()
+                        v_mi.vt = 3  # VT_I4
+                        v_mi.lVal = 50011  # UIA_MenuItemControlTypeId
+                        hr_c = _vcall(
+                            ctx.uia,
+                            23,  # CreatePropertyCondition
+                            ctypes.c_long,
+                            [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)],
+                            30003,  # UIA_ControlTypePropertyId
+                            v_mi,
+                            ctypes.byref(cond_mi),
+                        )
+                        if hr_c < 0 or not cond_mi.value:
+                            return out_list
+                        to_rel.append(cond_mi)
+
+                        arr = ctypes.c_void_p()
+                        hr_f = _vcall(
+                            root_el,
+                            6,  # FindAll
+                            ctypes.c_long,
+                            [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                            7,  # TreeScope_Subtree
+                            cond_mi,
+                            ctypes.byref(arr),
+                        )
+                        if hr_f < 0 or not arr.value:
+                            return out_list
+                        to_rel.append(arr)
+
+                        cnt_c = ctypes.c_int(0)
+                        _vcall(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(cnt_c))
+                        n_el = min(int(cnt_c.value), cap)
+                        for i_el in range(n_el):
+                            el_p = ctypes.c_void_p()
+                            if (
+                                _vcall(
+                                    arr,
+                                    _VT_ARR_GET_ELEMENT,
+                                    ctypes.c_long,
+                                    [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+                                    i_el,
+                                    ctypes.byref(el_p),
+                                )
+                                < 0
+                                or not el_p.value
+                            ):
+                                continue
+                            to_rel.append(el_p)
+
+                            # Skip offscreen items
+                            off_i = wintypes.BOOL(0)
+                            _vcall(el_p, _VT_ELEM_CURRENT_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(off_i))
+                            if off_i.value:
+                                continue
+
+                            b_nm = ctypes.c_void_p()
+                            raw_nm = ""
+                            if _vcall(el_p, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(b_nm)) >= 0 and b_nm.value:
+                                raw_nm = ctypes.wstring_at(b_nm)
+                                oleaut32.SysFreeString(b_nm)
+
+                            b_aid = ctypes.c_void_p()
+                            aid = ""
+                            if _vcall(el_p, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(b_aid)) >= 0 and b_aid.value:
+                                aid = ctypes.wstring_at(b_aid)
+                                oleaut32.SysFreeString(b_aid)
+
+                            # AcceleratorKey = 30006 via GetCurrentPropertyValue (vtable slot 10)
+                            accel = ""
+                            v_acc = _COM_VARIANT()
+                            if (
+                                _vcall(
+                                    el_p,
+                                    10,
+                                    ctypes.c_long,
+                                    [ctypes.c_int, ctypes.POINTER(_COM_VARIANT)],
+                                    30006,
+                                    ctypes.byref(v_acc),
+                                )
+                                >= 0
+                            ):
+                                if v_acc.vt == 8 and v_acc.lVal:
+                                    accel = ctypes.wstring_at(ctypes.c_void_p(v_acc.lVal))
+                                oleaut32.VariantClear(ctypes.byref(v_acc))
+
+                            label, shortcut = _clean_menu_label_and_shortcut(raw_nm, accel)
+                            if not label:
+                                continue
+
+                            en_i = wintypes.BOOL(1)
+                            _vcall(el_p, _VT_ELEM_CURRENT_IS_ENABLED, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(en_i))
+
+                            rc_e = RECT()
+                            ibbox = [0, 0, 0, 0]
+                            if _vcall(el_p, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)], ctypes.byref(rc_e)) >= 0:
+                                if (rc_e.right - rc_e.left) > 1 and (rc_e.bottom - rc_e.top) > 1:
+                                    ibbox = _rect_to_norm(rc_e)
+
+                            fn_gp = _bind_vfn(
+                                el_p,
+                                _VT_ELEM_GET_CURRENT_PATTERN_AS,
+                                ctypes.c_long,
+                                [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                            )
+
+                            # Check TogglePattern (10015) for checked state
+                            is_checked = False
+                            tp = ctypes.c_void_p()
+                            if fn_gp(el_p, _UIA_PATTERN_TOGGLE, ctypes.byref(_IID_TOGGLE_PATTERN), ctypes.byref(tp)) >= 0 and tp.value:
+                                to_rel.append(tp)
+                                tstate = ctypes.c_int(0)
+                                if _vcall(tp, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(tstate)) >= 0:
+                                    is_checked = int(tstate.value) == 1
+
+                            # Check ExpandCollapsePattern (10005) for submenu indicator
+                            has_sub = False
+                            ep = ctypes.c_void_p()
+                            if fn_gp(el_p, _UIA_PATTERN_EXPAND_COLLAPSE, ctypes.byref(_IID_EXPAND_COLLAPSE_PATTERN), ctypes.byref(ep)) >= 0 and ep.value:
+                                to_rel.append(ep)
+                                estate = ctypes.c_int(3)
+                                # IUIAutomationExpandCollapsePattern::get_CurrentExpandCollapseState = vtable slot 5 (3=LeafNode)
+                                if _vcall(ep, 5, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(estate)) >= 0:
+                                    has_sub = int(estate.value) != 3
+
+                            # Enrich checked/submenu from LegacyIAccessible.State (30097) for WinForms/Win32 menus
+                            if not is_checked or not has_sub:
+                                v_st = _COM_VARIANT()
+                                if (
+                                    _vcall(
+                                        el_p,
+                                        10,
+                                        ctypes.c_long,
+                                        [ctypes.c_int, ctypes.POINTER(_COM_VARIANT)],
+                                        30097,  # UIA_LegacyIAccessibleStatePropertyId
+                                        ctypes.byref(v_st),
+                                    )
+                                    >= 0
+                                ):
+                                    if v_st.vt in (3, 19, 22, 23):  # VT_I4 / VT_UI4 / VT_INT / VT_UINT
+                                        msaa_st = int(v_st.lVal) & 0xFFFFFFFF
+                                        if msaa_st & 0x00000010:  # STATE_SYSTEM_CHECKED
+                                            is_checked = True
+                                        if msaa_st & 0x40000000:  # STATE_SYSTEM_HASPOPUP
+                                            has_sub = True
+                                    oleaut32.VariantClear(ctypes.byref(v_st))
+
+                            out_list.append(
+                                {
+                                    "index": len(out_list),
+                                    "label": label[:160],
+                                    "shortcut": shortcut[:40],
+                                    "is_enabled": bool(en_i.value),
+                                    "is_checked": is_checked,
+                                    "has_submenu": has_sub,
+                                    "is_separator": False,
+                                    "automation_id": aid[:80],
+                                    "bbox_norm": ibbox,
+                                }
+                            )
+                        return out_list
+                    finally:
+                        for obj in reversed(to_rel):
+                            if obj.value:
+                                _com_release(obj)
+
+                # 2a: Inspect visible popup HWNDs in Z-order
+                for ph, pcls, pbbox in popup_hwnds[:4]:
+                    pe = ctypes.c_void_p()
+                    if (
+                        _vcall(
+                            ctx.uia,
+                            _VT_UIA_ELEMENT_FROM_HANDLE,
+                            ctypes.c_long,
+                            [wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)],
+                            int(ph),
+                            ctypes.byref(pe),
+                        )
+                        >= 0
+                        and pe.value
+                    ):
+                        try:
+                            found_items = _read_uia_menu_items_from_elem(pe)
+                            if found_items:
+                                items = found_items
+                                source_used = "com_uia_menu"
+                                menu_hwnd = ph
+                                menu_class = pcls
+                                menu_bbox_norm = pbbox
+                                menu_count = max(1, len(popup_hwnds))
+                                break
+                        finally:
+                            _com_release(pe)
+
+                # 2b: In-window WinUI 3 / XAML Menu (ControlType=50009) inside foreground window
+                if not items and fg_hwnd:
+                    fe = ctypes.c_void_p()
+                    if (
+                        _vcall(
+                            ctx.uia,
+                            _VT_UIA_ELEMENT_FROM_HANDLE,
+                            ctypes.c_long,
+                            [wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)],
+                            int(fg_hwnd),
+                            ctypes.byref(fe),
+                        )
+                        >= 0
+                        and fe.value
+                    ):
+                        to_rel_fg: list[ctypes.c_void_p] = [fe]
+                        try:
+                            cond_m = ctypes.c_void_p()
+                            v_m = _COM_VARIANT()
+                            v_m.vt = 3
+                            v_m.lVal = 50009  # UIA_MenuControlTypeId
+                            if (
+                                _vcall(
+                                    ctx.uia,
+                                    23,  # CreatePropertyCondition
+                                    ctypes.c_long,
+                                    [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)],
+                                    30003,
+                                    v_m,
+                                    ctypes.byref(cond_m),
+                                )
+                                >= 0
+                                and cond_m.value
+                            ):
+                                to_rel_fg.append(cond_m)
+                                marr = ctypes.c_void_p()
+                                if (
+                                    _vcall(
+                                        fe,
+                                        6,  # FindAll
+                                        ctypes.c_long,
+                                        [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                                        7,
+                                        cond_m,
+                                        ctypes.byref(marr),
+                                    )
+                                    >= 0
+                                    and marr.value
+                                ):
+                                    to_rel_fg.append(marr)
+                                    mc = ctypes.c_int(0)
+                                    _vcall(marr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(mc))
+                                    for mi in range(min(int(mc.value), 3)):
+                                        me = ctypes.c_void_p()
+                                        if (
+                                            _vcall(
+                                                marr,
+                                                _VT_ARR_GET_ELEMENT,
+                                                ctypes.c_long,
+                                                [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+                                                mi,
+                                                ctypes.byref(me),
+                                            )
+                                            >= 0
+                                            and me.value
+                                        ):
+                                            to_rel_fg.append(me)
+                                            found_items = _read_uia_menu_items_from_elem(me)
+                                            if found_items:
+                                                items = found_items
+                                                source_used = "com_uia_menu"
+                                                menu_hwnd = int(fg_hwnd)
+                                                menu_class = _get_class_name(int(fg_hwnd))
+                                                menu_count = int(mc.value)
+                                                mrc_e = RECT()
+                                                if _vcall(me, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)], ctypes.byref(mrc_e)) >= 0 and (mrc_e.right - mrc_e.left) > 1:
+                                                    menu_bbox_norm = _rect_to_norm(mrc_e)
+                                                break
+                        finally:
+                            for obj in reversed(to_rel_fg):
+                                if obj.value:
+                                    _com_release(obj)
+
+        enabled_cnt = sum(1 for it in items if it.get("is_enabled") and not it.get("is_separator"))
+        disabled_cnt = sum(1 for it in items if (not it.get("is_enabled")) and not it.get("is_separator"))
+        return {
+            "is_open": bool(items),
+            "source_used": source_used,
+            "menu_hwnd": menu_hwnd,
+            "menu_class": menu_class,
+            "menu_bbox_norm": menu_bbox_norm,
+            "menu_count": menu_count,
+            "item_count": len(items),
+            "enabled_count": enabled_cnt,
+            "disabled_count": disabled_cnt,
+            "items": items,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_active_menu failed cleanly: %s", exc)
+        return None
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,

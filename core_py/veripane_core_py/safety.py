@@ -40,7 +40,12 @@ def now_epoch_ms() -> int:
     return int(time.time() * 1000)
 
 
-@dataclass(frozen=True)
+_MOUSE_INJECTED_MASK: int = LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED
+_MSLL_FROM_ADDR = MSLLHOOKSTRUCT.from_address
+_KBDLL_FROM_ADDR = KBDLLHOOKSTRUCT.from_address
+
+
+@dataclass(frozen=True, slots=True)
 class SafetySignal:
     emergency_stop: bool
     reason: SafetyReason
@@ -67,28 +72,59 @@ _MODIFIER_ONLY_VKS: frozenset[int] = frozenset(
 class HumanOverrideDetector:
     """Pure deterministic detector distinguishing physical user input from AI-injected SendInput."""
 
+    __slots__ = (
+        "mouse_threshold_px",
+        "_neg_mouse_threshold_px",
+        "double_esc_window_ms",
+        "_anchor_x",
+        "_anchor_y",
+        "_last_esc_down_ms",
+        "_agent_active_until_ms",
+        "injected_mouse_events",
+        "injected_key_events",
+        "physical_events",
+    )
+
     def __init__(self, mouse_threshold_px: int = 14, double_esc_window_ms: int = 1000) -> None:
-        self.mouse_threshold_px = max(1, mouse_threshold_px)
+        thresh = max(1, mouse_threshold_px)
+        self.mouse_threshold_px = thresh
+        self._neg_mouse_threshold_px = -thresh
         self.double_esc_window_ms = max(100, double_esc_window_ms)
-        self._anchor_mouse: tuple[int, int] | None = None
+        self._anchor_x: int | None = None
+        self._anchor_y: int = 0
         self._last_esc_down_ms: int | None = None
         self._agent_active_until_ms: int = 0
         self.injected_mouse_events: int = 0
         self.injected_key_events: int = 0
         self.physical_events: int = 0
 
+    @property
+    def _anchor_mouse(self) -> tuple[int, int] | None:
+        ax = self._anchor_x
+        return None if ax is None else (ax, self._anchor_y)
+
+    @_anchor_mouse.setter
+    def _anchor_mouse(self, val: tuple[int, int] | None) -> None:
+        if val is None:
+            self._anchor_x = None
+        else:
+            self._anchor_x = int(val[0])
+            self._anchor_y = int(val[1])
+
     def reset(self) -> None:
-        self._anchor_mouse = None
+        self._anchor_x = None
         self._last_esc_down_ms = None
         self._agent_active_until_ms = 0
 
     def mark_agent_active(self, window_ms: int = 1500, *, now_ms: int | None = None) -> None:
         """Marks an active AI input window during which any physical human keypress takes back control."""
-        t = now_epoch_ms() if now_ms is None else int(now_ms)
-        self._agent_active_until_ms = max(self._agent_active_until_ms, t + max(100, int(window_ms)))
+        t = int(time.time() * 1000) if now_ms is None else int(now_ms)
+        until = t + (100 if window_ms < 100 else int(window_ms))
+        if until > self._agent_active_until_ms:
+            self._agent_active_until_ms = until
 
     def is_agent_active(self, now_ms: int | None = None) -> bool:
-        t = now_epoch_ms() if now_ms is None else int(now_ms)
+        t = int(time.time() * 1000) if now_ms is None else int(now_ms)
         return t <= self._agent_active_until_ms
 
     def on_mouse_event(
@@ -99,25 +135,30 @@ class HumanOverrideDetector:
         is_move: bool,
         is_button_down: bool,
     ) -> SafetyReason | None:
-        is_injected = bool(flags & (LLMHF_INJECTED | LLMHF_LOWER_IL_INJECTED))
-        if is_injected:
+        if flags & _MOUSE_INJECTED_MASK:
             self.injected_mouse_events += 1
-            self._anchor_mouse = (x, y)
+            self._anchor_x = x
+            self._anchor_y = y
             return None
 
         self.physical_events += 1
         if is_button_down:
-            self._anchor_mouse = (x, y)
+            self._anchor_x = x
+            self._anchor_y = y
             return "human_mouse_override"
 
         if is_move:
-            if self._anchor_mouse is None:
-                self._anchor_mouse = (x, y)
-            else:
-                ax, ay = self._anchor_mouse
-                if abs(x - ax) >= self.mouse_threshold_px or abs(y - ay) >= self.mouse_threshold_px:
-                    self._anchor_mouse = (x, y)
-                    return "human_mouse_override"
+            ax = self._anchor_x
+            if ax is None:
+                self._anchor_x = x
+                self._anchor_y = y
+                return None
+            t = self.mouse_threshold_px
+            nt = self._neg_mouse_threshold_px
+            if not (nt < x - ax < t and nt < y - self._anchor_y < t):
+                self._anchor_x = x
+                self._anchor_y = y
+                return "human_mouse_override"
         return None
 
     def on_key_event(
@@ -129,8 +170,7 @@ class HumanOverrideDetector:
         *,
         agent_active: bool | None = None,
     ) -> SafetyReason | None:
-        is_injected = bool(flags & LLKHF_INJECTED)
-        if is_injected:
+        if flags & LLKHF_INJECTED:
             self.injected_key_events += 1
             return None
         if not is_key_down:
@@ -141,13 +181,13 @@ class HumanOverrideDetector:
             self._last_esc_down_ms = None
             return "f8_hotkey"
         if vk_code == VK_ESCAPE:
-            if self._last_esc_down_ms is not None:
-                if (now_ms - self._last_esc_down_ms) <= self.double_esc_window_ms:
-                    self._last_esc_down_ms = None
-                    return "double_escape"
+            last = self._last_esc_down_ms
+            if last is not None and (now_ms - last) <= self.double_esc_window_ms:
+                self._last_esc_down_ms = None
+                return "double_escape"
             self._last_esc_down_ms = now_ms
             return None
-        active = self.is_agent_active(now_ms) if agent_active is None else bool(agent_active)
+        active = (now_ms <= self._agent_active_until_ms) if agent_active is None else bool(agent_active)
         if active and vk_code not in _MODIFIER_ONLY_VKS:
             return "human_keyboard_override"
         return None
@@ -160,6 +200,7 @@ class SafetyController:
         self.detector = HumanOverrideDetector(mouse_threshold_px, double_esc_window_ms)
         self._lock = threading.Lock()
         self._stopped_event = threading.Event()
+        self._stopped_fast: bool = False
         self._listeners: list[Callable[[SafetySignal], None]] = []
         self._hook_thread: threading.Thread | None = None
         self._hook_thread_id: int | None = None
@@ -179,14 +220,15 @@ class SafetyController:
                 self._listeners.remove(cb)
 
     def is_stopped(self) -> bool:
-        return self._stopped_event.is_set()
+        return self._stopped_fast
 
     def mark_agent_active(self, window_ms: int = 1500) -> None:
         self.detector.mark_agent_active(window_ms=window_ms)
 
     def trigger_stop(self, reason: SafetyReason) -> None:
         with self._lock:
-            was_stopped = self._stopped_event.is_set()
+            was_stopped = self._stopped_fast
+            self._stopped_fast = True
             self._stopped_event.set()
             listeners = list(self._listeners)
         if not was_stopped or reason == "manual_stop":
@@ -201,6 +243,7 @@ class SafetyController:
     def reset(self) -> None:
         with self._lock:
             self.detector.reset()
+            self._stopped_fast = False
             self._stopped_event.clear()
             listeners = list(self._listeners)
         sig = SafetySignal(emergency_stop=False, reason="reset", timestamp_ms=now_epoch_ms())
@@ -239,32 +282,49 @@ class SafetyController:
         kernel32.SetThreadPriority(kernel32.GetCurrentThread(), THREAD_PRIORITY_HIGHEST)
         self._hook_thread_id = int(kernel32.GetCurrentThreadId())
 
+        msll_from_addr = _MSLL_FROM_ADDR
+        kbdll_from_addr = _KBDLL_FROM_ADDR
+        on_mouse = self.detector.on_mouse_event
+        on_key = self.detector.on_key_event
+        trigger_stop = self.trigger_stop
+        call_next = user32.CallNextHookEx
+        time_fn = time.time
+
         @HOOKPROC
         def mouse_hook_proc(code, wparam, lparam):
-            if code >= 0 and not self._stopped_event.is_set():
-                info = ctypes.cast(lparam, ctypes.POINTER(MSLLHOOKSTRUCT)).contents
-                msg = int(wparam)
-                is_move = msg == WM_MOUSEMOVE
-                is_btn = msg in (WM_LBUTTONDOWN, WM_RBUTTONDOWN, WM_MBUTTONDOWN)
-                reason = self.detector.on_mouse_event(
-                    int(info.pt.x), int(info.pt.y), int(info.flags), is_move, is_btn
-                )
+            if code >= 0 and not self._stopped_fast:
+                info = msll_from_addr(lparam)
+                if wparam == WM_MOUSEMOVE:
+                    reason = on_mouse(info.pt.x, info.pt.y, info.flags, True, False)
+                else:
+                    is_btn = (
+                        wparam == WM_LBUTTONDOWN
+                        or wparam == WM_RBUTTONDOWN
+                        or wparam == WM_MBUTTONDOWN
+                    )
+                    reason = on_mouse(info.pt.x, info.pt.y, info.flags, False, is_btn)
                 if reason is not None:
-                    self.trigger_stop(reason)
-            return user32.CallNextHookEx(None, code, wparam, lparam)
+                    trigger_stop(reason)
+            return call_next(None, code, wparam, lparam)
 
         @HOOKPROC
         def kbd_hook_proc(code, wparam, lparam):
             if code >= 0:
-                info = ctypes.cast(lparam, ctypes.POINTER(KBDLLHOOKSTRUCT)).contents
-                msg = int(wparam)
-                is_down = msg in (WM_KEYDOWN, WM_SYSKEYDOWN)
-                reason = self.detector.on_key_event(
-                    int(info.vkCode), int(info.flags), is_down, now_epoch_ms()
-                )
-                if reason is not None:
-                    self.trigger_stop(reason)
-            return user32.CallNextHookEx(None, code, wparam, lparam)
+                info = kbdll_from_addr(lparam)
+                is_down = wparam == WM_KEYDOWN or wparam == WM_SYSKEYDOWN
+                if not is_down:
+                    if info.flags & LLKHF_INJECTED:
+                        self.detector.injected_key_events += 1
+                else:
+                    reason = on_key(
+                        info.vkCode,
+                        info.flags,
+                        True,
+                        0 if (info.flags & LLKHF_INJECTED) else int(time_fn() * 1000),
+                    )
+                    if reason is not None:
+                        trigger_stop(reason)
+            return call_next(None, code, wparam, lparam)
 
         self._mouse_proc_ref = mouse_hook_proc
         self._kbd_proc_ref = kbd_hook_proc

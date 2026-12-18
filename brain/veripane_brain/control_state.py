@@ -4484,3 +4484,309 @@ async def execute_read_system_metrics(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 45th Zero-Coordinate Primitive (Milestone v0.50.0!): `read_active_menu`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadActiveMenuSpec:
+    require_open: bool = False
+    expect_item_contains: str = ""
+    expect_item_enabled: bool | None = None
+    include_separators: bool = False
+    max_items: int = 80
+
+
+@dataclass
+class ReadActiveMenuOutcome:
+    ok: bool
+    status: str  # "ok" | "not_open" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
+    is_open: bool = False
+    source_used: str = "none"
+    menu_hwnd: int = 0
+    menu_class: str = ""
+    menu_bbox_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    menu_count: int = 0
+    item_count: int = 0
+    enabled_count: int = 0
+    disabled_count: int = 0
+    items: list[dict[str, Any]] = field(default_factory=list)
+    matched_item: dict[str, Any] | None = None
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    redacted_items: int = 0
+    error_code: str = ""
+    tier: str = "tier0_read"
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "is_open": self.is_open,
+            "source_used": self.source_used,
+            "menu_hwnd": self.menu_hwnd,
+            "menu_class": self.menu_class,
+            "menu_bbox_norm": list(self.menu_bbox_norm),
+            "menu_count": self.menu_count,
+            "item_count": self.item_count,
+            "enabled_count": self.enabled_count,
+            "disabled_count": self.disabled_count,
+            "items": self.items,
+            "matched_item": self.matched_item,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "redacted_items": self.redacted_items,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_ACTIVE_MENU_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "require_open",
+        "expect_item_contains",
+        "expect_item_enabled",
+        "include_separators",
+        "max_items",
+    }
+)
+
+
+def parse_read_active_menu_spec(raw: dict[str, Any], *, index: int = 0) -> ReadActiveMenuSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_active_menu":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_active_menu'")
+    extra = sorted(set(raw.keys()) - _READ_ACTIVE_MENU_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    req_open = raw.get("require_open", False)
+    if not isinstance(req_open, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_open': boolean required")
+
+    exp_item_raw = raw.get("expect_item_contains", "")
+    if exp_item_raw is None:
+        exp_item_raw = ""
+    if not isinstance(exp_item_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_item_contains': string required")
+    exp_item = exp_item_raw.strip()
+    if len(exp_item) > 160:
+        raise ValueError(f"Validation failed at '{prefix}.expect_item_contains': max length 160")
+
+    exp_en = raw.get("expect_item_enabled")
+    if exp_en is not None and not isinstance(exp_en, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_item_enabled': boolean required")
+    if exp_en is not None and not exp_item:
+        raise ValueError(f"Validation failed at '{prefix}.expect_item_enabled': requires expect_item_contains")
+
+    inc_sep = raw.get("include_separators", False)
+    if not isinstance(inc_sep, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_separators': boolean required")
+
+    max_it = raw.get("max_items", 80)
+    if isinstance(max_it, bool) or not isinstance(max_it, int) or max_it < 1 or max_it > 200:
+        raise ValueError(f"Validation failed at '{prefix}.max_items': integer in [1, 200] required")
+
+    return ReadActiveMenuSpec(
+        require_open=req_open,
+        expect_item_contains=exp_item,
+        expect_item_enabled=exp_en,
+        include_separators=inc_sep,
+        max_items=max_it,
+    )
+
+
+def _default_native_active_menu(
+    monitor: Any,
+    fg_hwnd: int,
+    include_separators: bool,
+    max_items: int,
+) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_active_menu
+
+        return read_win32_active_menu(
+            monitor,
+            fg_hwnd=fg_hwnd,
+            include_separators=include_separators,
+            max_items=max_items,
+        )
+    except Exception:
+        return None
+
+
+async def execute_read_active_menu(
+    spec: ReadActiveMenuSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_menu_fn: Callable[[Any, int, bool, int], dict[str, Any] | None] | None = None,
+) -> ReadActiveMenuOutcome:
+    """Zero-screenshot, non-dismissing active context/popup menu inspector with Tier-3 shield."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadActiveMenuOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_active_menu: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE inspecting live menus!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadActiveMenuOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_active_menu blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader = native_menu_fn if native_menu_fn is not None else _default_native_active_menu
+    raw = await asyncio.to_thread(reader, mon_info, fg_hwnd, spec.include_separators, spec.max_items)
+    raw = raw if isinstance(raw, dict) else {}
+
+    raw_items = list(raw.get("items") or [])
+    clean_items: list[dict[str, Any]] = []
+    redacted_cnt = 0
+    for idx_i, it in enumerate(raw_items[: spec.max_items]):
+        if not isinstance(it, dict):
+            continue
+        lbl = str(it.get("label") or "")
+        if len(lbl) >= 20 and contains_sensitive_secret(lbl):
+            lbl = "[REDACTED]"
+            redacted_cnt += 1
+        clean_items.append(
+            {
+                "index": idx_i,
+                "label": lbl,
+                "shortcut": str(it.get("shortcut") or ""),
+                "is_enabled": bool(it.get("is_enabled", True)),
+                "is_checked": bool(it.get("is_checked", False)),
+                "has_submenu": bool(it.get("has_submenu", False)),
+                "is_separator": bool(it.get("is_separator", False)),
+                "automation_id": str(it.get("automation_id") or ""),
+                "bbox_norm": list(it.get("bbox_norm") or [0, 0, 0, 0]),
+            }
+        )
+
+    is_open = bool(raw.get("is_open", bool(clean_items))) and bool(clean_items)
+    src_used = str(raw.get("source_used") or ("none" if not is_open else "win32_hmenu"))
+    en_cnt = sum(1 for it in clean_items if it["is_enabled"] and not it["is_separator"])
+    dis_cnt = sum(1 for it in clean_items if (not it["is_enabled"]) and not it["is_separator"])
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "is_open": is_open,
+        "source_used": src_used,
+        "menu_hwnd": int(raw.get("menu_hwnd") or 0),
+        "menu_class": str(raw.get("menu_class") or ""),
+        "menu_bbox_norm": list(raw.get("menu_bbox_norm") or [0, 0, 0, 0]),
+        "menu_count": int(raw.get("menu_count") or (1 if is_open else 0)),
+        "item_count": len(clean_items),
+        "enabled_count": en_cnt,
+        "disabled_count": dis_cnt,
+        "items": clean_items,
+        "foreground": fg_dict,
+        "redacted": redacted_cnt > 0,
+        "redacted_items": redacted_cnt,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if (spec.require_open or spec.expect_item_contains) and not is_open:
+        return ReadActiveMenuOutcome(
+            ok=False,
+            status="not_open",
+            error_code="active_menu_not_open",
+            reason=f"read_active_menu: no active popup/context menu detected ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    matched: dict[str, Any] | None = None
+    if spec.expect_item_contains:
+        needle = spec.expect_item_contains.lower()
+        for it in clean_items:
+            if not it["is_separator"] and needle in it["label"].lower():
+                matched = it
+                break
+        if matched is None:
+            return ReadActiveMenuOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="active_menu_item_not_found",
+                reason=(
+                    f"read_active_menu: no item containing {spec.expect_item_contains!r} "
+                    f"among {len(clean_items)} menu item(s) ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+        if spec.expect_item_enabled is not None and matched["is_enabled"] != spec.expect_item_enabled:
+            return ReadActiveMenuOutcome(
+                ok=False,
+                status="assertion_failed",
+                matched_item=matched,
+                error_code="active_menu_item_state_mismatch",
+                reason=(
+                    f"read_active_menu: item {matched['label']!r} expected is_enabled={spec.expect_item_enabled}, "
+                    f"got {matched['is_enabled']} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadActiveMenuOutcome(
+        ok=True,
+        status="ok",
+        matched_item=matched,
+        reason=(
+            f"read_active_menu: is_open={is_open}, items={len(clean_items)} "
+            f"(enabled={en_cnt}, disabled={dis_cnt}) via {src_used} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
