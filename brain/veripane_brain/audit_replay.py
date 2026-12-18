@@ -1,0 +1,302 @@
+"""Structured JSONL audit log replay timeline & safe Dry-Run playbook exporter (`veripane audit-replay`).
+
+Reads VeriPane's append-only `mcp_audit.jsonl`, strips any sensitive/oversized fields, computes
+operational & safety summaries (One-Time Auth grants, danger confirmations, E-Stops, undos, blocks),
+renders a zero-CDN interactive offline HTML playback timeline, and optionally exports safe executed
+actions back into a reproducible declarative JSON playbook ready for `veripane run <file.json>`.
+"""
+
+from __future__ import annotations
+
+import datetime as _dt
+import html
+import json
+from pathlib import Path
+from typing import Any
+
+from veripane_brain.trace_report import _sanitize_for_trace
+
+
+def load_audit_entries(
+    audit_path: str | Path,
+    *,
+    limit: int = 200,
+    session_id: str = "",
+    tool_filter: str = "",
+) -> list[dict[str, Any]]:
+    """Loads & filters JSONL audit entries (newest-bounded `limit`, chronological order)."""
+    p = Path(audit_path)
+    if not p.is_file():
+        raise FileNotFoundError(f"Audit log file not found: {p}")
+
+    sid_want = session_id.strip()
+    tool_want = tool_filter.strip().lower()
+    rows: list[dict[str, Any]] = []
+    for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
+        line = raw.strip()
+        if not line:
+            continue
+        try:
+            obj = json.loads(line)
+        except Exception:
+            continue
+        if not isinstance(obj, dict):
+            continue
+        if sid_want and str(obj.get("session_id") or "") != sid_want:
+            continue
+        if tool_want and str(obj.get("tool") or "").strip().lower() != tool_want:
+            continue
+        rows.append(obj)
+
+    lim = max(1, min(5000, int(limit)))
+    return rows[-lim:]
+
+
+def summarize_audit_entries(entries: list[dict[str, Any]]) -> dict[str, Any]:
+    """Computes safety, authorization, and latency metrics across audit log entries."""
+    total = len(entries)
+    ok_count = 0
+    blocked_count = 0
+    estop_count = 0
+    one_time_count = 0
+    danger_confirm_count = 0
+    undo_count = 0
+    total_ms = 0.0
+    tool_counts: dict[str, int] = {}
+
+    for e in entries:
+        ok = bool(e.get("ok"))
+        ev_type = str(e.get("event_type") or "")
+        tool = str(e.get("tool") or "unknown")
+        verdict = str(e.get("verdict") or "")
+        tool_counts[tool] = tool_counts.get(tool, 0) + 1
+        total_ms += float(e.get("duration_ms") or 0.0)
+        if ok:
+            ok_count += 1
+        if (not ok) or ("denied" in verdict) or ("blocked" in verdict) or ("confirmation" in verdict):
+            blocked_count += 1
+        if "stop" in verdict or tool == "safety_emergency_stop":
+            estop_count += 1
+        if ev_type == "one_time_auth":
+            one_time_count += 1
+        if ev_type == "danger_confirm":
+            danger_confirm_count += 1
+        if ev_type == "undo":
+            undo_count += 1
+
+    return {
+        "total_events": total,
+        "ok_count": ok_count,
+        "blocked_or_failed_count": blocked_count,
+        "estop_count": estop_count,
+        "one_time_auth_events": one_time_count,
+        "danger_confirmation_events": danger_confirm_count,
+        "undo_events": undo_count,
+        "total_duration_ms": round(total_ms, 1),
+        "tool_counts": dict(sorted(tool_counts.items())),
+    }
+
+
+def export_replay_playbook(
+    entries: list[dict[str, Any]],
+    *,
+    name: str = "VeriPane Audit Replay Playbook",
+) -> dict[str, Any]:
+    """Extracts ONLY safe, successfully executed `desktop_perform_actions` steps into a Dry-Run playbook.
+
+    Strictly skips any denied, Tier-3, confirmation-required, or E-Stop-blocked steps so replaying
+    an audit log NEVER replays blocked or dangerous actions.
+    """
+    actions: list[dict[str, Any]] = []
+    skipped_unsafe = 0
+    for e in entries:
+        if str(e.get("tool") or "") != "desktop_perform_actions":
+            continue
+        details = e.get("details")
+        if not isinstance(details, dict):
+            continue
+        steps = details.get("results")
+        if not isinstance(steps, list):
+            continue
+        for step in steps:
+            if not isinstance(step, dict):
+                continue
+            tier = str(step.get("tier") or "")
+            if (
+                not step.get("ok")
+                or not step.get("executed")
+                or step.get("blocked_by_emergency_stop")
+                or step.get("confirmation_required")
+                or tier in ("tier2_confirm_each", "tier3_never_touch")
+            ):
+                skipped_unsafe += 1
+                continue
+            act = step.get("action")
+            if isinstance(act, dict) and act.get("kind"):
+                actions.append(dict(act))
+
+    return {
+        "name": name,
+        "exported_at": _dt.datetime.now().isoformat(timespec="seconds"),
+        "source_events_scanned": len(entries),
+        "exported_action_count": len(actions),
+        "skipped_blocked_or_unsafe_steps": skipped_unsafe,
+        "verify_after": False,
+        "actions": actions,
+    }
+
+
+def _classify_event_group(entry: dict[str, Any]) -> tuple[str, str, str]:
+    """Returns `(filter_group, badge_text, badge_class)` for an audit event."""
+    ev_type = str(entry.get("event_type") or "")
+    tool = str(entry.get("tool") or "")
+    verdict = str(entry.get("verdict") or "")
+    ok = bool(entry.get("ok"))
+
+    if "stop" in verdict or tool == "safety_emergency_stop":
+        return ("estop", "E-STOP", "badge-estop")
+    if ev_type in ("one_time_auth", "session", "danger_confirm", "safety"):
+        if not ok or "denied" in verdict:
+            return ("blocked", "DENIED", "badge-fail")
+        return ("auth", verdict.upper()[:14] or "AUTH", "badge-auth")
+    if ev_type == "undo":
+        return ("action", "UNDO", "badge-warn")
+    if not ok:
+        return ("blocked", "BLOCKED" if "denied" in verdict or "confirm" in verdict else "FAIL", "badge-fail")
+    return ("action", "OK", "badge-pass")
+
+
+def render_audit_replay_html(
+    entries: list[dict[str, Any]],
+    *,
+    title: str = "VeriPane Audit Replay Timeline",
+) -> str:
+    """Renders a self-contained zero-CDN offline HTML audit timeline with client-side filters."""
+    summary = summarize_audit_entries(entries)
+    max_ms = max([float(e.get("duration_ms") or 0.0) for e in entries] or [1.0])
+    gen_ts = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+
+    rows: list[str] = []
+    for idx, entry in enumerate(entries, 1):
+        grp, btxt, bcls = _classify_event_group(entry)
+        ts = str(entry.get("timestamp") or "")
+        tool = str(entry.get("tool") or "unknown")
+        verdict = str(entry.get("verdict") or "")
+        tier = str(entry.get("auth_tier") or "")
+        dur = float(entry.get("duration_ms") or 0.0)
+        pct = min(100.0, max(2.0 if dur > 0 else 0.0, (dur / max(max_ms, 1.0)) * 100.0))
+        sanitized = json.dumps(_sanitize_for_trace(entry), ensure_ascii=False, indent=2)
+        rows.append(
+            f"""<tr data-group="{html.escape(grp)}">
+  <td class="mono">#{idx}</td>
+  <td class="mono ts">{html.escape(ts)}</td>
+  <td><span class="kind-pill">{html.escape(tool)}</span></td>
+  <td><span class="badge {bcls}">{html.escape(btxt)}</span></td>
+  <td class="mono">{html.escape(verdict)}</td>
+  <td class="mono">{html.escape(tier)}</td>
+  <td class="dur-cell">
+    <div class="dur-val mono">{dur:.1f} ms</div>
+    <div class="bar-track"><div class="bar-fill {bcls}" style="width:{pct:.1f}%"></div></div>
+  </td>
+  <td><details><summary>Inspect JSON</summary><pre class="json-pre">{html.escape(sanitized)}</pre></details></td>
+</tr>"""
+        )
+
+    tbody = "\n".join(rows) if rows else '<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:24px">No audit entries matched filter.</td></tr>'
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)}</title>
+<style>
+  :root {{ --bg:#0b1120; --panel:#111827; --border:#1f2937; --text:#e5e7eb; --muted:#94a3b8; --pass:#10b981; --fail:#ef4444; --warn:#f59e0b; --estop:#f43f5e; --auth:#38bdf8; }}
+  * {{ box-sizing:border-box; }}
+  body {{ margin:0; padding:24px; background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",sans-serif; }}
+  .wrap {{ max-width:1320px; margin:0 auto; }}
+  .hdr {{ display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:12px; padding:18px 22px; background:var(--panel); border:1px solid var(--border); border-radius:12px; }}
+  .title {{ font-size:20px; font-weight:700; }}
+  .sub {{ color:var(--muted); font-size:13px; margin-top:4px; }}
+  .cards {{ display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin:16px 0; }}
+  .card {{ background:var(--panel); border:1px solid var(--border); border-radius:10px; padding:12px 14px; }}
+  .card-k {{ font-size:11px; color:var(--muted); text-transform:uppercase; }}
+  .card-v {{ font-size:20px; font-weight:700; margin-top:4px; }}
+  .filters {{ display:flex; gap:8px; flex-wrap:wrap; margin:12px 0; }}
+  .fbtn {{ background:#1e293b; color:#e2e8f0; border:1px solid #334155; border-radius:8px; padding:6px 12px; font-size:12px; font-weight:600; cursor:pointer; }}
+  .fbtn.active {{ background:#0284c7; border-color:#38bdf8; color:#fff; }}
+  table {{ width:100%; border-collapse:collapse; background:var(--panel); border:1px solid var(--border); border-radius:12px; overflow:hidden; }}
+  th, td {{ text-align:left; padding:10px 12px; border-bottom:1px solid var(--border); vertical-align:top; font-size:12px; }}
+  th {{ color:var(--muted); text-transform:uppercase; font-size:11px; background:#0f172a; }}
+  .mono {{ font-family:ui-monospace,Consolas,monospace; }}
+  .ts {{ white-space:nowrap; color:#94a3b8; }}
+  .kind-pill {{ display:inline-block; padding:2px 8px; border-radius:6px; background:#1e293b; color:#38bdf8; font-family:Consolas,monospace; font-size:11px; font-weight:600; }}
+  .badge {{ display:inline-block; padding:2px 8px; border-radius:999px; font-size:11px; font-weight:700; }}
+  .badge-pass {{ background:rgba(16,185,129,.18); color:#34d399; }}
+  .badge-fail {{ background:rgba(239,68,68,.18); color:#f87171; }}
+  .badge-warn {{ background:rgba(245,158,11,.18); color:#fbbf24; }}
+  .badge-estop {{ background:rgba(244,63,94,.25); color:#fb7185; }}
+  .badge-auth {{ background:rgba(56,189,248,.18); color:#38bdf8; }}
+  .dur-cell {{ width:145px; }}
+  .bar-track {{ height:6px; background:#1f2937; border-radius:999px; overflow:hidden; margin-top:4px; }}
+  .bar-fill {{ height:100%; }}
+  .bar-fill.badge-pass {{ background:var(--pass); }}
+  .bar-fill.badge-fail {{ background:var(--fail); }}
+  .bar-fill.badge-warn {{ background:var(--warn); }}
+  .bar-fill.badge-estop {{ background:var(--estop); }}
+  .bar-fill.badge-auth {{ background:var(--auth); }}
+  details summary {{ cursor:pointer; color:#38bdf8; font-size:11px; }}
+  .json-pre {{ margin:6px 0 0; padding:8px; background:#020617; border:1px solid #1e293b; border-radius:8px; max-height:240px; overflow:auto; font-size:11px; color:#cbd5e1; }}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="hdr">
+    <div>
+      <div class="title">{html.escape(title)}</div>
+      <div class="sub">VeriPane Offline Audit Replay · Generated {html.escape(gen_ts)} · Zero External Assets</div>
+    </div>
+  </div>
+  <div class="cards">
+    <div class="card"><div class="card-k">Total Events</div><div class="card-v mono">{summary['total_events']}</div></div>
+    <div class="card"><div class="card-k">Passed</div><div class="card-v mono" style="color:#34d399">{summary['ok_count']}</div></div>
+    <div class="card"><div class="card-k">Blocked / Failed</div><div class="card-v mono" style="color:#f87171">{summary['blocked_or_failed_count']}</div></div>
+    <div class="card"><div class="card-k">One-Time Auth</div><div class="card-v mono" style="color:#38bdf8">{summary['one_time_auth_events']}</div></div>
+    <div class="card"><div class="card-k">Danger Confirms</div><div class="card-v mono" style="color:#fbbf24">{summary['danger_confirmation_events']}</div></div>
+    <div class="card"><div class="card-k">E-Stops / Undos</div><div class="card-v mono" style="color:#fb7185">{summary['estop_count']} / {summary['undo_events']}</div></div>
+  </div>
+  <div class="filters">
+    <button class="fbtn active" onclick="filterRows('all', this)">All ({summary['total_events']})</button>
+    <button class="fbtn" onclick="filterRows('action', this)">Actions</button>
+    <button class="fbtn" onclick="filterRows('auth', this)">Auth &amp; Safety</button>
+    <button class="fbtn" onclick="filterRows('blocked', this)">Blocked</button>
+    <button class="fbtn" onclick="filterRows('estop', this)">E-Stops</button>
+  </div>
+  <table>
+    <thead><tr><th>#</th><th>Timestamp</th><th>Tool</th><th>Status</th><th>Verdict</th><th>Tier</th><th>Latency</th><th>Evidence</th></tr></thead>
+    <tbody id="audit-tbody">{tbody}</tbody>
+  </table>
+</div>
+<script>
+function filterRows(grp, btn) {{
+  document.querySelectorAll('.fbtn').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  document.querySelectorAll('#audit-tbody tr[data-group]').forEach(tr => {{
+    tr.style.display = (grp === 'all' || tr.getAttribute('data-group') === grp) ? '' : 'none';
+  }});
+}}
+</script>
+</body>
+</html>
+"""
+
+
+def write_audit_replay_html(
+    out_path: str | Path,
+    entries: list[dict[str, Any]],
+    *,
+    title: str = "VeriPane Audit Replay Timeline",
+) -> Path:
+    dest = Path(out_path)
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    dest.write_text(render_audit_replay_html(entries, title=title), encoding="utf-8")
+    return dest

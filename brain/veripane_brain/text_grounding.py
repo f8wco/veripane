@@ -1985,3 +1985,441 @@ async def execute_set_toggle(
         reason=f"Toggled '{matched_el.name}' from '{cur_state}' -> '{after_state}' in {elapsed:.1f} ms",
         last_uia=uia,
     )
+
+
+# ---------------------------------------------------------------------------
+# 13th Zero-Coordinate Primitive: Idempotent COM UIA Dropdown (`select_option`)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SelectOptionSpec:
+    target: str
+    option: str
+    match_mode: Literal["contains", "exact", "regex"] = "contains"
+    index: int = 0
+    timeout_ms: int = 2500
+    poll_ms: int = 60
+    verify_value: bool = True
+    compiled_target_regex: re.Pattern[str] | None = None
+    compiled_option_regex: re.Pattern[str] | None = None
+
+
+@dataclass
+class SelectOptionOutcome:
+    ok: bool
+    status: str  # "selected" | "already_selected" | "dry_run" | "target_not_found" | "option_not_found" | "select_verify_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "execution_failed"
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    danger_category: str = ""
+    countdown_ms: int = 0
+    target_name: str = ""
+    control_type: str = ""
+    before_value: str = ""
+    after_value: str = ""
+    strategy: str = ""  # "already_selected" | "uia_list_item" | "combobox_type_enter"
+    clicks_performed: int = 0
+    center_norm: tuple[int, int] = (0, 0)
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    reason: str = ""
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "target_name": self.target_name,
+            "control_type": self.control_type,
+            "before_value": self.before_value,
+            "after_value": self.after_value,
+            "strategy": self.strategy,
+            "clicks_performed": self.clicks_performed,
+            "center_norm": list(self.center_norm),
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_select_option_spec(raw: dict[str, Any], *, index: int = 0) -> SelectOptionSpec:
+    """Strictly validates a `select_option` action item before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "target", "option", "match_mode", "index", "timeout_ms", "poll_ms", "verify_value"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    target = raw.get("target")
+    if not isinstance(target, str) or not target.strip():
+        raise ValueError(f"Validation failed at '{prefix}.target': non-empty dropdown target name required")
+
+    option = raw.get("option")
+    if not isinstance(option, str) or not option.strip():
+        raise ValueError(f"Validation failed at '{prefix}.option': non-empty option label required")
+
+    match_mode = raw.get("match_mode", "contains")
+    if match_mode not in ("contains", "exact", "regex"):
+        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of ['contains', 'exact', 'regex']")
+
+    compiled_t: re.Pattern[str] | None = None
+    compiled_o: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        try:
+            compiled_t = re.compile(target.strip(), re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex ({exc})") from exc
+        try:
+            compiled_o = re.compile(option.strip(), re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.option': invalid regex ({exc})") from exc
+
+    occ_index = raw.get("index", 0)
+    if not isinstance(occ_index, int) or isinstance(occ_index, bool) or occ_index < 0 or occ_index > 50:
+        raise ValueError(f"Validation failed at '{prefix}.index': must be integer in [0, 50]")
+
+    timeout_ms = raw.get("timeout_ms", 2500)
+    if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or timeout_ms < 0 or timeout_ms > 15000:
+        raise ValueError(f"Validation failed at '{prefix}.timeout_ms': must be integer in [0, 15000]")
+
+    poll_ms = raw.get("poll_ms", 60)
+    if not isinstance(poll_ms, int) or isinstance(poll_ms, bool) or poll_ms < 30 or poll_ms > 500:
+        raise ValueError(f"Validation failed at '{prefix}.poll_ms': must be integer in [30, 500]")
+
+    verify_value = raw.get("verify_value", True)
+    if not isinstance(verify_value, bool):
+        raise ValueError(f"Validation failed at '{prefix}.verify_value': boolean required")
+
+    return SelectOptionSpec(
+        target=target.strip(),
+        option=option.strip(),
+        match_mode=match_mode,
+        index=int(occ_index),
+        timeout_ms=int(timeout_ms),
+        poll_ms=int(poll_ms),
+        verify_value=verify_value,
+        compiled_target_regex=compiled_t,
+        compiled_option_regex=compiled_o,
+    )
+
+
+def select_best_combobox_uia_match(
+    elements: list[UiaElementInfo], spec: SelectOptionSpec
+) -> tuple[UiaElementInfo | None, int]:
+    """Finds the best enabled ComboBox (direct name/aid match OR ComboBox immediately right of a matching label)."""
+    direct: list[tuple[int, int, int, UiaElementInfo]] = []
+    for el in elements:
+        x1, y1, x2, y2 = el.bbox_norm
+        if (x2 - x1) < 2 or (y2 - y1) < 2:
+            continue
+        is_combo = el.control_type == "ComboBox"
+        if not is_combo:
+            continue
+        cand_name = (el.name or "").strip()
+        cand_aid = (el.automation_id or "").strip()
+        matched_name = _matches_text(cand_name, spec.target, spec.match_mode, spec.compiled_target_regex)[0]
+        matched_aid = _matches_text(cand_aid, spec.target, spec.match_mode, spec.compiled_target_regex)[0]
+        if not (matched_name or matched_aid):
+            continue
+        exact_rank = 0 if (cand_name.lower() == spec.target.lower()) else 1
+        en_rank = 0 if el.is_enabled else 1
+        direct.append((en_rank, exact_rank, y1 * 1000 + x1, el))
+
+    if direct:
+        direct.sort(key=lambda item: (item[0], item[1], item[2]))
+        chosen = direct[min(spec.index, len(direct) - 1)][3]
+        return (chosen, len(direct))
+
+    # Fallback: ComboBox adjacent to a matching Text label
+    combos = [e for e in elements if e.control_type == "ComboBox" and (e.bbox_norm[2] - e.bbox_norm[0]) >= 2]
+    if combos:
+        adjacent: list[tuple[int, int, UiaElementInfo]] = []
+        for lbl in elements:
+            if lbl.control_type == "ComboBox":
+                continue
+            if not _matches_text((lbl.name or "").strip(), spec.target, spec.match_mode, spec.compiled_target_regex)[0]:
+                continue
+            lx1, ly1, lx2, ly2 = lbl.bbox_norm
+            lcy = (ly1 + ly2) // 2
+            for cb in combos:
+                cx1, cy1, cx2, cy2 = cb.bbox_norm
+                ccy = (cy1 + cy2) // 2
+                if abs(ccy - lcy) <= 45 and cx1 >= lx1 - 10:
+                    dist = max(0, cx1 - lx2) + abs(ccy - lcy) * 2
+                    adjacent.append((0 if cb.is_enabled else 1, dist, cb))
+        if adjacent:
+            adjacent.sort(key=lambda item: (item[0], item[1]))
+            chosen = adjacent[min(spec.index, len(adjacent) - 1)][2]
+            return (chosen, len(adjacent))
+
+    return (None, 0)
+
+
+async def execute_select_option(
+    spec: SelectOptionSpec,
+    *,
+    ipc: Any,
+    gatekeeper: Any,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    max_uia: int = 100,
+) -> SelectOptionOutcome:
+    """Idempotently selects an option in a Windows ComboBox / dropdown with COM UIA ValuePattern verification."""
+    from veripane_brain.auth import AuthTier
+    from veripane_brain.gatekeeper import GateVerdict
+    from veripane_brain.protocol import ClickAction, HotkeyAction, KeyPressAction, TypeTextAction
+
+    t0 = time.perf_counter()
+    deadline = t0 + (spec.timeout_ms / 1000.0)
+    poll_sec = max(0.03, spec.poll_ms / 1000.0)
+    uia: Any = None
+    matched_cb: UiaElementInfo | None = None
+
+    while True:
+        if is_emergency_stopped():
+            return SelectOptionOutcome(
+                ok=False,
+                status="blocked_by_emergency_stop",
+                error_code="emergency_stop_active",
+                tier=AuthTier.TIER_0_DEFAULT_OPEN.value,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                blocked_by_emergency_stop=True,
+                reason="Aborted select_option: EMERGENCY_STOP is active",
+                last_uia=uia,
+            )
+        uia = await ipc.request_uia(max_elements=max_uia)
+        matched_cb, _ = select_best_combobox_uia_match(uia.elements, spec)
+        if matched_cb is not None:
+            break
+        remaining = deadline - time.perf_counter()
+        if remaining <= 0:
+            break
+        await asyncio.sleep(min(poll_sec, remaining))
+
+    if matched_cb is None:
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        fg_proc = uia.foreground.process_name if (uia and uia.foreground) else "<none>"
+        return SelectOptionOutcome(
+            ok=False,
+            status="target_not_found",
+            error_code="select_option_target_not_found",
+            tier=AuthTier.TIER_0_DEFAULT_OPEN.value,
+            elapsed_ms=elapsed,
+            reason=f"select_option({spec.target!r} -> {spec.option!r}) found no matching UIA ComboBox on '{fg_proc}'",
+            last_uia=uia,
+        )
+
+    x1, y1, x2, y2 = matched_cb.bbox_norm
+    cx = max(0, min(1000, (int(x1) + int(x2)) // 2))
+    cy = max(0, min(1000, (int(y1) + int(y2)) // 2))
+    click_act = ClickAction(x=cx, y=cy, button="left", clicks=1)
+
+    # Audit ComboBox click + desired option text through Gatekeeper BEFORE touching OS input!
+    dec = gatekeeper.evaluate(
+        action=click_act,
+        foreground=uia.foreground,
+        matched_uia=matched_cb,
+        target_text=f"{matched_cb.name or spec.target} {spec.option}".strip(),
+        session_id=session_id,
+        screen_uia=uia.elements,
+    )
+    if dec.verdict != GateVerdict.ALLOW:
+        is_confirm = dec.verdict == GateVerdict.REQUIRE_CONFIRMATION
+        return SelectOptionOutcome(
+            ok=False,
+            status="confirmation_required" if is_confirm else "denied",
+            error_code="tier2_confirmation_required" if is_confirm else (dec.rule_id or "gatekeeper_denied"),
+            tier=dec.tier.value,
+            rule_id=dec.rule_id,
+            danger_category=getattr(dec, "danger_category", ""),
+            countdown_ms=dec.countdown_ms,
+            target_name=matched_cb.name,
+            control_type=matched_cb.control_type,
+            center_norm=(cx, cy),
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            reason=dec.reason,
+            last_uia=uia,
+        )
+
+    cur_val = str(getattr(matched_cb, "value", "") or "").strip()
+
+    # Idempotent fast-path: ALREADY showing desired option -> ZERO clicks!
+    if cur_val and _matches_text(cur_val, spec.option, spec.match_mode, spec.compiled_option_regex)[0]:
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        return SelectOptionOutcome(
+            ok=True,
+            status="already_selected",
+            tier=dec.tier.value,
+            target_name=matched_cb.name,
+            control_type=matched_cb.control_type,
+            before_value=cur_val,
+            after_value=cur_val,
+            strategy="already_selected",
+            clicks_performed=0,
+            center_norm=(cx, cy),
+            elapsed_ms=elapsed,
+            reason=f"ComboBox '{matched_cb.name}' already has '{cur_val}' selected (0 clicks performed, {elapsed:.1f} ms)",
+            last_uia=uia,
+        )
+
+    if not is_live:
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        return SelectOptionOutcome(
+            ok=True,
+            status="dry_run",
+            tier=dec.tier.value,
+            target_name=matched_cb.name,
+            control_type=matched_cb.control_type,
+            before_value=cur_val,
+            after_value=spec.option,
+            strategy="dry_run",
+            clicks_performed=0,
+            center_norm=(cx, cy),
+            elapsed_ms=elapsed,
+            reason=f"[dry-run] Would select '{spec.option}' in ComboBox '{matched_cb.name}' (current: '{cur_val}')",
+            last_uia=uia,
+        )
+
+    # 1. Click ComboBox to focus/expand dropdown
+    clicks = 0
+    exec_open = await ipc.execute_action(click_act)
+    if not exec_open.ok:
+        return SelectOptionOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop" if exec_open.blocked_by_emergency_stop else "execution_failed",
+            error_code="emergency_stop_active" if exec_open.blocked_by_emergency_stop else "core_execution_failed",
+            tier=dec.tier.value,
+            target_name=matched_cb.name,
+            control_type=matched_cb.control_type,
+            before_value=cur_val,
+            center_norm=(cx, cy),
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=exec_open.blocked_by_emergency_stop,
+            reason=exec_open.message,
+            last_uia=uia,
+        )
+    clicks += 1
+    await asyncio.sleep(0.10)
+
+    # 2. Check if matching ListItem / MenuItem is visible in expanded dropdown popup
+    uia_open = await ipc.request_uia(max_elements=max(max_uia, 120))
+    list_match: UiaElementInfo | None = None
+    for el in uia_open.elements:
+        if el.control_type in ("ListItem", "MenuItem"):
+            if _matches_text((el.name or "").strip(), spec.option, spec.match_mode, spec.compiled_option_regex)[0]:
+                list_match = el
+                break
+
+    strategy = "uia_list_item"
+    if list_match is not None:
+        lx1, ly1, lx2, ly2 = list_match.bbox_norm
+        lcx = max(0, min(1000, (int(lx1) + int(lx2)) // 2))
+        lcy = max(0, min(1000, (int(ly1) + int(ly2)) // 2))
+        exec_pick = await ipc.execute_action(ClickAction(x=lcx, y=lcy, button="left", clicks=1))
+        if not exec_pick.ok:
+            return SelectOptionOutcome(
+                ok=False,
+                status="blocked_by_emergency_stop" if exec_pick.blocked_by_emergency_stop else "execution_failed",
+                error_code="emergency_stop_active" if exec_pick.blocked_by_emergency_stop else "core_execution_failed",
+                tier=dec.tier.value,
+                target_name=matched_cb.name,
+                control_type=matched_cb.control_type,
+                before_value=cur_val,
+                clicks_performed=clicks,
+                center_norm=(cx, cy),
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                blocked_by_emergency_stop=exec_pick.blocked_by_emergency_stop,
+                reason=exec_pick.message,
+                last_uia=uia_open,
+            )
+        clicks += 1
+    else:
+        # Strategy B: Win32 scrolled/owner-drawn ComboBox (e.g. 200-font picker):
+        # Close popup if open (Esc), then type option prefix via KEYEVENTF_UNICODE / Enter!
+        strategy = "combobox_type_enter"
+        if is_emergency_stopped():
+            return SelectOptionOutcome(
+                ok=False,
+                status="blocked_by_emergency_stop",
+                error_code="emergency_stop_active",
+                tier=dec.tier.value,
+                target_name=matched_cb.name,
+                control_type=matched_cb.control_type,
+                before_value=cur_val,
+                clicks_performed=clicks,
+                center_norm=(cx, cy),
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                blocked_by_emergency_stop=True,
+                reason="Aborted select_option: EMERGENCY_STOP active",
+                last_uia=uia_open,
+            )
+        # Incremental prefix navigation in focused ComboBox (type characters cleanly + Enter)
+        type_prefix = spec.option[:32]
+        # Send short prefix via KeyPress for ASCII letters/digits or TypeText so CBS_DROPDOWNLIST incremental search jumps straight to the item!
+        if type_prefix.isascii() and all(ch.isalnum() or ch == " " for ch in type_prefix):
+            for ch in type_prefix[:12]:
+                if is_emergency_stopped():
+                    break
+                kname = "space" if ch == " " else ch.lower()
+                await ipc.execute_action(KeyPressAction(key=kname))
+                await asyncio.sleep(0.015)
+        else:
+            await ipc.execute_action(TypeTextAction(text=type_prefix))
+        await asyncio.sleep(0.04)
+        await ipc.execute_action(HotkeyAction(keys=["enter"]))
+
+    # 3. Re-read COM UIA ValuePattern to verify selection took effect!
+    after_val = spec.option
+    if spec.verify_value:
+        verify_dl = time.perf_counter() + 0.9
+        after_val = cur_val
+        while time.perf_counter() < verify_dl:
+            if is_emergency_stopped():
+                break
+            await asyncio.sleep(0.07)
+            uia = await ipc.request_uia(max_elements=max_uia)
+            cb2, _ = select_best_combobox_uia_match(uia.elements, spec)
+            if cb2 is not None:
+                after_val = str(getattr(cb2, "value", "") or "").strip()
+                if after_val and _matches_text(after_val, spec.option, spec.match_mode, spec.compiled_option_regex)[0]:
+                    break
+        if not (after_val and _matches_text(after_val, spec.option, spec.match_mode, spec.compiled_option_regex)[0]):
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            return SelectOptionOutcome(
+                ok=False,
+                status="select_verify_failed",
+                error_code="select_option_value_mismatch",
+                tier=dec.tier.value,
+                target_name=matched_cb.name,
+                control_type=matched_cb.control_type,
+                before_value=cur_val,
+                after_value=after_val,
+                strategy=strategy,
+                clicks_performed=clicks,
+                center_norm=(cx, cy),
+                elapsed_ms=elapsed,
+                reason=(
+                    f"select_option({spec.target!r} -> {spec.option!r}) failed verification: "
+                    f"live COM UIA value is {after_val!r}"
+                ),
+                last_uia=uia,
+            )
+
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+    return SelectOptionOutcome(
+        ok=True,
+        status="selected",
+        tier=dec.tier.value,
+        target_name=matched_cb.name,
+        control_type=matched_cb.control_type,
+        before_value=cur_val,
+        after_value=after_val,
+        strategy=strategy,
+        clicks_performed=clicks,
+        center_norm=(cx, cy),
+        elapsed_ms=elapsed,
+        reason=f"Selected '{after_val}' in ComboBox '{matched_cb.name}' (from '{cur_val}', {strategy}) in {elapsed:.1f} ms",
+        last_uia=uia,
+    )

@@ -617,6 +617,28 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_run.add_argument("--json", action="store_true", help="Output structured JSON report")
 
+    p_rep = sub.add_parser(
+        "audit-replay",
+        help="Inspect JSONL audit logs, export offline HTML playback timeline, or extract safe replay playbook",
+    )
+    p_rep.add_argument(
+        "audit_log",
+        nargs="?",
+        default=None,
+        help="Path to mcp_audit.jsonl (defaults to <repo>/logs/mcp_audit.jsonl)",
+    )
+    p_rep.add_argument("--last", type=int, default=200, help="Max recent entries to load (default: 200)")
+    p_rep.add_argument("--session-id", default="", help="Optional filter by session/grant ID")
+    p_rep.add_argument("--tool", default="", help="Optional filter by tool name")
+    p_rep.add_argument("--html", dest="html_out", default=None, help="Export offline interactive HTML audit timeline")
+    p_rep.add_argument(
+        "--export-playbook",
+        dest="playbook_out",
+        default=None,
+        help="Export safe executed actions to a reproducible Dry-Run JSON playbook",
+    )
+    p_rep.add_argument("--json", action="store_true", help="Output structured JSON summary")
+
     p_mcp = sub.add_parser("mcp", help="Launch VeriPane MCP server (forwards remaining args)")
     p_mcp.add_argument("mcp_args", nargs=argparse.REMAINDER)
 
@@ -717,6 +739,69 @@ def main(argv: list[str] | None = None) -> int:
             if rep.get("reason"):
                 print(f"  reason: {rep['reason']}")
         return 0 if rep.get("ok") else 1
+
+    if args.cmd == "audit-replay":
+        from veripane_brain.audit_replay import (
+            export_replay_playbook,
+            load_audit_entries,
+            summarize_audit_entries,
+            write_audit_replay_html,
+        )
+
+        log_path = Path(args.audit_log) if args.audit_log else (_find_repo_root() / "logs" / "mcp_audit.jsonl")
+        try:
+            entries = load_audit_entries(
+                log_path,
+                limit=args.last,
+                session_id=str(args.session_id or ""),
+                tool_filter=str(args.tool or ""),
+            )
+        except Exception as exc:
+            err_rep = {
+                "ok": False,
+                "error_code": "audit_log_load_error",
+                "audit_log": str(log_path),
+                "reason": str(exc),
+            }
+            if args.json:
+                print(json.dumps(err_rep, ensure_ascii=False, indent=2))
+            else:
+                print(f"VeriPane Audit-Replay [FAIL]: {exc}", file=sys.stderr)
+            return 1
+
+        summary = summarize_audit_entries(entries)
+        rep: dict[str, Any] = {
+            "ok": True,
+            "version": get_build_version(),
+            "audit_log": str(log_path),
+            "summary": summary,
+        }
+        if args.html_out:
+            hp = write_audit_replay_html(args.html_out, entries)
+            rep["html_report_path"] = str(hp)
+            rep["html_size_bytes"] = hp.stat().st_size
+        if args.playbook_out:
+            pb = export_replay_playbook(entries)
+            pp = Path(args.playbook_out)
+            pp.parent.mkdir(parents=True, exist_ok=True)
+            pp.write_text(json.dumps(pb, ensure_ascii=False, indent=2), encoding="utf-8")
+            rep["exported_playbook_path"] = str(pp)
+            rep["exported_action_count"] = pb["exported_action_count"]
+            rep["skipped_blocked_or_unsafe_steps"] = pb["skipped_blocked_or_unsafe_steps"]
+
+        if args.json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"VeriPane Audit-Replay ({summary['total_events']} events: "
+                f"{summary['ok_count']} ok, {summary['blocked_or_failed_count']} blocked/failed, "
+                f"{summary['estop_count']} E-Stops, {summary['undo_events']} undos)"
+            )
+            if rep.get("html_report_path"):
+                print(f"  html: {rep['html_report_path']}")
+            if rep.get("exported_playbook_path"):
+                print(f"  playbook: {rep['exported_playbook_path']} ({rep['exported_action_count']} safe actions)")
+        return 0
 
     if args.cmd == "mcp":
         from veripane_brain.mcp_server import main as mcp_main

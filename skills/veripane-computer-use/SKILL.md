@@ -83,6 +83,7 @@ Prefer single-batch **`desktop_perform_actions`** with VeriPane's **12 zero-coor
 | `hover_text` | Move cursor over any visible control/menu/tooltip label without clicking (optional `dwell_ms` for hover menus/tooltips) | Hybrid COM UIA + OCR + full 4-tier gatekeeper + E-Stop |
 | `drag_text` | Drag directly from `from_text` to `to_text` (or relative `dx_norm`/`dy_norm` offset for sliders/cards/lists) with zero coordinates | Hybrid COM UIA + OCR + full 4-tier gatekeeper + `PostActionVerifier` + E-Stop |
 | `set_toggle` | Idempotently set any CheckBox / ToggleSwitch / RadioButton to `on`/`off` (reads live COM UIA `TogglePattern` first — **0 clicks** if already in desired state!) | Full 4-tier gatekeeper + post-toggle COM UIA verification + E-Stop |
+| `select_option` | Idempotently pick a dropdown / ComboBox option by text (reads live COM UIA `ValuePattern` first — **0 clicks** if already selected! Supports UIA list-item click + scrolled Win32 ComboBox prefix navigation) | Gatekeeper + post-selection COM UIA value verification + E-Stop |
 | `type_into` | Focus input field (direct `Edit`/`ComboBox` or label-adjacent `Edit` + OCR fallback), clear, type Unicode, optional `submit` | Audits BOTH click & typed payload BEFORE first click |
 | `wait_until` | Deterministic poll for `uia_text`, `ocr_text`, `window_title`, `process_name`, `screen_changed`, or `screen_stable` | E-Stop checked every poll tick |
 | `assert_screen` | Playwright-style instant assertion (`uia_text`, `ocr_text`, `window_title`, `process_name`, `window_open`, `negate`) with zero wait overhead | Tier-3 privacy redaction + E-Stop |
@@ -113,6 +114,7 @@ Run reusable parameterized JSON action batches (`{{var}}` placeholders via `--va
 ```powershell
 .\veripane.cmd run .\playbook.json --var app=charmap --var query=alpha --json
 .\veripane.cmd run .\playbook.json --live --var app=charmap --trace-out .\trace.html --json
+.\veripane.cmd audit-replay .\logs\mcp_audit.jsonl --html .\audit_timeline.html --export-playbook .\replay.json --json
 ```
 
 ## 5. Optional: Connect Any Vision Model (BYOM) via `.secrets/env`

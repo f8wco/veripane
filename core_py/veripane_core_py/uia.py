@@ -139,6 +139,7 @@ _UIA_PROP_NAME = 30005
 _UIA_PROP_IS_ENABLED = 30010
 _UIA_PROP_AUTOMATION_ID = 30011
 _UIA_PROP_IS_OFFSCREEN = 30022
+_UIA_PROP_VALUE = 30045
 _UIA_PROP_IS_SELECTED = 30079
 _UIA_PROP_TOGGLE_STATE = 30086
 _VT_ELEM_GET_CACHED_PROP_VAL = 12
@@ -174,6 +175,23 @@ def _read_cached_toggle_state(fn_prop: Any, elem: ctypes.c_void_p, ctype: int, v
         if v == 2:
             return "indeterminate"
     return None
+
+
+def _read_cached_value_str(fn_prop: Any, elem: ctypes.c_void_p, ctype: int, var: _COM_VARIANT) -> str:
+    """Reads cached UIA_ValueValuePropertyId (`30045`, VT_BSTR=8) with zero extra COM IPC."""
+    if fn_prop is None or oleaut32 is None or ctype not in (50003, 50004, 50015, 50016):
+        return ""
+    var.vt = 0
+    var.lVal = 0
+    if fn_prop(elem, _UIA_PROP_VALUE, ctypes.byref(var)) >= 0 and var.vt == 8 and var.lVal:
+        ptr = ctypes.c_void_p(var.lVal)
+        try:
+            return ctypes.wstring_at(ptr)[:140]
+        finally:
+            oleaut32.SysFreeString(ptr)
+    return ""
+
+
 _TREE_SCOPE_ELEMENT = 1
 _TREE_SCOPE_CHILDREN = 2
 _TREE_SCOPE_DESCENDANTS = 4
@@ -328,6 +346,7 @@ class _ThreadUiaContext:
             _UIA_PROP_IS_ENABLED,
             _UIA_PROP_AUTOMATION_ID,
             _UIA_PROP_IS_OFFSCREEN,
+            _UIA_PROP_VALUE,
             _UIA_PROP_TOGGLE_STATE,
             _UIA_PROP_IS_SELECTED,
         ):
@@ -522,6 +541,7 @@ class _ThreadUiaContext:
                                 enabled.value = 1
                                 fn_en(elem, ctypes.byref(enabled))
                                 tstate = _read_cached_toggle_state(fn_prop, elem, ctype, prop_var)
+                                val_str = _read_cached_value_str(fn_prop, elem, ctype, prop_var)
                                 x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
                                 x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
                                 result.append(
@@ -533,6 +553,7 @@ class _ThreadUiaContext:
                                         bbox_px=(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
                                         is_enabled=bool(enabled.value),
                                         toggle_state=tstate,
+                                        value=val_str,
                                     )
                                 )
                                 if len(result) >= max_elements:
@@ -683,6 +704,7 @@ class _ThreadUiaContext:
                                 enabled.value = 1
                                 fn_en(elem, ctypes.byref(enabled))
                                 tstate = _read_cached_toggle_state(fn_prop, elem, ctrl_id.value, prop_var)
+                                val_str = _read_cached_value_str(fn_prop, elem, ctrl_id.value, prop_var)
                                 x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
                                 x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
                                 result.append(
@@ -694,6 +716,7 @@ class _ThreadUiaContext:
                                         bbox_px=(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
                                         is_enabled=bool(enabled.value),
                                         toggle_state=tstate,
+                                        value=val_str,
                                     )
                                 )
                                 if len(result) >= max_elements:

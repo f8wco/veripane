@@ -141,6 +141,137 @@ _EXTENDED_VKS = {
 }
 _MODIFIER_VKS = (0xA2, 0xA3, 0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C)
 
+# Apps where Ctrl+V paste should stay on KEYEVENTF_UNICODE instead of clipboard paste
+_NO_CLIPBOARD_PASTE_PROCS = frozenset({"calculatorapp.exe", "calc.exe", "cmd.exe", "conhost.exe"})
+_CF_UNICODETEXT = 13
+_GMEM_MOVEABLE = 0x0002
+_PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+
+_CLIP_U32 = ctypes.WinDLL("user32", use_last_error=True) if IS_WINDOWS else None
+_CLIP_K32 = ctypes.WinDLL("kernel32", use_last_error=True) if IS_WINDOWS else None
+if _CLIP_U32 is not None and _CLIP_K32 is not None:
+    _CLIP_U32.OpenClipboard.argtypes = [ctypes.c_void_p]
+    _CLIP_U32.OpenClipboard.restype = ctypes.c_int
+    _CLIP_U32.CloseClipboard.restype = ctypes.c_int
+    _CLIP_U32.EmptyClipboard.restype = ctypes.c_int
+    _CLIP_U32.IsClipboardFormatAvailable.argtypes = [ctypes.c_uint]
+    _CLIP_U32.IsClipboardFormatAvailable.restype = ctypes.c_int
+    _CLIP_U32.GetClipboardData.argtypes = [ctypes.c_uint]
+    _CLIP_U32.GetClipboardData.restype = ctypes.c_void_p
+    _CLIP_U32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
+    _CLIP_U32.SetClipboardData.restype = ctypes.c_void_p
+    _CLIP_U32.GetForegroundWindow.restype = ctypes.c_void_p
+    _CLIP_U32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
+    _CLIP_U32.GetWindowThreadProcessId.restype = ctypes.c_uint32
+    _CLIP_K32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    _CLIP_K32.GlobalAlloc.restype = ctypes.c_void_p
+    _CLIP_K32.GlobalLock.argtypes = [ctypes.c_void_p]
+    _CLIP_K32.GlobalLock.restype = ctypes.c_void_p
+    _CLIP_K32.GlobalUnlock.argtypes = [ctypes.c_void_p]
+    _CLIP_K32.GlobalUnlock.restype = ctypes.c_int
+    _CLIP_K32.GlobalFree.argtypes = [ctypes.c_void_p]
+    _CLIP_K32.GlobalFree.restype = ctypes.c_void_p
+    _CLIP_K32.OpenProcess.argtypes = [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+    _CLIP_K32.OpenProcess.restype = ctypes.c_void_p
+    _CLIP_K32.CloseHandle.argtypes = [ctypes.c_void_p]
+    _CLIP_K32.CloseHandle.restype = ctypes.c_int
+    _CLIP_K32.QueryFullProcessImageNameW.argtypes = [
+        ctypes.c_void_p, ctypes.c_uint32, ctypes.c_wchar_p, ctypes.POINTER(ctypes.c_uint32)
+    ]
+    _CLIP_K32.QueryFullProcessImageNameW.restype = ctypes.c_int
+
+
+def _get_foreground_proc_name_fast() -> str:
+    if _CLIP_U32 is None or _CLIP_K32 is None:
+        return ""
+    try:
+        hwnd = _CLIP_U32.GetForegroundWindow()
+        if not hwnd:
+            return ""
+        pid = ctypes.c_uint32(0)
+        _CLIP_U32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return ""
+        hproc = _CLIP_K32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, 0, pid.value)
+        if not hproc:
+            return ""
+        try:
+            buf = ctypes.create_unicode_buffer(260)
+            sz = ctypes.c_uint32(260)
+            if _CLIP_K32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(sz)):
+                full = buf.value
+                sep = full.rfind("\\")
+                return (full[sep + 1 :] if sep >= 0 else full).lower()
+        finally:
+            _CLIP_K32.CloseHandle(hproc)
+    except Exception:
+        pass
+    return ""
+
+
+def _clip_read_unicode() -> tuple[bool, str | None]:
+    """Reads current CF_UNICODETEXT from Windows clipboard. Returns `(opened_ok, text_or_none)`."""
+    if _CLIP_U32 is None or _CLIP_K32 is None:
+        return (False, None)
+    for _ in range(5):
+        if _CLIP_U32.OpenClipboard(0):
+            try:
+                if not _CLIP_U32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
+                    return (True, None)
+                h = _CLIP_U32.GetClipboardData(_CF_UNICODETEXT)
+                if not h:
+                    return (True, None)
+                p = _CLIP_K32.GlobalLock(h)
+                if not p:
+                    return (True, None)
+                try:
+                    return (True, ctypes.wstring_at(p))
+                finally:
+                    _CLIP_K32.GlobalUnlock(h)
+            finally:
+                _CLIP_U32.CloseClipboard()
+        _sleep_ms(2.0)
+    return (False, None)
+
+
+def _clip_write_unicode(text: str) -> bool:
+    """Writes Unicode text into Windows clipboard via Microsoft-signed user32/kernel32."""
+    if _CLIP_U32 is None or _CLIP_K32 is None:
+        return False
+    data = (text + "\x00").encode("utf-16-le")
+    for _ in range(5):
+        if _CLIP_U32.OpenClipboard(0):
+            try:
+                _CLIP_U32.EmptyClipboard()
+                h = _CLIP_K32.GlobalAlloc(_GMEM_MOVEABLE, len(data))
+                if not h:
+                    return False
+                p = _CLIP_K32.GlobalLock(h)
+                if not p:
+                    _CLIP_K32.GlobalFree(h)
+                    return False
+                ctypes.memmove(p, data, len(data))
+                _CLIP_K32.GlobalUnlock(h)
+                if not _CLIP_U32.SetClipboardData(_CF_UNICODETEXT, h):
+                    _CLIP_K32.GlobalFree(h)
+                    return False
+                return True
+            finally:
+                _CLIP_U32.CloseClipboard()
+        _sleep_ms(2.0)
+    return False
+
+
+def should_use_clipboard_paste(text: str, fg_process_name: str = "") -> bool:
+    """Determines whether atomic clipboard paste-and-restore should accelerate `TypeTextAction`."""
+    if not text:
+        return False
+    if fg_process_name.strip().lower() in _NO_CLIPBOARD_PASTE_PROCS:
+        return False
+    if any(ord(ch) < 32 and ch not in ("\r", "\n", "\t") for ch in text):
+        return False
+    return len(text) >= 6 or any(ord(ch) > 127 for ch in text)
+
 
 def map_key_name_to_vk(name: str) -> int | None:
     low = name.strip().lower()
@@ -407,6 +538,30 @@ class InputExecutor:
             return f"scrolled at ({px},{py}) dx={action.delta_x} dy={action.delta_y}"
 
         if isinstance(action, TypeTextAction):
+            if not action.text:
+                return "typed 0 chars"
+            fg_proc = _get_foreground_proc_name_fast()
+            if should_use_clipboard_paste(action.text, fg_proc):
+                self._check_stop()
+                opened, prev_clip = _clip_read_unicode()
+                if opened and _clip_write_unicode(action.text):
+                    try:
+                        self._check_stop()
+                        # Send Ctrl+V via ScanCode
+                        _send_key_vk(0xA2, key_up=False)
+                        _sleep_ms(6.0)
+                        _send_key_vk(0x56, key_up=False)
+                        _sleep_ms(6.0)
+                        _send_key_vk(0x56, key_up=True)
+                        _sleep_ms(3.0)
+                        _send_key_vk(0xA2, key_up=True)
+                        # Brief settle so target app finishes consuming clipboard before restore
+                        _sleep_ms(25.0)
+                    finally:
+                        if prev_clip is not None:
+                            _clip_write_unicode(prev_clip)
+                    return f"typed {len(action.text)} chars via atomic clipboard paste+restore"
+
             utf16_bytes = action.text.encode("utf-16-le")
             for idx in range(0, len(utf16_bytes), 2):
                 self._check_stop()

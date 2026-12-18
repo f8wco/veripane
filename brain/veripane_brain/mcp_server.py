@@ -59,16 +59,19 @@ from veripane_brain.text_grounding import (
     HoverTextSpec,
     ReadTextSpec,
     ScrollUntilSpec,
+    SelectOptionSpec,
     SetToggleSpec,
     TypeIntoSpec,
     execute_read_text,
     execute_scroll_until,
+    execute_select_option,
     execute_set_toggle,
     parse_click_text_spec,
     parse_drag_text_spec,
     parse_hover_text_spec,
     parse_read_text_spec,
     parse_scroll_until_spec,
+    parse_select_option_spec,
     parse_set_toggle_spec,
     parse_type_into_spec,
     resolve_click_text_target,
@@ -299,6 +302,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 2000},
                 "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
                 "verify_state": {"type": "boolean", "default": True, "description": "Re-read COM UIA TogglePattern after clicking to verify state flipped."},
+            },
+        },
+        {
+            "title": "SelectOptionAction",
+            "type": "object",
+            "required": ["kind", "target", "option"],
+            "properties": {
+                "kind": {"const": "select_option"},
+                "target": {"type": "string", "minLength": 1, "description": "Visible ComboBox / dropdown name, automation_id, or adjacent label text."},
+                "option": {"type": "string", "minLength": 1, "description": "Desired dropdown option text to select idempotently."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 2500},
+                "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
+                "verify_value": {"type": "boolean", "default": True, "description": "Re-read COM UIA ValuePattern after selecting to verify option changed."},
             },
         },
         {
@@ -1916,6 +1934,7 @@ class VeriPanePluginRuntime:
             | HoverTextSpec
             | DragTextSpec
             | SetToggleSpec
+            | SelectOptionSpec
             | TypeIntoSpec
             | ScrollUntilSpec
             | ReadTextSpec
@@ -1932,6 +1951,7 @@ class VeriPanePluginRuntime:
                 "hover_text",
                 "drag_text",
                 "set_toggle",
+                "select_option",
                 "type_into",
                 "scroll_until",
                 "read_text",
@@ -1956,6 +1976,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_drag_text_spec(raw, index=idx))
                     elif kind_s == "set_toggle":
                         parsed_actions.append(parse_set_toggle_spec(raw, index=idx))
+                    elif kind_s == "select_option":
+                        parsed_actions.append(parse_select_option_spec(raw, index=idx))
                     elif kind_s == "type_into":
                         parsed_actions.append(parse_type_into_spec(raw, index=idx))
                     elif kind_s == "scroll_until":
@@ -2176,6 +2198,7 @@ class VeriPanePluginRuntime:
             HoverTextSpec,
             DragTextSpec,
             SetToggleSpec,
+            SelectOptionSpec,
             TypeIntoSpec,
             ScrollUntilSpec,
             ReadTextSpec,
@@ -2736,6 +2759,78 @@ class VeriPanePluginRuntime:
                     top_error_code = tog_out.error_code
                     top_reason = tog_out.reason
                     if tog_out.blocked_by_emergency_stop or tog_out.status in ("denied", "confirmation_required"):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, SelectOptionSpec):
+                dispatched_count += 1
+                sel_out = await execute_select_option(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                if sel_out.last_uia is not None:
+                    uia = sel_out.last_uia
+                step_rec_sel: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": sel_out.ok,
+                    "executed": sel_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": sel_out.blocked_by_emergency_stop,
+                    "tier": sel_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value,
+                    "rule_id": sel_out.rule_id,
+                    "danger_category": sel_out.danger_category,
+                    "message": sel_out.reason,
+                    "select_result": sel_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"select_option_{sel_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                if sel_out.status == "confirmation_required":
+                    _, s_meta = await self._maybe_confirm_danger_action(
+                        danger_category=sel_out.danger_category or "system_security",
+                        reason=sel_out.reason,
+                        action_summary=f"select_option({act.target!r} -> {act.option!r})",
+                        foreground_app=uia.foreground.process_name if (uia and uia.foreground) else "",
+                    )
+                    confirmation_required = True
+                    confirmation_status = str(
+                        s_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                    )
+                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                    confirmation_countdown_ms = sel_out.countdown_ms
+                    step_rec_sel["confirmation_required"] = True
+                    step_rec_sel["confirmation_status"] = confirmation_status
+                    step_rec_sel["confirmation_id"] = confirmation_id
+                    step_rec_sel["countdown_ms"] = confirmation_countdown_ms
+                results.append(step_rec_sel)
+                if not sel_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if sel_out.status in ("denied", "confirmation_required")
+                        else "select_option"
+                    )
+                    failed_tier = sel_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value
+                    failed_rule_id = sel_out.rule_id
+                    top_status = sel_out.status
+                    top_error_code = sel_out.error_code
+                    top_reason = sel_out.reason
+                    if sel_out.blocked_by_emergency_stop or sel_out.status in ("denied", "confirmation_required"):
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -4165,8 +4260,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/hover_text/drag_text/set_toggle/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 12 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 13 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
