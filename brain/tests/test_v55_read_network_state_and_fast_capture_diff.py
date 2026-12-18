@@ -211,8 +211,8 @@ def test_execute_read_network_state_assertions_and_privacy_contract() -> None:
 
 
 def test_mcp_schema_50_semantic_primitives_and_readonly_mode(tmp_path: Path) -> None:
-    """Milestone assertion: VeriPane now registers all 50 zero-coordinate semantic primitives!"""
-    assert len(_SEMANTIC_PARSERS) == 50
+    """Milestone assertion: VeriPane registers at least 50 zero-coordinate semantic primitives!"""
+    assert len(_SEMANTIC_PARSERS) >= 50
     assert "read_network_state" in _SEMANTIC_PARSERS
     titles = [entry.get("title") for entry in _ACTION_ITEM_JSON_SCHEMA["oneOf"]]
     assert "ReadNetworkStateAction" in titles

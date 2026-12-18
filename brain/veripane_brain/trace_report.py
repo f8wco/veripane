@@ -53,6 +53,7 @@ _STEP_DURATION_KEYS = (
     "audio_state_result",
     "tray_icons_result",
     "network_state_result",
+    "process_list_result",
     "form_result",
     "window_list_result",
     "monitors_result",

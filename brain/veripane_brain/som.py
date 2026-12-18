@@ -266,7 +266,7 @@ _BADGES_BGRA_U32_2X: tuple[np.ndarray, ...] = _prebake_complete_badges_bgra_u32(
 _BADGES_RGB_2X: tuple[np.ndarray, ...] = _prebake_complete_badges_rgb(120)
 
 
-@dataclass(frozen=True, slots=True)
+@dataclass(slots=True)
 class SomElement:
     element_id: int
     name: str
@@ -304,116 +304,149 @@ def build_som_elements(
 ) -> list[SomElement]:
     """Selects, prioritizes, deduplicates, and assigns 1-based Set-of-Mark IDs to UIA + OCR elements."""
     inter_types = _INTERACTIVE_TYPES
-    ranked: list[tuple[int, int, int, int, int, int, bool, UiaElementInfo]] = []
+    b0: list[tuple[int, int, tuple[int, int, int, int], int, int, int, int, str, str, str, bool, bool]] = []
+    b1: list[tuple[int, int, tuple[int, int, int, int], int, int, int, int, str, str, str, bool, bool]] = []
+    b2: list[tuple[int, int, tuple[int, int, int, int], int, int, int, int, str, str, str, bool, bool]] = []
+    a0, a1, a2 = b0.append, b1.append, b2.append
+
     for idx, el in enumerate(elements):
-        x1, y1, x2, y2 = el.bbox_norm
+        bn = el.bbox_norm
+        x1, y1, x2, y2 = bn
         if (x2 - x1) < 2 or (y2 - y1) < 2:
             continue
-        is_inter = el.is_enabled and (el.control_type in inter_types)
+        en = el.is_enabled
+        ct = el.control_type
+        is_inter = en and (ct in inter_types)
         if interactive_only and not is_inter:
             continue
         ename = el.name
         aid = el.automation_id
-        has_label = bool(
-            (ename and (ename[0] > " " or ename.strip()))
-            or (aid and (aid[0] > " " or aid.strip()))
-        )
+        if ename and ename[0] > " ":
+            has_label = True
+        elif aid and aid[0] > " ":
+            has_label = True
+        elif (ename and ename.strip()) or (aid and aid.strip()):
+            has_label = True
+        else:
+            has_label = False
         if not is_inter and not has_label:
             continue
-        # Priority: interactive+named (0) > interactive (1) > named non-interactive (2)
-        prio = 0 if (is_inter and has_label) else (1 if is_inter else 2)
-        ranked.append((prio, y1, x1, idx, x2, y2, is_inter, el))
-
-    # Pure-C tuple comparison (unique `idx` breaks ties stably with zero Python lambda calls)
-    ranked.sort()
+        # Single 30-bit CPython PyLong sort key `(y1 << 12) + x1 + 2048` + pre-unpacked fields
+        tup = ((y1 << 12) + x1 + 2048, idx, bn, x1, y1, x2, y2, ename, ct, aid, en, is_inter)
+        if is_inter:
+            if has_label:
+                a0(tup)
+            else:
+                a1(tup)
+        else:
+            a2(tup)
 
     marks: list[SomElement] = []
     fg_h = int(foreground_hwnd)
-    # Adaptive per-name duplicate suppression: 1 O(1) lookup for unique/low-multiplicity labels,
-    # auto-promoting high-multiplicity labels (>16) into a 5x5 spatial hash grid!
-    seen_list_by_name: dict[str, list[tuple[int, int]]] = {}
-    seen_grid_by_name: dict[str, dict[tuple[int, int], list[tuple[int, int]]]] = {}
+    # 3-tier adaptive per-name duplicate suppression:
+    # Tier 1 (`seen_single`): 0 list/tuple allocs for unique names (~90% of controls) via packed `(cx<<11)|cy`!
+    # Tier 2 (`seen_list`) & Tier 3 (`seen_grid`) are allocated lazily ONLY on duplicate names.
+    seen_single: dict[str, int] = {}
+    seen_list_by_name: dict[str, list[tuple[int, int]]] | None = None
+    seen_grid_by_name: dict[str, dict[tuple[int, int], list[tuple[int, int]]]] | None = None
     marks_append = marks.append
+    som_cls = SomElement
+    mark_id = 0
 
-    for _prio, y1, x1, _idx, x2, y2, is_inter, el in ranked:
-        if len(marks) >= max_marks:
+    for bucket in (b0, b1, b2):
+        if mark_id >= max_marks:
             break
-        cx = (x1 + x2) >> 1
-        if cx < 0:
-            cx = 0
-        elif cx > 1000:
-            cx = 1000
-        cy = (y1 + y2) >> 1
-        if cy < 0:
-            cy = 0
-        elif cy > 1000:
-            cy = 1000
-        ename = el.name or ""
+        if not bucket:
+            continue
+        if len(bucket) > 1:
+            bucket.sort()
+        for _sk, _idx, bn, x1, y1, x2, y2, ename, ct, aid, en, is_inter in bucket:
+            if mark_id >= max_marks:
+                break
+            cx = (x1 + x2) >> 1
+            if cx < 0:
+                cx = 0
+            elif cx > 1000:
+                cx = 1000
+            cy = (y1 + y2) >> 1
+            if cy < 0:
+                cy = 0
+            elif cy > 1000:
+                cy = 1000
+            kname = ename or ""
 
-        pts = seen_list_by_name.get(ename)
-        if pts is not None:
-            dup = False
-            for sx, sy in pts:
-                dx = cx - sx
-                if -4 <= dx <= 4:
-                    dy = cy - sy
-                    if -4 <= dy <= 4:
-                        dup = True
-                        break
-            if dup:
-                continue
-            pts.append((cx, cy))
-            if len(pts) > 16:
-                grid: dict[tuple[int, int], list[tuple[int, int]]] = {}
-                for px, py in pts:
-                    grid.setdefault((px // 5, py // 5), []).append((px, py))
-                seen_grid_by_name[ename] = grid
-                del seen_list_by_name[ename]
-        else:
-            grid = seen_grid_by_name.get(ename)
-            if grid is None:
-                seen_list_by_name[ename] = [(cx, cy)]
+            prev_pk = seen_single.get(kname)
+            if prev_pk is None:
+                seen_single[kname] = (cx << 11) | cy
+            elif prev_pk >= 0:
+                sx = prev_pk >> 11
+                sy = prev_pk & 2047
+                if -4 <= (cx - sx) <= 4 and -4 <= (cy - sy) <= 4:
+                    continue
+                seen_single[kname] = -1
+                if seen_list_by_name is None:
+                    seen_list_by_name = {}
+                seen_list_by_name[kname] = [(sx, sy), (cx, cy)]
             else:
-                bx = cx // 5
-                by = cy // 5
-                dup = False
-                for ox in (-1, 0, 1):
-                    gx = bx + ox
-                    for oy in (-1, 0, 1):
-                        cell = grid.get((gx, by + oy))
-                        if cell is not None:
-                            for sx, sy in cell:
-                                dx = cx - sx
-                                if -4 <= dx <= 4:
-                                    dy = cy - sy
-                                    if -4 <= dy <= 4:
+                pts = seen_list_by_name.get(kname) if seen_list_by_name is not None else None
+                if pts is not None:
+                    dup = False
+                    for sx, sy in pts:
+                        if -4 <= (cx - sx) <= 4 and -4 <= (cy - sy) <= 4:
+                            dup = True
+                            break
+                    if dup:
+                        continue
+                    pts.append((cx, cy))
+                    if len(pts) > 16:
+                        grid: dict[tuple[int, int], list[tuple[int, int]]] = {}
+                        for px, py in pts:
+                            grid.setdefault((px // 5, py // 5), []).append((px, py))
+                        if seen_grid_by_name is None:
+                            seen_grid_by_name = {}
+                        seen_grid_by_name[kname] = grid
+                        del seen_list_by_name[kname]
+                else:
+                    assert seen_grid_by_name is not None
+                    grid = seen_grid_by_name[kname]
+                    bx = cx // 5
+                    by = cy // 5
+                    dup = False
+                    for ox in (-1, 0, 1):
+                        gx = bx + ox
+                        for oy in (-1, 0, 1):
+                            cell = grid.get((gx, by + oy))
+                            if cell is not None:
+                                for sx, sy in cell:
+                                    if -4 <= (cx - sx) <= 4 and -4 <= (cy - sy) <= 4:
                                         dup = True
                                         break
+                            if dup:
+                                break
                         if dup:
                             break
                     if dup:
-                        break
-                if dup:
-                    continue
-                grid.setdefault((bx, by), []).append((cx, cy))
+                        continue
+                    grid.setdefault((bx, by), []).append((cx, cy))
 
-        marks_append(
-            SomElement(
-                len(marks) + 1,
-                el.name,
-                el.control_type,
-                el.automation_id,
-                (x1, y1, x2, y2) if type(x1) is int else (int(x1), int(y1), int(x2), int(y2)),
-                (cx, cy),
-                el.is_enabled,
-                is_inter,
-                fg_h,
-                "com_uia",
+            mark_id += 1
+            marks_append(
+                som_cls(
+                    mark_id,
+                    ename,
+                    ct,
+                    aid,
+                    bn if type(x1) is int else (int(x1), int(y1), int(x2), int(y2)),
+                    (cx, cy),
+                    en,
+                    is_inter,
+                    fg_h,
+                    "com_uia",
+                )
             )
-        )
 
     # Fuse non-overlapping Windows OCR elements using a 32-band vertical spatial index
-    if ocr_elements and len(marks) < max_marks:
+    if ocr_elements and mark_id < max_marks:
         band_boxes: list[list[tuple[int, int, int, int]]] = [[] for _ in range(32)]
         has_uia_boxes = False
         for m in marks:
@@ -435,19 +468,22 @@ def build_som_elements(
                     band_boxes[bi].append(box_t)
                 has_uia_boxes = True
 
-        ocr_ranked: list[tuple[int, int, int, int, int, UiaElementInfo]] = []
+        ocr_ranked: list[tuple[int, int, tuple[int, int, int, int], int, int, int, int, str, str, str]] = []
+        ocr_append = ocr_ranked.append
         for idx, el in enumerate(ocr_elements):
-            x1, y1, x2, y2 = el.bbox_norm
+            bn = el.bbox_norm
+            x1, y1, x2, y2 = bn
             if (x2 - x1) < 2 or (y2 - y1) < 2:
                 continue
             onm = el.name
             if not (onm and (onm[0] > " " or onm.strip())):
                 continue
-            ocr_ranked.append((y1, x1, idx, x2, y2, el))
-        ocr_ranked.sort()
+            ocr_append(((y1 << 12) + x1 + 2048, idx, bn, x1, y1, x2, y2, onm, el.control_type or "OcrText", el.automation_id or "win_ocr"))
+        if len(ocr_ranked) > 1:
+            ocr_ranked.sort()
 
-        for y1, x1, _idx, x2, y2, el in ocr_ranked:
-            if len(marks) >= max_marks:
+        for _osk, _idx, bn, x1, y1, x2, y2, onm, oct_s, oaid in ocr_ranked:
+            if mark_id >= max_marks:
                 break
             cx = (x1 + x2) >> 1
             if cx < 0:
@@ -470,13 +506,14 @@ def build_som_elements(
                         break
                 if covered:
                     continue
+            mark_id += 1
             marks_append(
-                SomElement(
-                    len(marks) + 1,
-                    el.name,
-                    el.control_type or "OcrText",
-                    el.automation_id or "win_ocr",
-                    (x1, y1, x2, y2) if type(x1) is int else (int(x1), int(y1), int(x2), int(y2)),
+                som_cls(
+                    mark_id,
+                    onm,
+                    oct_s,
+                    oaid,
+                    bn if type(x1) is int else (int(x1), int(y1), int(x2), int(y2)),
                     (cx, cy),
                     True,
                     True,

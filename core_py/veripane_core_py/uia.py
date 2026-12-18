@@ -6885,6 +6885,143 @@ def read_win32_network_state() -> dict[str, Any] | None:
         return None
 
 
+class _PROCESSENTRY32W(ctypes.Structure):
+    _fields_ = [
+        ("dwSize", wintypes.DWORD),
+        ("cntUsage", wintypes.DWORD),
+        ("th32ProcessID", wintypes.DWORD),
+        ("th32DefaultHeapID", ctypes.c_size_t),
+        ("th32ModuleID", wintypes.DWORD),
+        ("cntThreads", wintypes.DWORD),
+        ("th32ParentProcessID", wintypes.DWORD),
+        ("pcPriClassBase", ctypes.c_long),
+        ("dwFlags", wintypes.DWORD),
+        ("szExeFile", ctypes.c_wchar * 260),
+    ]
+
+
+def read_win32_process_list(
+    *,
+    name_filter: str = "",
+    match_mode: str = "contains",
+    compiled_regex: Any = None,
+    include_memory: bool = False,
+    top_by_memory: bool = False,
+    max_items: int = 50,
+) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-cmdline Windows running process & memory inspector (pure `ctypes`).
+
+    Uses only Microsoft-signed `kernel32.dll` (`CreateToolhelp32Snapshot`, `Process32FirstW`,
+    `Process32NextW`, and optional `K32GetProcessMemoryInfo`). Never reads command lines or
+    environment blocks so CLI tokens/passwords can never leak.
+    """
+    if not IS_WINDOWS or kernel32 is None:
+        return None
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CreateToolhelp32Snapshot.argtypes = [wintypes.DWORD, wintypes.DWORD]
+        k32.CreateToolhelp32Snapshot.restype = wintypes.HANDLE
+        k32.Process32FirstW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32FirstW.restype = wintypes.BOOL
+        k32.Process32NextW.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESSENTRY32W)]
+        k32.Process32NextW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        want_mem = bool(include_memory or top_by_memory)
+        if want_mem:
+            k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            k32.OpenProcess.restype = wintypes.HANDLE
+            k32.K32GetProcessMemoryInfo.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(_PROCESS_MEMORY_COUNTERS),
+                wintypes.DWORD,
+            ]
+            k32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+
+        snap = k32.CreateToolhelp32Snapshot(0x00000002, 0)  # TH32CS_SNAPPROCESS
+        INVALID_HANDLE = ctypes.c_void_p(-1).value
+        if not snap or snap == INVALID_HANDLE:
+            return None
+
+        nf_low = name_filter.strip().lower()
+        nf_stem = nf_low.removesuffix(".exe") if nf_low else ""
+        total_sys = 0
+        matched: list[dict[str, Any]] = []
+        try:
+            pe = _PROCESSENTRY32W()
+            pe.dwSize = ctypes.sizeof(_PROCESSENTRY32W)
+            if k32.Process32FirstW(snap, ctypes.byref(pe)):
+                while True:
+                    total_sys += 1
+                    exe_name = str(pe.szExeFile or "")
+                    pid_i = int(pe.th32ProcessID)
+                    ppid_i = int(pe.th32ParentProcessID)
+                    thr_i = int(pe.cntThreads)
+
+                    ok_match = True
+                    if nf_low:
+                        el = exe_name.lower()
+                        if match_mode == "exact":
+                            ok_match = (el == nf_low) or (el.removesuffix(".exe") == nf_stem)
+                        elif match_mode == "regex" and compiled_regex is not None:
+                            ok_match = bool(compiled_regex.search(exe_name))
+                        else:
+                            ok_match = (nf_low in el) or (bool(nf_stem) and nf_stem in el)
+
+                    if ok_match:
+                        matched.append(
+                            {
+                                "process_name": exe_name[:160],
+                                "pid": pid_i,
+                                "parent_pid": ppid_i,
+                                "threads": thr_i,
+                                "working_set_mb": None,
+                            }
+                        )
+                    if not k32.Process32NextW(snap, ctypes.byref(pe)):
+                        break
+        finally:
+            k32.CloseHandle(snap)
+
+        matched_count = len(matched)
+        total_ws_mb: float | None = None
+        if want_mem and matched:
+            pmc = _PROCESS_MEMORY_COUNTERS()
+            pmc.cb = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
+            ws_sum = 0.0
+            for item in matched:
+                pid_v = item["pid"]
+                if pid_v <= 4:
+                    continue
+                hproc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_v)
+                if hproc:
+                    try:
+                        if k32.K32GetProcessMemoryInfo(hproc, ctypes.byref(pmc), pmc.cb):
+                            mb = round(float(pmc.WorkingSetSize) / (1024.0 * 1024.0), 2)
+                            item["working_set_mb"] = mb
+                            ws_sum += mb
+                    finally:
+                        k32.CloseHandle(hproc)
+            total_ws_mb = round(ws_sum, 2)
+
+        if top_by_memory:
+            matched.sort(key=lambda r: (-(r["working_set_mb"] or -1.0), r["process_name"].lower(), r["pid"]))
+        else:
+            matched.sort(key=lambda r: (r["process_name"].lower(), r["pid"]))
+
+        cap = max(1, min(200, int(max_items)))
+        return {
+            "total_system_processes": total_sys,
+            "matched_count": matched_count,
+            "total_working_set_mb": total_ws_mb,
+            "items": matched[:cap],
+        }
+    except Exception as exc:
+        logger.debug("read_win32_process_list failed cleanly: %s", exc)
+        return None
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,

@@ -6559,3 +6559,315 @@ async def execute_read_network_state(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 51st Zero-Coordinate Primitive: `read_process_list` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_READ_PROCESS_LIST_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "name",
+        "match_mode",
+        "include_memory",
+        "top_by_memory",
+        "max_items",
+        "require_running",
+        "expect_not_running",
+        "expect_min_count",
+        "expect_max_count",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadProcessListSpec:
+    name: str = ""
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    include_memory: bool = False
+    top_by_memory: bool = False
+    max_items: int = 50
+    require_running: bool = False
+    expect_not_running: bool = False
+    expect_min_count: int | None = None
+    expect_max_count: int | None = None
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class ReadProcessListOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    is_running: bool = False
+    matched_count: int = 0
+    returned_count: int = 0
+    total_system_processes: int = 0
+    total_working_set_mb: float | None = None
+    items: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "is_running": self.is_running,
+            "matched_count": self.matched_count,
+            "returned_count": self.returned_count,
+            "total_system_processes": self.total_system_processes,
+            "total_working_set_mb": self.total_working_set_mb,
+            "items": self.items,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_process_list_spec(raw: dict[str, Any], *, index: int = 0) -> ReadProcessListSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_process_list":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_process_list'")
+    extra = sorted(set(raw.keys()) - _READ_PROCESS_LIST_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    nm_raw = raw.get("name", "")
+    if nm_raw is None:
+        nm_raw = ""
+    if not isinstance(nm_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.name': string required")
+    nm_s = nm_raw.strip()
+
+    mm = raw.get("match_mode", "contains")
+    if not isinstance(mm, str) or mm not in VALID_MATCH_MODES:
+        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}")
+
+    compiled: re.Pattern[str] | None = None
+    if mm == "regex" and nm_s:
+        try:
+            compiled = re.compile(nm_s, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.name': invalid regex ({exc})") from exc
+
+    for bname in ("include_memory", "top_by_memory", "require_running", "expect_not_running"):
+        bv = raw.get(bname, False)
+        if not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bname}': boolean required")
+
+    req_run = bool(raw.get("require_running", False))
+    exp_not = bool(raw.get("expect_not_running", False))
+    if req_run and exp_not:
+        raise ValueError(f"Validation failed at '{prefix}': require_running and expect_not_running are mutually exclusive")
+
+    max_it = raw.get("max_items", 50)
+    if isinstance(max_it, bool) or not isinstance(max_it, int) or max_it < 1 or max_it > 200:
+        raise ValueError(f"Validation failed at '{prefix}.max_items': integer in [1, 200] required")
+
+    min_c_raw = raw.get("expect_min_count")
+    min_c: int | None = None
+    if min_c_raw is not None:
+        if isinstance(min_c_raw, bool) or not isinstance(min_c_raw, int) or min_c_raw < 0 or min_c_raw > 1000:
+            raise ValueError(f"Validation failed at '{prefix}.expect_min_count': integer in [0, 1000] required")
+        min_c = int(min_c_raw)
+
+    max_c_raw = raw.get("expect_max_count")
+    max_c: int | None = None
+    if max_c_raw is not None:
+        if isinstance(max_c_raw, bool) or not isinstance(max_c_raw, int) or max_c_raw < 0 or max_c_raw > 1000:
+            raise ValueError(f"Validation failed at '{prefix}.expect_max_count': integer in [0, 1000] required")
+        max_c = int(max_c_raw)
+
+    if min_c is not None and max_c is not None and min_c > max_c:
+        raise ValueError(f"Validation failed at '{prefix}': expect_min_count must be <= expect_max_count")
+
+    top_mem = bool(raw.get("top_by_memory", False))
+    inc_mem = bool(raw.get("include_memory", False)) or top_mem
+
+    return ReadProcessListSpec(
+        name=nm_s,
+        match_mode=mm,
+        include_memory=inc_mem,
+        top_by_memory=top_mem,
+        max_items=int(max_it),
+        require_running=req_run,
+        expect_not_running=exp_not,
+        expect_min_count=min_c,
+        expect_max_count=max_c,
+        compiled_regex=compiled,
+    )
+
+
+def _default_native_process_list(spec: ReadProcessListSpec) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_process_list
+
+        return read_win32_process_list(
+            name_filter=spec.name,
+            match_mode=spec.match_mode,
+            compiled_regex=spec.compiled_regex,
+            include_memory=spec.include_memory,
+            top_by_memory=spec.top_by_memory,
+            max_items=spec.max_items,
+        )
+    except Exception:
+        return None
+
+
+async def execute_read_process_list(
+    spec: ReadProcessListSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_process_list_fn: Callable[[ReadProcessListSpec], dict[str, Any] | None] | None = None,
+) -> ReadProcessListOutcome:
+    """Zero-screenshot, zero-cmdline Windows running process & memory inspector."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadProcessListOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_process_list: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE snapshotting OS processes!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text=spec.name,
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadProcessListOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_process_list blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_process_list_fn if native_process_list_fn is not None else _default_native_process_list
+    raw = await asyncio.to_thread(reader, spec)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadProcessListOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="process_list_unavailable",
+            reason=f"read_process_list: Windows process snapshot unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    raw_items = list(raw.get("items") or [])[: spec.max_items]
+    clean_items = [
+        {
+            "process_name": str(it.get("process_name") or "")[:160],
+            "pid": int(it.get("pid") or 0),
+            "parent_pid": int(it.get("parent_pid") or 0),
+            "threads": int(it.get("threads") or 0),
+            "working_set_mb": (
+                float(it["working_set_mb"])
+                if isinstance(it.get("working_set_mb"), (int, float))
+                and not isinstance(it.get("working_set_mb"), bool)
+                else None
+            ),
+        }
+        for it in raw_items
+    ]
+    matched_cnt = int(raw.get("matched_count", len(clean_items)))
+    total_sys = int(raw.get("total_system_processes", matched_cnt))
+    tot_ws_raw = raw.get("total_working_set_mb")
+    tot_ws = (
+        float(tot_ws_raw)
+        if isinstance(tot_ws_raw, (int, float)) and not isinstance(tot_ws_raw, bool)
+        else None
+    )
+    is_run = matched_cnt > 0
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "is_running": is_run,
+        "matched_count": matched_cnt,
+        "returned_count": len(clean_items),
+        "total_system_processes": total_sys,
+        "total_working_set_mb": tot_ws,
+        "items": clean_items,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.require_running and not is_run:
+        return ReadProcessListOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="process_not_running",
+            reason=f"read_process_list expected {spec.name or 'matching process'} to be running, found 0 ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_not_running and is_run:
+        return ReadProcessListOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="process_still_running",
+            reason=f"read_process_list expected {spec.name or 'matching process'} not running, found {matched_cnt} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_count is not None and matched_cnt < spec.expect_min_count:
+        return ReadProcessListOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="process_count_below_min",
+            reason=f"read_process_list expected count >= {spec.expect_min_count}, got {matched_cnt} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_max_count is not None and matched_cnt > spec.expect_max_count:
+        return ReadProcessListOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="process_count_above_max",
+            reason=f"read_process_list expected count <= {spec.expect_max_count}, got {matched_cnt} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadProcessListOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_process_list matched {matched_cnt}/{total_sys} process(es)"
+            + (f" ({tot_ws:.1f} MB)" if tot_ws is not None else "")
+            + f" in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
