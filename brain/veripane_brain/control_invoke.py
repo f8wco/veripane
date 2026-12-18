@@ -1765,3 +1765,393 @@ async def execute_scroll_control(
         elapsed_ms=_ms(),
         last_uia=uia,
     )
+
+
+# ---------------------------------------------------------------------------
+# 32nd Zero-Coordinate Primitive: `select_list_item` (Zero-Cursor COM UIA SelectionItem + ScrollIntoView)
+# ---------------------------------------------------------------------------
+
+VALID_LIST_SELECT_MODES = frozenset({"select", "add", "remove"})
+
+
+@dataclass(frozen=True)
+class SelectListItemSpec:
+    target: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    index: int = 0
+    mode: str = "select"  # "select" | "add" | "remove"
+    scroll_into_view: bool = True
+    verify_selected: bool = True
+    skip_if_unchanged: bool = True
+    post_delay_ms: int = 0
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class SelectListItemOutcome:
+    ok: bool
+    status: str  # "selected" | "added_to_selection" | "removed_from_selection" | "already_selected" | "already_unselected" | "dry_run" | "not_found" | "control_disabled" | "pattern_unsupported" | "selection_not_verified" | "select_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
+    method: str = "com_uia_selection_item_pattern"
+    matched_name: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    bbox_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    before_selected: bool | None = None
+    after_selected: bool | None = None
+    before_offscreen: bool | None = None
+    after_offscreen: bool | None = None
+    scrolled_into_view: bool = False
+    changed: bool = False
+    cursor_moved: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    danger_category: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "method": self.method,
+            "matched_name": self.matched_name,
+            "control_type": self.control_type,
+            "automation_id": self.automation_id,
+            "bbox_norm": self.bbox_norm,
+            "before_selected": self.before_selected,
+            "after_selected": self.after_selected,
+            "before_offscreen": self.before_offscreen,
+            "after_offscreen": self.after_offscreen,
+            "scrolled_into_view": self.scrolled_into_view,
+            "changed": self.changed,
+            "cursor_moved": self.cursor_moved,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_select_list_item_spec(raw: dict[str, Any], *, index: int = 0) -> SelectListItemSpec:
+    """Strictly validates a `select_list_item` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "target",
+        "control_type",
+        "automation_id",
+        "match_mode",
+        "index",
+        "mode",
+        "scroll_into_view",
+        "verify_selected",
+        "skip_if_unchanged",
+        "post_delay_ms",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _str_field(name: str) -> str:
+        v = raw.get(name, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
+        return v.strip()
+
+    target = _str_field("target")
+    control_type = _str_field("control_type")
+    automation_id = _str_field("automation_id")
+    if not target and not control_type and not automation_id:
+        raise ValueError(
+            f"Validation failed at '{prefix}': specify at least one of 'target', 'control_type', or 'automation_id'"
+        )
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+        )
+
+    idx_val = raw.get("index", 0)
+    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
+        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
+
+    mode = raw.get("mode", "select")
+    if not isinstance(mode, str) or mode.strip().lower() not in VALID_LIST_SELECT_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.mode': must be one of {sorted(VALID_LIST_SELECT_MODES)}"
+        )
+    mode = mode.strip().lower()
+
+    siv = raw.get("scroll_into_view", True)
+    if not isinstance(siv, bool):
+        raise ValueError(f"Validation failed at '{prefix}.scroll_into_view': boolean required")
+
+    ver_sel = raw.get("verify_selected", True)
+    if not isinstance(ver_sel, bool):
+        raise ValueError(f"Validation failed at '{prefix}.verify_selected': boolean required")
+
+    skip_u = raw.get("skip_if_unchanged", True)
+    if not isinstance(skip_u, bool):
+        raise ValueError(f"Validation failed at '{prefix}.skip_if_unchanged': boolean required")
+
+    post_delay = raw.get("post_delay_ms", 0)
+    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
+        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
+
+    compiled_rx: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        pattern_src = target or automation_id
+        if pattern_src:
+            try:
+                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+
+    return SelectListItemSpec(
+        target=target,
+        control_type=control_type,
+        automation_id=automation_id,
+        match_mode=match_mode,
+        index=int(idx_val),
+        mode=mode,
+        scroll_into_view=siv,
+        verify_selected=ver_sel,
+        skip_if_unchanged=skip_u,
+        post_delay_ms=int(post_delay),
+        compiled_regex=compiled_rx,
+    )
+
+
+def _default_native_select_list_item(
+    hwnd: int,
+    monitor: Any,
+    spec: SelectListItemSpec,
+    *,
+    dry_run: bool,
+    pre_select_check: Callable[[dict[str, Any]], tuple[bool, str]],
+) -> dict[str, Any] | None:
+    if hwnd <= 0:
+        return None
+    try:
+        from veripane_core_py.uia import select_com_uia_list_item
+
+        return select_com_uia_list_item(
+            hwnd,
+            monitor,
+            target=spec.target,
+            control_type=spec.control_type,
+            automation_id=spec.automation_id,
+            match_mode=spec.match_mode,
+            compiled_regex=spec.compiled_regex,
+            index=spec.index,
+            mode=spec.mode,
+            scroll_into_view=spec.scroll_into_view,
+            skip_if_unchanged=spec.skip_if_unchanged,
+            dry_run=dry_run,
+            pre_select_check=pre_select_check,
+        )
+    except Exception:
+        return None
+
+
+def _select_list_decision_to_outcome(
+    dec: GateDecision,
+    *,
+    elapsed_ms: float,
+    last_uia: Any = None,
+    meta: dict[str, Any] | None = None,
+) -> SelectListItemOutcome:
+    is_confirm = dec.verdict == GateVerdict.REQUIRE_CONFIRMATION
+    m = meta or {}
+    return SelectListItemOutcome(
+        ok=False,
+        status="confirmation_required" if is_confirm else "denied",
+        matched_name=str(m.get("matched_name") or ""),
+        control_type=str(m.get("control_type") or ""),
+        automation_id=str(m.get("automation_id") or ""),
+        bbox_norm=list(m.get("bbox_norm") or [0, 0, 0, 0]),
+        error_code="confirmation_required" if is_confirm else "denied",
+        tier=dec.tier.value,
+        rule_id=dec.rule_id,
+        danger_category=dec.danger_category,
+        reason=dec.reason,
+        elapsed_ms=elapsed_ms,
+        last_uia=last_uia,
+    )
+
+
+async def execute_select_list_item(
+    spec: SelectListItemSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    native_select_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> SelectListItemOutcome:
+    """Selects, adds, or removes a ListItem/DataItem/TreeItem via COM UIA SelectionItemPattern with zero cursor movement."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return SelectListItemOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP before select_list_item.",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia = await ipc.request_uia(max_elements=80)
+    fg = uia.foreground if uia is not None else None
+    mon = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    pre_label = " ".join(p for p in (spec.target, spec.automation_id) if p).strip()
+    pre_dec = gatekeeper.evaluate(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        screen_uia=uia.elements if uia is not None else None,
+        target_text=pre_label,
+        session_id=session_id,
+    )
+    if pre_dec.verdict != GateVerdict.ALLOW:
+        return _select_list_decision_to_outcome(pre_dec, elapsed_ms=_ms(), last_uia=uia)
+
+    blocked_decision: dict[str, Any] = {}
+
+    def _post_match_audit(meta: dict[str, Any]) -> tuple[bool, str]:
+        if is_emergency_stopped():
+            blocked_decision["estop"] = True
+            return (False, "Blocked by EMERGENCY_STOP right before SelectionItemPattern.")
+        matched_name = str(meta.get("matched_name") or "")
+        matched_aid = str(meta.get("automation_id") or "")
+        matched_ct = str(meta.get("control_type") or "")
+        bbox = list(meta.get("bbox_norm") or [0, 0, 0, 0])
+        real_label = " ".join(p for p in (matched_name, matched_aid) if p).strip()
+        synth_el = UiaElementInfo(
+            name=matched_name,
+            control_type=matched_ct or "ListItem",
+            automation_id=matched_aid,
+            bbox_norm=(bbox[0], bbox[1], bbox[2], bbox[3]) if len(bbox) == 4 else (0, 0, 0, 0),
+            bbox_px=(0, 0, 0, 0),
+            is_enabled=bool(meta.get("is_enabled", True)),
+        )
+        post_dec = gatekeeper.evaluate(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=synth_el,
+            screen_uia=uia.elements if uia is not None else None,
+            target_text=real_label,
+            session_id=session_id,
+        )
+        if post_dec.verdict != GateVerdict.ALLOW:
+            blocked_decision["decision"] = post_dec
+            blocked_decision["meta"] = meta
+            return (False, post_dec.reason)
+        return (True, "")
+
+    hwnd = int(fg.hwnd) if fg is not None and int(fg.hwnd) > 0 else 0
+    selector = native_select_fn or _default_native_select_list_item
+    native_res = await asyncio.to_thread(
+        selector,
+        hwnd,
+        mon,
+        spec,
+        dry_run=not is_live,
+        pre_select_check=_post_match_audit,
+    )
+
+    if blocked_decision.get("estop"):
+        return SelectListItemOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP right before SelectionItemPattern.",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+            last_uia=uia,
+        )
+    if "decision" in blocked_decision:
+        return _select_list_decision_to_outcome(
+            blocked_decision["decision"],
+            elapsed_ms=_ms(),
+            last_uia=uia,
+            meta=blocked_decision.get("meta"),
+        )
+
+    if native_res is None:
+        return SelectListItemOutcome(
+            ok=False,
+            status="not_found",
+            error_code="control_not_found",
+            reason=f"No UIA list item matched target={spec.target!r}, control_type={spec.control_type!r}, automation_id={spec.automation_id!r}.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    ok_native = bool(native_res.get("ok"))
+    st = str(native_res.get("status") or ("selected" if ok_native else "select_failed"))
+    after_sel = native_res.get("after_selected")
+    desired_sel = spec.mode in ("select", "add")
+    if (
+        ok_native
+        and is_live
+        and spec.verify_selected
+        and st in ("selected", "added_to_selection", "removed_from_selection")
+        and after_sel is not None
+        and bool(after_sel) != desired_sel
+    ):
+        return SelectListItemOutcome(
+            ok=False,
+            status="selection_not_verified",
+            matched_name=str(native_res.get("matched_name") or ""),
+            control_type=str(native_res.get("control_type") or ""),
+            automation_id=str(native_res.get("automation_id") or ""),
+            bbox_norm=list(native_res.get("bbox_norm") or [0, 0, 0, 0]),
+            before_selected=native_res.get("before_selected"),
+            after_selected=bool(after_sel),
+            before_offscreen=native_res.get("before_offscreen"),
+            after_offscreen=native_res.get("after_offscreen"),
+            scrolled_into_view=bool(native_res.get("scrolled_into_view", False)),
+            changed=False,
+            cursor_moved=False,
+            error_code="selection_not_verified",
+            reason=f"SelectionItemPattern (mode={spec.mode}) completed but CurrentIsSelected={after_sel!r} != {desired_sel!r}.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    if ok_native and is_live and spec.post_delay_ms > 0:
+        await asyncio.sleep(spec.post_delay_ms / 1000.0)
+
+    return SelectListItemOutcome(
+        ok=ok_native,
+        status=st,
+        method=str(native_res.get("method") or "com_uia_selection_item_pattern"),
+        matched_name=str(native_res.get("matched_name") or ""),
+        control_type=str(native_res.get("control_type") or ""),
+        automation_id=str(native_res.get("automation_id") or ""),
+        bbox_norm=list(native_res.get("bbox_norm") or [0, 0, 0, 0]),
+        before_selected=native_res.get("before_selected"),
+        after_selected=after_sel,
+        before_offscreen=native_res.get("before_offscreen"),
+        after_offscreen=native_res.get("after_offscreen"),
+        scrolled_into_view=bool(native_res.get("scrolled_into_view", False)),
+        changed=bool(native_res.get("changed", False)),
+        cursor_moved=False,
+        error_code="" if ok_native else st,
+        reason=str(native_res.get("reason") or ""),
+        elapsed_ms=_ms(),
+        last_uia=uia,
+    )

@@ -32,6 +32,7 @@ from veripane_brain.control_invoke import (
     parse_focus_control_spec,
     parse_invoke_control_spec,
     parse_scroll_control_spec,
+    parse_select_list_item_spec,
     parse_set_value_spec,
 )
 from veripane_brain.control_state import (
@@ -106,6 +107,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "focus_control": parse_focus_control_spec,
     "set_value": parse_set_value_spec,
     "scroll_control": parse_scroll_control_spec,
+    "select_list_item": parse_select_list_item_spec,
     "scroll_until": parse_scroll_until_spec,
     "click_text": parse_click_text_spec,
     "hover_text": parse_hover_text_spec,

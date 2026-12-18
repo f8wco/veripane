@@ -3621,6 +3621,332 @@ def scroll_com_uia_control(
                 _com_release(p)
 
 
+_LIST_SELECT_CONTROL_TYPES = frozenset({"ListItem", "DataItem", "TreeItem", "TabItem"})
+
+
+def select_com_uia_list_item(
+    hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    target: str = "",
+    control_type: str = "",
+    automation_id: str = "",
+    match_mode: str = "contains",
+    compiled_regex: Any = None,
+    index: int = 0,
+    mode: str = "select",  # "select" | "add" | "remove"
+    scroll_into_view: bool = True,
+    skip_if_unchanged: bool = True,
+    dry_run: bool = False,
+    max_scan: int = 320,
+    pre_select_check: Any = None,
+) -> dict[str, Any] | None:
+    """Selects, adds, or removes a ListItem/DataItem/TreeItem via COM UIA `SelectionItemPattern` (`10010`)
+    with automatic `ScrollItemPattern::ScrollIntoView()` (`10017`) and ZERO physical cursor movement.
+
+    Vtable slots on `IUIAutomationSelectionItemPattern` (`{A8EFA66A-0FDA-421A-9194-38021F3578EA}`):
+    - slot 3: `Select()` (exclusive selection)
+    - slot 4: `AddToSelection()` (multi-select add)
+    - slot 5: `RemoveFromSelection()` (multi-select remove)
+    - slot 6: `CurrentIsSelected([out] BOOL*)`
+    """
+    if not IS_WINDOWS or int(hwnd) <= 0 or oleaut32 is None:
+        return None
+    ctx = _get_thread_uia()
+    if not ctx.ready or ctx._fn_elem_from_hwnd_cache is None:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p, limit: int = 240) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:limit]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    def _match_str(cand: str, needle: str) -> tuple[bool, bool]:
+        if not needle:
+            return (True, False)
+        c = cand.strip()
+        if not c:
+            return (False, False)
+        if match_mode == "regex":
+            ok = bool(compiled_regex is not None and compiled_regex.search(c))
+            return (ok, ok and c.lower() == needle.lower())
+        cl = c.lower()
+        nl = needle.lower()
+        if match_mode == "exact":
+            return (cl == nl, cl == nl)
+        return (nl in cl, cl == nl)
+
+    def _bbox_for(el_ptr: ctypes.c_void_p) -> tuple[list[int], list[int]]:
+        fn_rc = _bind_vfn(el_ptr, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)])
+        rc = RECT()
+        if (
+            monitor is not None
+            and fn_rc(el_ptr, ctypes.byref(rc)) >= 0
+            and (rc.right > rc.left)
+            and (rc.bottom > rc.top)
+        ):
+            x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
+            x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
+            return ([x1n, y1n, x2n, y2n], [(x1n + x2n) // 2, (y1n + y2n) // 2])
+        return ([0, 0, 0, 0], [0, 0])
+
+    try:
+        root = ctypes.c_void_p()
+        if (
+            ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(root)) < 0
+            or not root.value
+        ):
+            return None
+        ctx._bind_elem_fns(root)
+        to_release.append(root)
+
+        fn_find_all = _bind_vfn(
+            root, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        )
+
+        cond_use = ctx.cond
+        ct_filter = control_type.strip().lower()
+        if ct_filter:
+            ct_id = _CONTROL_TYPE_ID_BY_LOWER.get(ct_filter)
+            if ct_id is None:
+                return None
+            fn_cpc = _bind_vfn(ctx.uia, 23, ctypes.c_long, [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)])
+            var = _COM_VARIANT()
+            var.vt = 3  # VT_I4
+            var.lVal = ct_id
+            cond_ct = ctypes.c_void_p()
+            if fn_cpc(ctx.uia, _UIA_PROP_CONTROL_TYPE, var, ctypes.byref(cond_ct)) < 0 or not cond_ct.value:
+                return None
+            to_release.append(cond_ct)
+            cond_use = cond_ct
+
+        arr = ctypes.c_void_p()
+        if fn_find_all(root, _TREE_SCOPE_DESCENDANTS, cond_use, ctypes.byref(arr)) < 0 or not arr.value:
+            return None
+        to_release.append(arr)
+
+        fn_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+        fn_get = _bind_vfn(arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+        ln = ctypes.c_int(0)
+        if fn_len(arr, ctypes.byref(ln)) < 0 or ln.value <= 0:
+            return None
+
+        scan_lim = min(int(ln.value), max_scan)
+        aid_filter = automation_id.strip()
+        tgt_filter = target.strip()
+
+        ranked: list[tuple[tuple[int, int, int, int], ctypes.c_void_p, str, str, str, ctypes.c_void_p | None]] = []
+        for i in range(scan_lim):
+            el = ctypes.c_void_p()
+            if fn_get(arr, i, ctypes.byref(el)) < 0 or not el.value:
+                continue
+            to_release.append(el)
+            fn_ct = _bind_vfn(el, _VT_ELEM_CURRENT_CONTROL_TYPE, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+            fn_nm = _bind_vfn(el, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            fn_aid = _bind_vfn(el, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            ct_v = ctypes.c_int(0)
+            fn_ct(el, ctypes.byref(ct_v))
+            ct_name = _UIA_CONTROL_TYPES.get(int(ct_v.value), "Unknown")
+            nm = _read_cur_bstr(fn_nm, el, 200)
+            aid = _read_cur_bstr(fn_aid, el, 120)
+
+            exact_hit = False
+            if aid_filter:
+                ok_a, ex_a = _match_str(aid, aid_filter)
+                if not ok_a:
+                    continue
+                exact_hit = exact_hit or ex_a
+            if tgt_filter:
+                ok_n, ex_n = _match_str(nm, tgt_filter)
+                ok_a2, ex_a2 = _match_str(aid, tgt_filter)
+                if not (ok_n or ok_a2):
+                    continue
+                exact_hit = exact_hit or ex_n or ex_a2
+
+            fn_gp = _bind_vfn(
+                el, 14, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_GUID), ctypes.POINTER(ctypes.c_void_p)]
+            )
+            sp = ctypes.c_void_p()
+            has_sp = (
+                fn_gp(el, _UIA_PATTERN_SELECTION_ITEM, ctypes.byref(_IID_SELECTION_ITEM_PATTERN), ctypes.byref(sp)) >= 0
+                and bool(sp.value)
+            )
+            if has_sp:
+                to_release.append(sp)
+            rank = (
+                0 if exact_hit else 1,
+                0 if has_sp else 1,
+                0 if ct_name in _LIST_SELECT_CONTROL_TYPES else 1,
+                i,
+            )
+            ranked.append((rank, el, nm, aid, ct_name, sp if has_sp else None))
+
+        if not ranked or index >= len(ranked):
+            return None
+
+        ranked.sort(key=lambda item: item[0])
+        _, el, nm, aid, ct_name, sp = ranked[index]
+
+        fn_en = _bind_vfn(el, _VT_ELEM_CURRENT_IS_ENABLED, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_off = _bind_vfn(el, _VT_ELEM_CURRENT_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        en_v = wintypes.BOOL(1)
+        off_v = wintypes.BOOL(0)
+        fn_en(el, ctypes.byref(en_v))
+        fn_off(el, ctypes.byref(off_v))
+        is_enabled = bool(en_v.value)
+        before_offscreen = bool(off_v.value)
+        bbox_norm, center_norm = _bbox_for(el)
+
+        before_selected: bool | None = None
+        fn_is_sel: Any = None
+        if sp is not None and sp.value:
+            fn_is_sel = _bind_vfn(sp, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+            sel_b = wintypes.BOOL(0)
+            if fn_is_sel(sp, ctypes.byref(sel_b)) >= 0:
+                before_selected = bool(sel_b.value)
+
+        meta: dict[str, Any] = {
+            "matched_name": nm,
+            "control_type": ct_name,
+            "automation_id": aid,
+            "is_enabled": is_enabled,
+            "before_selected": before_selected,
+            "after_selected": before_selected,
+            "before_offscreen": before_offscreen,
+            "after_offscreen": before_offscreen,
+            "scrolled_into_view": False,
+            "bbox_norm": bbox_norm,
+            "center_norm": center_norm,
+            "matched_count": len(ranked),
+        }
+
+        # Mandatory post-match safety audit BEFORE any ScrollIntoView or Selection mutation!
+        if pre_select_check is not None:
+            allowed, deny_reason = pre_select_check(meta)
+            if not allowed:
+                return {
+                    **meta,
+                    "ok": False,
+                    "status": "blocked_by_pre_check",
+                    "method": "com_uia_selection_item_pattern",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "reason": deny_reason or "Blocked by pre-select safety audit.",
+                }
+
+        if not is_enabled:
+            return {
+                **meta,
+                "ok": False,
+                "status": "control_disabled",
+                "method": "com_uia_selection_item_pattern",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"Matched control {nm or aid!r} ({ct_name}) is disabled.",
+            }
+
+        if sp is None or not sp.value:
+            return {
+                **meta,
+                "ok": False,
+                "status": "pattern_unsupported",
+                "method": "com_uia_selection_item_pattern",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"Control {nm or aid!r} ({ct_name}) does not expose IUIAutomationSelectionItemPattern.",
+            }
+
+        desired_sel = mode in ("select", "add")
+        if skip_if_unchanged and before_selected is not None and before_selected == desired_sel:
+            if not (scroll_into_view and before_offscreen):
+                st_idem = "already_selected" if desired_sel else "already_unselected"
+                return {
+                    **meta,
+                    "ok": True,
+                    "status": st_idem,
+                    "method": "com_uia_selection_item_pattern",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "reason": f"Item {nm or aid!r} ({ct_name}) is already {'selected' if desired_sel else 'unselected'} (0 calls).",
+                }
+
+        if dry_run:
+            return {
+                **meta,
+                "ok": True,
+                "status": "dry_run",
+                "method": "com_uia_selection_item_pattern",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"[DRY-RUN] Would call SelectionItemPattern ({mode}) on {nm or aid!r} ({ct_name}) with zero cursor movement.",
+            }
+
+        scrolled_now = False
+        if scroll_into_view and before_offscreen:
+            fn_gp2 = _bind_vfn(
+                el, 14, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_GUID), ctypes.POINTER(ctypes.c_void_p)]
+            )
+            sip = ctypes.c_void_p()
+            if fn_gp2(el, _UIA_PATTERN_SCROLL_ITEM, ctypes.byref(_IID_SCROLL_ITEM_PATTERN), ctypes.byref(sip)) >= 0 and sip.value:
+                to_release.append(sip)
+                fn_siv = _bind_vfn(sip, 3, ctypes.c_long, [])
+                if fn_siv(sip) >= 0:
+                    scrolled_now = True
+
+        slot = 3 if mode == "select" else (4 if mode == "add" else 5)
+        fn_mut = _bind_vfn(sp, slot, ctypes.c_long, [])
+        hr = fn_mut(sp)
+        if hr < 0:
+            return {
+                **meta,
+                "ok": False,
+                "status": "select_failed",
+                "method": "com_uia_selection_item_pattern",
+                "scrolled_into_view": scrolled_now,
+                "cursor_moved": False,
+                "changed": False,
+                "hresult": int(hr),
+                "reason": f"SelectionItemPattern (mode={mode}) returned HRESULT 0x{hr & 0xFFFFFFFF:08X}.",
+            }
+
+        sel_after_b = wintypes.BOOL(0)
+        after_selected = desired_sel
+        if fn_is_sel is not None and fn_is_sel(sp, ctypes.byref(sel_after_b)) >= 0:
+            after_selected = bool(sel_after_b.value)
+        off_after_b = wintypes.BOOL(0)
+        fn_off(el, ctypes.byref(off_after_b))
+        after_bbox, after_center = _bbox_for(el)
+        meta["after_selected"] = after_selected
+        meta["after_offscreen"] = bool(off_after_b.value)
+        meta["scrolled_into_view"] = scrolled_now
+        meta["bbox_norm"] = after_bbox
+        meta["center_norm"] = after_center
+
+        st_ok = "selected" if mode == "select" else ("added_to_selection" if mode == "add" else "removed_from_selection")
+        return {
+            **meta,
+            "ok": True,
+            "status": st_ok,
+            "method": "com_uia_selection_item_pattern",
+            "cursor_moved": False,
+            "changed": (before_selected != after_selected) or scrolled_now,
+            "reason": f"{st_ok} {nm or aid!r} ({ct_name}) via COM UIA SelectionItemPattern (scrolled={scrolled_now}, zero cursor movement).",
+        }
+    except Exception as exc:
+        logger.debug("select_com_uia_list_item failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
 def query_com_uia_menu_bar_items(
     hwnd: int,
     monitor: MonitorInfo,

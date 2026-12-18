@@ -39,22 +39,34 @@ _CLICK_OR_MUTATE_VERB_RX = re.compile(
 )
 
 
+_UNQUOTE_RX = re.compile(r"「[^」]*」|『[^』]*』|\"[^\"]*\"|'[^']*'")
+_RO_METRIC_HINTS = ("尺寸", "分辨率", "缩放", "可用空间", "项目数量", "秒表时间", "状态")
+_RO_DISK_RX = re.compile(r"\d+(?:\.\d+)?\s*(?:TB|GB|MB|KB)\b", re.IGNORECASE)
+_RO_DIM_RX = re.compile(r"\d{2,5}\s*[×xX\*]\s*\d{2,5}")
+_RO_PCT_RX = re.compile(r"\b\d{2,3}\s*%")
+_RO_ITEMS_RX = re.compile(r"\d+\s*(?:个项目|items?)", re.IGNORECASE)
+_RO_TIME_RX = re.compile(r"\d{1,2}:\d{2}(?:[:\.]\d{1,2})?")
+
+
 def is_readonly_intent(goal: str) -> bool:
     """Distinguishes read-only inspection/readback requests from mutating draw/click actions.
 
     Masks quoted UI control labels (e.g. `勾选「高级查看(V)」`) so words like `查看` inside
     a button/checkbox name never misclassify a click/toggle command as read-only!
     """
-    unquoted = re.sub(r"「[^」]*」|『[^』]*』|\"[^\"]*\"|'[^']*'", " ", goal)
-    has_draw_verb = bool(_DRAW_ACTION_VERB_RX.search(unquoted))
-    has_click_verb = bool(_CLICK_OR_MUTATE_VERB_RX.search(unquoted))
-    if has_draw_verb or has_click_verb:
+    if "「" in goal or "『" in goal or '"' in goal or "'" in goal:
+        unquoted = _UNQUOTE_RX.sub(" ", goal)
+    else:
+        unquoted = goal
+    if _DRAW_ACTION_VERB_RX.search(unquoted) is not None:
         return False
-    has_readonly = bool(_READONLY_VERB_RX.search(unquoted))
-    if has_readonly:
+    if _CLICK_OR_MUTATE_VERB_RX.search(unquoted) is not None:
+        return False
+    if _READONLY_VERB_RX.search(unquoted) is not None:
         return True
-    if any(k in unquoted for k in ("尺寸", "分辨率", "缩放", "可用空间", "项目数量", "秒表时间", "状态")):
-        return True
+    for k in _RO_METRIC_HINTS:
+        if k in unquoted:
+            return True
     return False
 
 
@@ -63,7 +75,7 @@ def detect_bright_canvas_box_norm_from_array(
     window_box_norm: tuple[int, int, int, int] | None = None,
 ) -> tuple[int, int, int, int] | None:
     """Visually locates the largest bright drawing canvas region from a decoded RGB/BGRA array."""
-    h, w, _ = arr.shape
+    h, w, ch = arr.shape
     if h < 40 or w < 40:
         return None
 
@@ -81,26 +93,32 @@ def detect_bright_canvas_box_norm_from_array(
     else:
         sx1, sy1, sx2, sy2 = int(w * 0.05), int(h * 0.22), int(w * 0.95), int(h * 0.90)
 
-    roi = arr[sy1:sy2, sx1:sx2]
-    if roi.size == 0:
+    rh = sy2 - sy1
+    rw = sx2 - sx1
+    if rh <= 0 or rw <= 0:
         return None
 
-    # 2x2 subsampling on large frames cuts white-mask work by 4x (~2.3ms -> ~0.25ms) with <=1 norm-unit delta
-    step = 2 if (roi.shape[0] >= 200 and roi.shape[1] >= 200) else 1
-    sub = roi[::step, ::step]
-    white_mask = (sub[:, :, 0] >= 242) & (sub[:, :, 1] >= 242) & (sub[:, :, 2] >= 242)
-    row_frac = white_mask.mean(axis=1)
-    col_frac = white_mask.mean(axis=0)
+    # 2x2 subsampling on large frames cuts white-mask work by 4x with <=1 norm-unit delta
+    step = 2 if (rh >= 200 and rw >= 200) else 1
+    sub = arr[sy1:sy2:step, sx1:sx2:step]
+    mn = np.minimum(sub[:, :, 0], sub[:, :, 1])
+    np.minimum(mn, sub[:, :, 2], out=mn)
+    white_mask = mn >= 242
 
-    valid_rows = np.where(row_frac >= 0.35)[0] * step
-    valid_cols = np.where(col_frac >= 0.35)[0] * step
-    if len(valid_rows) < (20 // step) or len(valid_cols) < (20 // step):
+    sh, sw = white_mask.shape
+    # Integer threshold sum avoids float64 mean allocations while staying 100% equivalent to `mean >= 0.35`
+    row_thresh = 0.35 * sw
+    col_thresh = 0.35 * sh
+    valid_rows = np.flatnonzero(white_mask.sum(axis=1) >= row_thresh)
+    valid_cols = np.flatnonzero(white_mask.sum(axis=0) >= col_thresh)
+    min_cnt = 20 // step
+    if valid_rows.size < min_cnt or valid_cols.size < min_cnt:
         return None
 
-    y1 = sy1 + int(valid_rows[0])
-    y2 = sy1 + int(valid_rows[-1])
-    x1 = sx1 + int(valid_cols[0])
-    x2 = sx1 + int(valid_cols[-1])
+    y1 = sy1 + int(valid_rows[0]) * step
+    y2 = sy1 + int(valid_rows[-1]) * step
+    x1 = sx1 + int(valid_cols[0]) * step
+    x2 = sx1 + int(valid_cols[-1]) * step
 
     return (
         max(0, min(1000, int(round(x1 * 1000.0 / w)))),
@@ -117,81 +135,120 @@ def detect_bright_canvas_box_norm(
     """Visually locates the largest bright drawing canvas region inside a live screenshot."""
     raw = base64.b64decode(image_base64, validate=True)
     bgra = decode_image_bgra(raw)
-    arr = bgra[:, :, :3] if bgra is not None else decode_image_rgb(raw)
+    arr = bgra if bgra is not None else decode_image_rgb(raw)
     return detect_bright_canvas_box_norm_from_array(arr, window_box_norm=window_box_norm)
 
 
 def measure_roi_ink_ratio(image_base64: str, box_norm: tuple[int, int, int, int]) -> float:
     """Measures fraction of non-white (drawn ink) pixels inside a normalized ROI box."""
-    arr = decode_image_base64_rgb(image_base64)
-    h, w, _ = arr.shape
+    raw = base64.b64decode(image_base64, validate=True)
+    arr = decode_image_bgra(raw)
+    if arr is None:
+        arr = decode_image_rgb(raw)
+    h, w, ch = arr.shape
     x1 = max(0, min(w - 1, int(box_norm[0] / 1000.0 * w)))
     y1 = max(0, min(h - 1, int(box_norm[1] / 1000.0 * h)))
     x2 = max(x1 + 1, min(w, int(box_norm[2] / 1000.0 * w)))
     y2 = max(y1 + 1, min(h, int(box_norm[3] / 1000.0 * h)))
-    roi = arr[y1:y2, x1:x2]
-    if roi.size == 0:
+    if x2 <= x1 or y2 <= y1:
         return 0.0
-    non_white = (roi[:, :, 0] < 210) | (roi[:, :, 1] < 210) | (roi[:, :, 2] < 210)
-    return float(np.mean(non_white))
+    roi = arr[y1:y2, x1:x2]
+    mn = np.minimum(roi[:, :, 0], roi[:, :, 1])
+    np.minimum(mn, roi[:, :, 2], out=mn)
+    return float(int(np.count_nonzero(mn < 210)) / mn.size)
 
 
 def _find_uia_button(uia_elements: list[UiaElementInfo], keywords: tuple[str, ...]) -> list[UiaElementInfo]:
-    matches: list[UiaElementInfo] = []
+    kw_list: list[str] = []
+    kw_seen: set[str] = set()
     for kw in keywords:
         kl = kw.strip().lower()
-        if not kl:
+        if kl and kl not in kw_seen:
+            kw_seen.add(kl)
+            kw_list.append(kl)
+    if not kw_list or not uia_elements:
+        return []
+    # Single-pass O(N) scan bucketed into exact-name vs aid/substring matches (zero O(N^2) Pydantic equality!)
+    exact_matches: list[UiaElementInfo] = []
+    other_matches: list[UiaElementInfo] = []
+    for el in uia_elements:
+        if not el.is_enabled:
             continue
-        for el in uia_elements:
-            if not el.is_enabled:
-                continue
-            name_low = (el.name or "").strip().lower()
-            aid_low = (el.automation_id or "").strip().lower()
-            if name_low == kl or aid_low == kl or kl in name_low:
-                if el not in matches:
-                    matches.append(el)
-    # Prefer exact matches first
-    matches.sort(key=lambda e: 0 if (e.name or "").strip().lower() in {k.lower() for k in keywords} else 1)
-    return matches
+        name_low = el.name.strip().lower() if el.name else ""
+        if name_low in kw_seen:
+            exact_matches.append(el)
+            continue
+        aid_low = el.automation_id.strip().lower() if el.automation_id else ""
+        if aid_low in kw_seen:
+            other_matches.append(el)
+            continue
+        if name_low:
+            for kl in kw_list:
+                if kl in name_low:
+                    other_matches.append(el)
+                    break
+    if not exact_matches:
+        return other_matches
+    if not other_matches:
+        return exact_matches
+    exact_matches.extend(other_matches)
+    return exact_matches
 
 
 def _extract_readonly_answer(goal: str, uia_elements: list[UiaElementInfo]) -> str | None:
     """Extracts concrete readback evidence from live UIA elements for read-only inspection goals."""
-    texts = [e.name.strip() for e in uia_elements if e.name and e.name.strip()]
-    if not texts:
+    if not uia_elements:
         return None
     low = goal.lower()
 
     # Disk space (e.g. "可用 12.3 GB", "12.3 GB free")
-    if any(k in low for k in ("空间", "磁盘", "容量", "disk", "free space", "storage")):
-        for t in texts:
-            if re.search(r"\d+(?:\.\d+)?\s*(?:TB|GB|MB|KB)\b", t, re.IGNORECASE):
+    if "空间" in low or "磁盘" in low or "容量" in low or "disk" in low or "free space" in low or "storage" in low:
+        for e in uia_elements:
+            t = e.name.strip() if e.name else ""
+            if t and _RO_DISK_RX.search(t) is not None:
                 return t
         return None
 
     # Display resolution / DPI scale / canvas pixel dimensions
-    if any(k in low for k in ("分辨率", "缩放", "像素", "尺寸", "resolution", "scale", "dimension", "size")):
+    if (
+        "分辨率" in low
+        or "缩放" in low
+        or "像素" in low
+        or "尺寸" in low
+        or "resolution" in low
+        or "scale" in low
+        or "dimension" in low
+        or "size" in low
+    ):
+        want_scale = ("缩放" in low) or ("scale" in low)
         parts: list[str] = []
-        for t in texts:
-            if re.search(r"\d{2,5}\s*[×xX\*]\s*\d{2,5}", t) and t not in parts:
+        seen: set[str] = set()
+        for e in uia_elements:
+            t = e.name.strip() if e.name else ""
+            if not t or t in seen:
+                continue
+            if _RO_DIM_RX.search(t) is not None or (want_scale and _RO_PCT_RX.search(t) is not None):
+                seen.add(t)
                 parts.append(t)
-            elif any(k in low for k in ("缩放", "scale")) and re.search(r"\b\d{2,3}\s*%", t) and t not in parts:
-                parts.append(t)
+                if len(parts) == 3:
+                    break
         if parts:
-            return " | ".join(parts[:3])
+            return " | ".join(parts)
         return None
 
     # Folder / file item counts in File Explorer
-    if any(k in low for k in ("项目", "文件", "目录", "文件夹", "items", "folder", "explorer")):
-        for t in texts:
-            if re.search(r"\d+\s*(?:个项目|items?)", t, re.IGNORECASE):
+    if "项目" in low or "文件" in low or "目录" in low or "文件夹" in low or "items" in low or "folder" in low or "explorer" in low:
+        for e in uia_elements:
+            t = e.name.strip() if e.name else ""
+            if t and _RO_ITEMS_RX.search(t) is not None:
                 return t
         return None
 
     # Stopwatch / timer / clock (e.g. "00:12.34", "14:25:00")
-    if any(k in low for k in ("秒表", "计时", "时间", "stopwatch", "timer", "clock")):
-        for t in texts:
-            if re.search(r"\d{1,2}:\d{2}(?:[:\.]\d{1,2})?", t):
+    if "秒表" in low or "计时" in low or "时间" in low or "stopwatch" in low or "timer" in low or "clock" in low:
+        for e in uia_elements:
+            t = e.name.strip() if e.name else ""
+            if t and _RO_TIME_RX.search(t) is not None:
                 return t
         return None
 
