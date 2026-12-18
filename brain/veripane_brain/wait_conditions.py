@@ -178,9 +178,17 @@ def _text_matches(candidate: str, spec: WaitUntilSpec) -> bool:
         if spec.compiled_regex is None:
             return False
         return bool(spec.compiled_regex.search(cand))
+    low_c = cand.strip().lower()
+    low_v = spec.value.strip().lower()
     if spec.match_mode == "exact":
-        return cand.strip().lower() == spec.value.strip().lower()
-    return spec.value.lower() in cand.lower()
+        if low_c == low_v:
+            return True
+        ct = "".join(low_v.split())
+        return len(ct) >= 2 and "".join(low_c.split()) == ct
+    if low_v in low_c:
+        return True
+    ct = "".join(low_v.split())
+    return len(ct) >= 4 and ct in "".join(low_c.split())
 
 
 def _process_matches(fg: ForegroundWindowInfo | None, spec: WaitUntilSpec) -> bool:

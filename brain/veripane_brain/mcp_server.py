@@ -53,6 +53,7 @@ from veripane_brain.protocol import (
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.text_grounding import (
     ClickTextSpec,
+    DragTextSpec,
     HoverTextSpec,
     ReadTextSpec,
     ScrollUntilSpec,
@@ -60,11 +61,13 @@ from veripane_brain.text_grounding import (
     execute_read_text,
     execute_scroll_until,
     parse_click_text_spec,
+    parse_drag_text_spec,
     parse_hover_text_spec,
     parse_read_text_spec,
     parse_scroll_until_spec,
     parse_type_into_spec,
     resolve_click_text_target,
+    resolve_drag_text_targets,
     resolve_hover_text_target,
     resolve_type_into_target,
 )
@@ -229,6 +232,26 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "to_y": {"type": "integer", "minimum": 0, "maximum": 1000},
                 "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
                 "duration_ms": {"type": "integer", "minimum": 50, "maximum": 5000, "default": 250},
+            },
+        },
+        {
+            "title": "DragTextAction",
+            "type": "object",
+            "required": ["kind", "from_text"],
+            "properties": {
+                "kind": {"const": "drag_text"},
+                "from_text": {"type": "string", "minLength": 1, "description": "Visible start control/slider/item text to drag from."},
+                "to_text": {"type": "string", "default": "", "description": "Optional visible destination text to drag onto."},
+                "dx_norm": {"type": "integer", "minimum": -1000, "maximum": 1000, "default": 0, "description": "Optional relative horizontal offset in [0,1000] units."},
+                "dy_norm": {"type": "integer", "minimum": -1000, "maximum": 1000, "default": 0, "description": "Optional relative vertical offset in [0,1000] units."},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "from_index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "to_index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                "duration_ms": {"type": "integer", "minimum": 50, "maximum": 5000, "default": 250},
+                "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 2000},
+                "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
             },
         },
         {
@@ -1360,6 +1383,7 @@ class VeriPanePluginRuntime:
             | CloseWindowSpec
             | ClickTextSpec
             | HoverTextSpec
+            | DragTextSpec
             | TypeIntoSpec
             | ScrollUntilSpec
             | ReadTextSpec
@@ -1374,6 +1398,7 @@ class VeriPanePluginRuntime:
                 "close_window",
                 "click_text",
                 "hover_text",
+                "drag_text",
                 "type_into",
                 "scroll_until",
                 "read_text",
@@ -1394,6 +1419,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_click_text_spec(raw, index=idx))
                     elif kind_s == "hover_text":
                         parsed_actions.append(parse_hover_text_spec(raw, index=idx))
+                    elif kind_s == "drag_text":
+                        parsed_actions.append(parse_drag_text_spec(raw, index=idx))
                     elif kind_s == "type_into":
                         parsed_actions.append(parse_type_into_spec(raw, index=idx))
                     elif kind_s == "scroll_until":
@@ -1578,6 +1605,7 @@ class VeriPanePluginRuntime:
             CloseWindowSpec,
             ClickTextSpec,
             HoverTextSpec,
+            DragTextSpec,
             TypeIntoSpec,
             ScrollUntilSpec,
             ReadTextSpec,
@@ -2427,6 +2455,80 @@ class VeriPanePluginRuntime:
                 act = MoveAction(
                     x=ground_h.center_norm[0],
                     y=ground_h.center_norm[1],
+                )
+
+            if isinstance(act, DragTextSpec):
+                def _drag_text_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                ground_d = await resolve_drag_text_targets(
+                    act,
+                    ipc=ipc,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_drag_text_ocr,
+                )
+                if ground_d.last_uia is not None:
+                    uia = ground_d.last_uia
+                if not ground_d.matched:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "text_grounding"
+                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                    top_reason = ground_d.reason
+                    if ground_d.blocked_by_emergency_stop:
+                        blocked_count += 1
+                        top_status = "blocked_by_emergency_stop"
+                        top_error_code = "emergency_stop_active"
+                    else:
+                        top_status = "target_text_not_found"
+                        top_error_code = "drag_text_not_found"
+                    results.append(
+                        {
+                            "step": idx + 1,
+                            "action": raw,
+                            "ok": False,
+                            "executed": False,
+                            "blocked_by_emergency_stop": ground_d.blocked_by_emergency_stop,
+                            "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                            "message": ground_d.reason,
+                            "grounding": {
+                                "matched": False,
+                                "elapsed_ms": ground_d.elapsed_ms,
+                            },
+                            "verification": {
+                                "applicable": False,
+                                "ok": None,
+                                "status": "skipped",
+                                "skip_reason": top_error_code,
+                                "deviation_kind": "",
+                                "metrics": {},
+                            },
+                        }
+                    )
+                    break
+
+                resolved_text_meta = {
+                    "source": ground_d.from_source,
+                    "name": f"{ground_d.from_name} -> {ground_d.to_name}",
+                    "from_source": ground_d.from_source,
+                    "from_name": ground_d.from_name,
+                    "from_norm": list(ground_d.from_norm),
+                    "to_source": ground_d.to_source,
+                    "to_name": ground_d.to_name,
+                    "to_norm": list(ground_d.to_norm),
+                    "grounding_ms": ground_d.elapsed_ms,
+                }
+                act = DragAction(
+                    from_x=ground_d.from_norm[0],
+                    from_y=ground_d.from_norm[1],
+                    to_x=ground_d.to_norm[0],
+                    to_y=ground_d.to_norm[1],
+                    button=act.button,  # type: ignore[arg-type]
+                    duration_ms=act.duration_ms,
                 )
 
             if isinstance(act, ClickTextSpec):
@@ -3328,8 +3430,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/hover_text/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 10 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/hover_text/drag_text/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 11 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

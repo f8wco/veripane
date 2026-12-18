@@ -519,6 +519,11 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="Disable post-action visual verification on clicks/drags",
     )
+    p_run.add_argument(
+        "--trace-out",
+        default=None,
+        help="Optional path to export a self-contained offline HTML execution trace report",
+    )
     p_run.add_argument("--json", action="store_true", help="Output structured JSON report")
 
     p_mcp = sub.add_parser("mcp", help="Launch VeriPane MCP server (forwards remaining args)")
@@ -588,6 +593,17 @@ def main(argv: list[str] | None = None) -> int:
                 print(f"VeriPane Run [FAIL]: {exc}", file=sys.stderr)
             return 1
 
+        if args.trace_out:
+            from veripane_brain.trace_report import write_trace_report
+
+            trace_p = write_trace_report(
+                args.trace_out,
+                str(rep.get("playbook") or args.playbook),
+                rep,
+                live=bool(args.live),
+            )
+            rep["trace_report_path"] = str(trace_p)
+
         if args.json:
             print(json.dumps(rep, ensure_ascii=False, indent=2))
         else:
@@ -597,6 +613,8 @@ def main(argv: list[str] | None = None) -> int:
                 f"{rep.get('executed_count', 0)}/{rep.get('requested_count', 0)} steps, "
                 f"{rep.get('duration_ms', 0)} ms)"
             )
+            if rep.get("trace_report_path"):
+                print(f"  trace: {rep['trace_report_path']}")
             if rep.get("reason"):
                 print(f"  reason: {rep['reason']}")
         return 0 if rep.get("ok") else 1

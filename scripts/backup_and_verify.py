@@ -234,11 +234,20 @@ def create_and_verify_backup(
         json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
     )
 
-    # 5. Retention policy: keep latest `keep` own backup directories ONLY
+    # 5. Retention policy: keep latest `keep` own backup directories sorted CHRONOLOGICALLY
+    # (by trailing YYYYMMDD-HHMMSS timestamp, NEVER lexicographically by semver string!)
+    def _backup_sort_key(d: Path) -> tuple[str, float, str]:
+        m = re.search(r"(\d{8}-\d{6})$", d.name)
+        ts = m.group(1) if m else ""
+        return (ts, d.stat().st_mtime, d.name)
+
     own_backups = sorted(
-        d
-        for d in backup_root.iterdir()
-        if d.is_dir() and _BACKUP_DIR_RX.match(d.name) and (d / "BACKUP_MANIFEST.json").is_file()
+        (
+            d
+            for d in backup_root.iterdir()
+            if d.is_dir() and _BACKUP_DIR_RX.match(d.name) and (d / "BACKUP_MANIFEST.json").is_file()
+        ),
+        key=_backup_sort_key,
     )
     pruned: list[str] = []
     while len(own_backups) > keep:

@@ -75,6 +75,39 @@ class HoverTextSpec:
 
 
 @dataclass(frozen=True)
+class DragTextSpec:
+    from_text: str
+    to_text: str = ""
+    dx_norm: int = 0
+    dy_norm: int = 0
+    source: str = "auto"  # "auto" | "uia" | "ocr"
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    from_index: int = 0
+    to_index: int = 0
+    button: str = "left"
+    duration_ms: int = 250
+    timeout_ms: int = 2000
+    poll_ms: int = 60
+    from_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+    to_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class DragTextOutcome:
+    matched: bool
+    from_source: str = ""
+    from_name: str = ""
+    from_norm: tuple[int, int] = (0, 0)
+    to_source: str = ""
+    to_name: str = ""
+    to_norm: tuple[int, int] = (0, 0)
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    reason: str = ""
+    last_uia: Any = None
+
+
+@dataclass(frozen=True)
 class TypeIntoSpec:
     target: str
     text: str
@@ -342,7 +375,7 @@ def _matches_text(
     match_mode: str,
     compiled_regex: re.Pattern[str] | None,
 ) -> tuple[bool, bool]:
-    """Returns `(matched, is_exact)` for `candidate` against `needle`."""
+    """Returns `(matched, is_exact)` for `candidate` against `needle` (with OCR kerning-space tolerance)."""
     cand = (candidate or "").strip()
     if not cand:
         return (False, False)
@@ -354,9 +387,21 @@ def _matches_text(
     low_c = cand.lower()
     low_t = needle.lower()
     if match_mode == "exact":
-        return (low_c == low_t, low_c == low_t)
+        if low_c == low_t:
+            return (True, True)
+        cc = "".join(low_c.split())
+        ct = "".join(low_t.split())
+        if len(ct) >= 2 and cc == ct:
+            return (True, False)
+        return (False, False)
     if low_t in low_c:
         return (True, low_c == low_t)
+    # Real-world OCR kerning resilience (e.g. zh-Hans-CN WinRT OCR reading 'DRAG ITEM' as 'D RAG ITEM')
+    ct = "".join(low_t.split())
+    if len(ct) >= 4:
+        cc = "".join(low_c.split())
+        if ct in cc:
+            return (True, False)
     return (False, False)
 
 
@@ -1381,3 +1426,198 @@ async def resolve_hover_text_target(
     elif not out.blocked_by_emergency_stop:
         out.reason = out.reason.replace("click_text(", "hover_text(", 1)
     return out
+
+
+def parse_drag_text_spec(raw: dict[str, Any], *, index: int = 0) -> DragTextSpec:
+    """Strictly validates a `drag_text` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "from_text",
+        "to_text",
+        "dx_norm",
+        "dy_norm",
+        "source",
+        "match_mode",
+        "from_index",
+        "to_index",
+        "button",
+        "duration_ms",
+        "timeout_ms",
+        "poll_ms",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    from_text = raw.get("from_text")
+    if not isinstance(from_text, str) or not from_text.strip():
+        raise ValueError(f"Validation failed at '{prefix}.from_text': non-empty string required")
+
+    to_text_raw = raw.get("to_text", "")
+    if to_text_raw is None:
+        to_text_raw = ""
+    if not isinstance(to_text_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.to_text': string required")
+    to_text = to_text_raw.strip()
+
+    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
+        v = raw.get(name, default)
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(
+                f"Validation failed at '{prefix}.{name}': must be integer in [{lo}, {hi}], got {v!r}"
+            )
+        return int(v)
+
+    dx_norm = _check_int("dx_norm", 0, -1000, 1000)
+    dy_norm = _check_int("dy_norm", 0, -1000, 1000)
+    if not to_text and dx_norm == 0 and dy_norm == 0:
+        raise ValueError(
+            f"Validation failed at '{prefix}': provide either 'to_text' or non-zero 'dx_norm'/'dy_norm'"
+        )
+
+    source = raw.get("source", "auto")
+    if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
+        )
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+        )
+
+    button = raw.get("button", "left")
+    if not isinstance(button, str) or button not in VALID_BUTTONS:
+        raise ValueError(
+            f"Validation failed at '{prefix}.button': must be one of {sorted(VALID_BUTTONS)}, got {button!r}"
+        )
+
+    from_re: re.Pattern[str] | None = None
+    to_re: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        try:
+            from_re = re.compile(from_text, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.from_text': invalid regex ({exc})") from exc
+        if to_text:
+            try:
+                to_re = re.compile(to_text, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at '{prefix}.to_text': invalid regex ({exc})") from exc
+
+    return DragTextSpec(
+        from_text=from_text.strip(),
+        to_text=to_text,
+        dx_norm=dx_norm,
+        dy_norm=dy_norm,
+        source=source,
+        match_mode=match_mode,
+        from_index=_check_int("from_index", 0, 0, 50),
+        to_index=_check_int("to_index", 0, 0, 50),
+        button=button,
+        duration_ms=_check_int("duration_ms", 250, 50, 5000),
+        timeout_ms=_check_int("timeout_ms", 2000, 0, 15000),
+        poll_ms=_check_int("poll_ms", 60, 30, 500),
+        from_regex=from_re,
+        to_regex=to_re,
+    )
+
+
+async def resolve_drag_text_targets(
+    spec: DragTextSpec,
+    *,
+    ipc: Any,
+    is_emergency_stopped: Callable[[], bool],
+    ocr_fn: Callable[[str, int, Any], Any] | None = None,
+    max_uia: int = 80,
+) -> DragTextOutcome:
+    """Resolves start (`from_text`) and destination (`to_text` or `dx_norm`/`dy_norm`) for `drag_text`."""
+    t0 = time.perf_counter()
+    from_out = await resolve_click_text_target(
+        ClickTextSpec(
+            text=spec.from_text,
+            source=spec.source,
+            match_mode=spec.match_mode,
+            index=spec.from_index,
+            timeout_ms=spec.timeout_ms,
+            poll_ms=spec.poll_ms,
+            compiled_regex=spec.from_regex,
+        ),
+        ipc=ipc,
+        is_emergency_stopped=is_emergency_stopped,
+        ocr_fn=ocr_fn,
+        max_uia=max_uia,
+    )
+    if not from_out.matched:
+        return DragTextOutcome(
+            matched=False,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=from_out.blocked_by_emergency_stop,
+            reason=from_out.reason.replace("click_text(", "drag_text(from_text=", 1),
+            last_uia=from_out.last_uia,
+        )
+
+    fx, fy = from_out.center_norm
+    if spec.to_text:
+        to_out = await resolve_click_text_target(
+            ClickTextSpec(
+                text=spec.to_text,
+                source=spec.source,
+                match_mode=spec.match_mode,
+                index=spec.to_index,
+                timeout_ms=spec.timeout_ms,
+                poll_ms=spec.poll_ms,
+                compiled_regex=spec.to_regex,
+            ),
+            ipc=ipc,
+            is_emergency_stopped=is_emergency_stopped,
+            ocr_fn=ocr_fn,
+            max_uia=max_uia,
+        )
+        if not to_out.matched:
+            return DragTextOutcome(
+                matched=False,
+                from_source=from_out.source,
+                from_name=from_out.name,
+                from_norm=(fx, fy),
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                blocked_by_emergency_stop=to_out.blocked_by_emergency_stop,
+                reason=to_out.reason.replace("click_text(", "drag_text(to_text=", 1),
+                last_uia=to_out.last_uia or from_out.last_uia,
+            )
+        tx = max(0, min(1000, int(to_out.center_norm[0]) + spec.dx_norm))
+        ty = max(0, min(1000, int(to_out.center_norm[1]) + spec.dy_norm))
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        return DragTextOutcome(
+            matched=True,
+            from_source=from_out.source,
+            from_name=from_out.name,
+            from_norm=(fx, fy),
+            to_source=to_out.source,
+            to_name=to_out.name,
+            to_norm=(tx, ty),
+            elapsed_ms=elapsed,
+            reason=f"Resolved drag_text('{from_out.name}' {(fx, fy)} -> '{to_out.name}' {(tx, ty)}) in {elapsed:.1f} ms",
+            last_uia=to_out.last_uia or from_out.last_uia,
+        )
+
+    tx = max(0, min(1000, fx + spec.dx_norm))
+    ty = max(0, min(1000, fy + spec.dy_norm))
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+    return DragTextOutcome(
+        matched=True,
+        from_source=from_out.source,
+        from_name=from_out.name,
+        from_norm=(fx, fy),
+        to_source="relative_offset",
+        to_name=f"offset({spec.dx_norm:+d},{spec.dy_norm:+d})",
+        to_norm=(tx, ty),
+        elapsed_ms=elapsed,
+        reason=f"Resolved drag_text('{from_out.name}' {(fx, fy)} -> {(tx, ty)}) in {elapsed:.1f} ms",
+        last_uia=from_out.last_uia,
+    )

@@ -353,16 +353,43 @@ def _ensure_cap_dlls() -> tuple[Any, Any] | None:
         return (_CAP_USER32, _CAP_GDI32)
 
 
-def _extract_cta_ink_mask(r: np.ndarray, g: np.ndarray, b: np.ndarray) -> np.ndarray | None:
+def _expand_2x_bool(mask_2x: np.ndarray, h: int, w: int) -> np.ndarray:
+    """Expands a 2x-downsampled bool mask back to `(h, w)` in 4 strided copies (avoids double np.repeat)."""
+    out = np.empty((h, w), dtype=np.bool_)
+    h0 = (h + 1) // 2
+    w0 = (w + 1) // 2
+    h1 = h // 2
+    w1 = w // 2
+    out[0::2, 0::2] = mask_2x[:h0, :w0]
+    if w1:
+        out[0::2, 1::2] = mask_2x[:h0, :w1]
+    if h1:
+        out[1::2, 0::2] = mask_2x[:h1, :w0]
+        if w1:
+            out[1::2, 1::2] = mask_2x[:h1, :w1]
+    return out
+
+
+def _extract_cta_ink_mask(
+    r: np.ndarray,
+    g: np.ndarray,
+    b: np.ndarray,
+    *,
+    bgra_u32: np.ndarray | None = None,
+) -> np.ndarray | None:
     """Fast uint8 2x-downsampled separable dilation isolating white ink inside dark/colored buttons."""
     h, w = r.shape
     if h < 24 or w < 24:
         return None
+    # Subsample [::2, ::2] FIRST before luminance/chroma math (4x fewer pixels, 100% bit-exact!)
+    rs = r[::2, ::2]
+    gs = g[::2, ::2]
+    bs = b[::2, ::2]
     # Pure uint8 approx luminance: max 63+127+31+31 = 252 (zero int32 widening!)
-    lum = (r >> 2) + (g >> 1) + (g >> 3) + (b >> 3)
-    mx = np.maximum(np.maximum(r, g), b)
-    mn = np.minimum(np.minimum(r, g), b)
-    is_dark_s = ((lum < 165) | ((mx - mn) > 50))[::2, ::2]
+    lum = (rs >> 2) + (gs >> 1) + (gs >> 3) + (bs >> 3)
+    mx = np.maximum(np.maximum(rs, gs), bs)
+    mn = np.minimum(np.minimum(rs, gs), bs)
+    is_dark_s = (lum < 165) | ((mx - mn) > 50)
     if int(np.count_nonzero(is_dark_s)) < max(50, int(is_dark_s.size * 0.004)):
         return None
 
@@ -375,9 +402,23 @@ def _extract_cta_ink_mask(r: np.ndarray, g: np.ndarray, b: np.ndarray) -> np.nda
     if dw > 5:
         nd2[:, : dw - 5] |= nd[:, 5:]
         nd2[:, 5:] |= nd[:, : dw - 5]
-    near_full = np.repeat(np.repeat(nd2, 2, axis=0), 2, axis=1)[:h, :w]
+    near_full = _expand_2x_bool(nd2, h, w)
 
-    ink = (r > 205) & (g > 205) & (b > 205) & near_full
+    if bgra_u32 is not None:
+        # Bit-exact 32-bit SIMD coarse bright prefilter: v > 205 implies (v & 0xC0) == 0xC0 (>= 192)!
+        cand = near_full & ((bgra_u32 & np.uint32(0x00C0C0C0)) == np.uint32(0x00C0C0C0))
+        cand_cnt = int(np.count_nonzero(cand))
+        if cand_cnt < 30:
+            return None
+        if cand_cnt < (h * w // 3):
+            ok_sub = (r[cand] > 205) & (g[cand] > 205) & (b[cand] > 205)
+            if int(np.count_nonzero(ok_sub)) < 30:
+                return None
+            ink = np.zeros((h, w), dtype=np.bool_)
+            ink[cand] = ok_sub
+            return ink
+
+    ink = near_full & (r > 205) & (g > 205) & (b > 205)
     if int(np.count_nonzero(ink)) < 30:
         return None
     return ink
@@ -399,12 +440,18 @@ def extract_light_on_dark_cta_bgra(bgra: np.ndarray) -> np.ndarray | None:
     """Zero-swizzle BGRA counterpart of `extract_light_on_dark_cta_rgb` for direct GDI+ JPEG encode."""
     if bgra.ndim != 3 or bgra.shape[2] < 4:
         return None
-    ink = _extract_cta_ink_mask(bgra[:, :, 2], bgra[:, :, 1], bgra[:, :, 0])
+    h, w, _ = bgra.shape
+    bgra_u32 = (
+        bgra.view(np.uint32).reshape((h, w))
+        if bgra.shape[2] == 4 and bgra.flags.c_contiguous
+        else None
+    )
+    ink = _extract_cta_ink_mask(bgra[:, :, 2], bgra[:, :, 1], bgra[:, :, 0], bgra_u32=bgra_u32)
     if ink is None:
         return None
-    out = np.full((bgra.shape[0], bgra.shape[1], 4), 255, dtype=np.uint8)
-    out[ink] = (0, 0, 0, 255)
-    return out
+    out_u32 = np.full((h, w), np.uint32(0xFFFFFFFF), dtype=np.uint32)
+    out_u32[ink] = np.uint32(0xFF000000)
+    return out_u32.view(np.uint8).reshape((h, w, 4))
 
 
 def _box_is_on_dark_or_colored_bg(img: np.ndarray, local_box: tuple[int, int, int, int], *, is_bgra: bool = False) -> bool:
