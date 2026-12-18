@@ -1,0 +1,39 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 180" width="880" height="180">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0B1220"/>
+      <stop offset="55%" stop-color="#111C33"/>
+      <stop offset="100%" stop-color="#0A192F"/>
+    </linearGradient>
+    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#00D4FF"/>
+      <stop offset="100%" stop-color="#38BDF8"/>
+    </linearGradient>
+  </defs>
+  <rect width="880" height="180" rx="16" fill="url(#bg)"/>
+  <rect x="2" y="2" width="876" height="176" rx="14" fill="none" stroke="#1E3A5F" stroke-width="2"/>
+  <!-- Stylized reticle icon -->
+  <g transform="translate(52, 46)">
+    <rect x="0" y="0" width="88" height="88" rx="18" fill="#0F233F" stroke="#00D4FF" stroke-width="2.5"/>
+    <circle cx="44" cy="44" r="22" fill="none" stroke="#00D4FF" stroke-width="2.5" stroke-dasharray="10 6"/>
+    <circle cx="44" cy="44" r="7" fill="#00D4FF"/>
+    <line x1="44" y1="12" x2="44" y2="24" stroke="#38BDF8" stroke-width="2.5" stroke-linecap="round"/>
+    <line x1="44" y1="64" x2="44" y2="76" stroke="#38BDF8" stroke-width="2.5" stroke-linecap="round"/>
+    <line x1="12" y1="44" x2="24" y2="44" stroke="#38BDF8" stroke-width="2.5" stroke-linecap="round"/>
+    <line x1="64" y1="44" x2="76" y2="44" stroke="#38BDF8" stroke-width="2.5" stroke-linecap="round"/>
+  </g>
+  <!-- Title -->
+  <text x="164" y="84" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="42" font-weight="800" fill="#F8FAFC" letter-spacing="0.5">Skydive for Windows</text>
+  <text x="166" y="116" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" fill="#94A3B8">DXGI 19.5ms Capture · 7.2ms SendInput · UIA+Vision · 4-Tier Safety · MCP Plugin</text>
+  <!-- Metric pills -->
+  <g transform="translate(166, 132)" font-family="Consolas, Segoe UI, monospace" font-size="12" font-weight="700">
+    <rect x="0" y="0" width="128" height="24" rx="12" fill="#0C3547" stroke="#00D4FF" stroke-width="1"/>
+    <text x="64" y="16" text-anchor="middle" fill="#7DD3FC">26.9ms / step</text>
+    <rect x="138" y="0" width="128" height="24" rx="12" fill="#0F2E24" stroke="#34D399" stroke-width="1"/>
+    <text x="202" y="16" text-anchor="middle" fill="#6EE7B7">4.1ms E-Stop</text>
+    <rect x="276" y="0" width="142" height="24" rx="12" fill="#2A1F12" stroke="#F59E0B" stroke-width="1"/>
+    <text x="347" y="16" text-anchor="middle" fill="#FCD34D">138 KB Portable</text>
+    <rect x="428" y="0" width="150" height="24" rx="12" fill="#1E1B3A" stroke="#818CF8" stroke-width="1"/>
+    <text x="503" y="16" text-anchor="middle" fill="#C7D2FE">Smart App Ctrl OK</text>
+  </g>
+</svg>

@@ -47,6 +47,24 @@ from skydive_core_py.win32_types import (
 
 logger = logging.getLogger(__name__)
 
+# Request 1ms multimedia timer resolution on Windows so short SendInput holds don't quantize to 15.6ms ticks!
+if IS_WINDOWS:
+    try:
+        ctypes.WinDLL("winmm").timeBeginPeriod(1)
+    except Exception:
+        pass
+
+
+def _sleep_ms(ms: float) -> None:
+    """Accurate sub-10ms sleep (avoids 15.6ms Windows tick inflation while staying CPU-polite)."""
+    if ms <= 0:
+        return
+    target = time.perf_counter() + (ms / 1000.0)
+    if ms > 2.5:
+        time.sleep((ms - 1.5) / 1000.0)
+    while time.perf_counter() < target:
+        pass
+
 
 @dataclass(frozen=True)
 class ExecutionOutcome:
@@ -337,14 +355,14 @@ class InputExecutor:
             for i in range(action.clicks):
                 self._check_stop()
                 _send_mouse_abs(ax, ay)
-                time.sleep(0.012)
+                _sleep_ms(2.5)
                 self._check_stop()
                 _send_mouse_abs(ax, ay, down_f)
-                time.sleep(0.015)
+                _sleep_ms(3.5)
                 self._check_stop()
                 _send_mouse_abs(ax, ay, up_f)
                 if i + 1 < action.clicks:
-                    time.sleep(0.045)
+                    _sleep_ms(35.0)
             return f"clicked {action.button} x{action.clicks} at physical ({px},{py})"
 
         if isinstance(action, DragAction):
@@ -412,11 +430,11 @@ class InputExecutor:
                     raise _EmergencyAbort()
                 _send_key_vk(vk, key_up=False)
                 pressed.append(vk)
-                time.sleep(0.015)
-            time.sleep(0.025)
+                _sleep_ms(4.0)
+            _sleep_ms(6.0)
             for vk in reversed(pressed):
                 _send_key_vk(vk, key_up=True)
-                time.sleep(0.010)
+                _sleep_ms(3.0)
             return f"sent hotkey {action.keys}"
 
         if isinstance(action, KeyPressAction):
@@ -425,7 +443,7 @@ class InputExecutor:
             if vk is None:
                 raise ValueError(f"Unknown key: '{action.key}'")
             _send_key_vk(vk, key_up=False)
-            time.sleep(0.018)
+            _sleep_ms(4.0)
             _send_key_vk(vk, key_up=True)
             return f"pressed key '{action.key}'"
 

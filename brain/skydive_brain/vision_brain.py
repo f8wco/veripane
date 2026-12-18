@@ -32,14 +32,28 @@ _DRAW_ACTION_VERB_RX = re.compile(
 )
 
 
+_CLICK_OR_MUTATE_VERB_RX = re.compile(
+    r"(点击|按下|点一下|勾选|选中|切换|展开|打开并点击|输入|写入|填入|删除|拖动|填充|"
+    r"\bclick\b|\bpress\b|\btoggle\b|\bcheck\b|\bselect\b|\btype\b|\bfill\b|\bdrag\b)",
+    re.IGNORECASE,
+)
+
+
 def is_readonly_intent(goal: str) -> bool:
-    """Distinguishes read-only inspection/readback requests from mutating draw/click actions."""
-    has_readonly = bool(_READONLY_VERB_RX.search(goal))
-    has_draw_verb = bool(_DRAW_ACTION_VERB_RX.search(goal))
-    # Explicit read-only queries (e.g. "打开画图查看当前画布的像素尺寸，不保存") have NO draw verb!
-    if has_readonly and not has_draw_verb:
+    """Distinguishes read-only inspection/readback requests from mutating draw/click actions.
+
+    Masks quoted UI control labels (e.g. `勾选「高级查看(V)」`) so words like `查看` inside
+    a button/checkbox name never misclassify a click/toggle command as read-only!
+    """
+    unquoted = re.sub(r"「[^」]*」|『[^』]*』|\"[^\"]*\"|'[^']*'", " ", goal)
+    has_draw_verb = bool(_DRAW_ACTION_VERB_RX.search(unquoted))
+    has_click_verb = bool(_CLICK_OR_MUTATE_VERB_RX.search(unquoted))
+    if has_draw_verb or has_click_verb:
+        return False
+    has_readonly = bool(_READONLY_VERB_RX.search(unquoted))
+    if has_readonly:
         return True
-    if any(k in goal for k in ("尺寸", "分辨率", "可用空间", "秒表时间", "状态")) and not has_draw_verb:
+    if any(k in unquoted for k in ("尺寸", "分辨率", "缩放", "可用空间", "项目数量", "秒表时间", "状态")):
         return True
     return False
 
@@ -142,10 +156,22 @@ def _extract_readonly_answer(goal: str, uia_elements: list[UiaElementInfo]) -> s
                 return t
         return None
 
-    # Display resolution / canvas pixel dimensions (e.g. "1920 × 1080", "1152 x 648 px")
-    if any(k in low for k in ("分辨率", "像素", "尺寸", "resolution", "dimension", "size")):
+    # Display resolution / DPI scale / canvas pixel dimensions
+    if any(k in low for k in ("分辨率", "缩放", "像素", "尺寸", "resolution", "scale", "dimension", "size")):
+        parts: list[str] = []
         for t in texts:
-            if re.search(r"\d{2,5}\s*[×xX\*]\s*\d{2,5}", t):
+            if re.search(r"\d{2,5}\s*[×xX\*]\s*\d{2,5}", t) and t not in parts:
+                parts.append(t)
+            elif any(k in low for k in ("缩放", "scale")) and re.search(r"\b\d{2,3}\s*%", t) and t not in parts:
+                parts.append(t)
+        if parts:
+            return " | ".join(parts[:3])
+        return None
+
+    # Folder / file item counts in File Explorer
+    if any(k in low for k in ("项目", "文件", "目录", "文件夹", "items", "folder", "explorer")):
+        for t in texts:
+            if re.search(r"\d+\s*(?:个项目|items?)", t, re.IGNORECASE):
                 return t
         return None
 
@@ -193,6 +219,8 @@ def _plan_shape_strokes(
             ],
         )
     if any(k in low for k in ("方框", "正方形", "矩形", "square", "rectangle", "box")):
+        # Overlap each corner by +4 norm units so flood-fill NEVER leaks through 1px corner gaps!
+        ov = 4
         tl = (cx - rx, cy - ry)
         tr = (cx + rx, cy - ry)
         br = (cx + rx, cy + ry)
@@ -200,10 +228,10 @@ def _plan_shape_strokes(
         return (
             "rectangle",
             [
-                DragAction(from_x=tl[0], from_y=tl[1], to_x=tr[0], to_y=tr[1], duration_ms=160),
-                DragAction(from_x=tr[0], from_y=tr[1], to_x=br[0], to_y=br[1], duration_ms=160),
-                DragAction(from_x=br[0], from_y=br[1], to_x=bl[0], to_y=bl[1], duration_ms=160),
-                DragAction(from_x=bl[0], from_y=bl[1], to_x=tl[0], to_y=tl[1], duration_ms=160),
+                DragAction(from_x=tl[0] - ov, from_y=tl[1], to_x=tr[0] + ov, to_y=tr[1], duration_ms=160),
+                DragAction(from_x=tr[0], from_y=tr[1] - ov, to_x=br[0], to_y=br[1] + ov, duration_ms=160),
+                DragAction(from_x=br[0] + ov, from_y=br[1], to_x=bl[0] - ov, to_y=bl[1], duration_ms=160),
+                DragAction(from_x=bl[0], from_y=bl[1] + ov, to_x=tl[0], to_y=tl[1] - ov, duration_ms=160),
             ],
         )
     if any(k in low for k in ("菱形", "diamond")):
@@ -244,6 +272,8 @@ class LocalVisualGroundingAdapter(VisionModelAdapter):
         self._baseline_ink: float = 0.0
         self._drew_strokes: bool = False
         self._shape_name: str = ""
+        self._clicked_target: str = ""
+        self._before_uia_count: int = 0
         self.last_visual_evidence: dict = {}
 
     def reset_task_state(self) -> None:
@@ -252,6 +282,8 @@ class LocalVisualGroundingAdapter(VisionModelAdapter):
         self._baseline_ink = 0.0
         self._drew_strokes = False
         self._shape_name = ""
+        self._clicked_target = ""
+        self._before_uia_count = 0
         self.last_visual_evidence = {}
 
     async def plan_step(
@@ -346,6 +378,35 @@ class LocalVisualGroundingAdapter(VisionModelAdapter):
                 self.last_visual_evidence["detected_canvas_norm"] = list(canvas)
                 self.last_visual_evidence["baseline_ink_ratio"] = round(self._baseline_ink, 5)
 
+                actions_to_run: list = []
+                if shape_name == "rectangle":
+                    rect_btns = _find_uia_button(uia_elements, ("矩形", "rectangle"))
+                    if rect_btns:
+                        # Prefer the Button control in Shapes gallery (exact name "矩形" / "Rectangle")
+                        btn = next((b for b in rect_btns if b.control_type == "Button"), rect_btns[0])
+                        rx_b, ry_b = btn.center_norm
+                        cx = (canvas[0] + canvas[2]) // 2
+                        cy = (canvas[1] + canvas[3]) // 2
+                        hrx = max(25, min(95, (canvas[2] - canvas[0]) // 4))
+                        hry = max(25, min(95, (canvas[3] - canvas[1]) // 4))
+                        actions_to_run = [
+                            ClickAction(x=rx_b, y=ry_b),
+                            DragAction(
+                                from_x=cx - hrx,
+                                from_y=cy - hry,
+                                to_x=cx + hrx,
+                                to_y=cy + hry,
+                                duration_ms=220,
+                            ),
+                            ClickAction(
+                                x=max(canvas[0] + 10, cx - hrx - 28),
+                                y=max(canvas[1] + 10, cy - hry - 28),
+                            ),
+                        ]
+                        self.last_visual_evidence["used_native_shape_tool"] = btn.name
+                if not actions_to_run:
+                    actions_to_run = list(stroke_actions)
+
                 ann = [
                     OverlayAnnotation(
                         kind="box",
@@ -355,11 +416,11 @@ class LocalVisualGroundingAdapter(VisionModelAdapter):
                     )
                 ]
                 return PlannedStep(
-                    thought=f"Visually segmented canvas at {list(canvas)}; drawing {shape_name} ({len(stroke_actions)} stroke(s))",
+                    thought=f"Visually segmented canvas at {list(canvas)}; drawing {shape_name} ({len(actions_to_run)} action(s))",
                     confidence=0.93,
                     target_text="Canvas",
                     annotations=ann,
-                    actions=[] if mode == "guide" else stroke_actions,
+                    actions=[] if mode == "guide" else actions_to_run,
                 )
 
             # Verify visually on the updated live frame that NEW ink actually appeared!
@@ -415,16 +476,28 @@ class LocalVisualGroundingAdapter(VisionModelAdapter):
 
         # 4. Generic UIA button/control click (Chinese optional whitespace & quotes supported!)
         m = re.search(
-            r"(?:click|press|点击|按下|点一下)\s*['\"「『]?([^'\"」』,，。]+?)['\"」』]?(?:按钮|控件)?$",
+            r"(?:click|press|toggle|check|select|点击|按下|点一下|勾选|选中|切换|展开)\s*['\"「『]?([^'\"」』,，。]+?)['\"」』]?(?:按钮|控件|复选框|选项)?$",
             goal.strip(),
             flags=re.IGNORECASE,
         )
         if m:
             target = m.group(1).strip()
+            if self._clicked_target == target and history:
+                after_count = len(uia_elements)
+                return PlannedStep(
+                    thought=f"Completed UIA click on {target!r} (UIA elements: {self._before_uia_count} -> {after_count})",
+                    confidence=0.95,
+                    done=True,
+                    status="done",
+                    readback_value=f"clicked={target}, uia_elements={self._before_uia_count}->{after_count}",
+                    done_summary=f"Clicked UIA control {target!r} (UIA count {self._before_uia_count} -> {after_count})",
+                )
             matches = _find_uia_button(uia_elements, (target,))
             if matches:
                 el = matches[0]
                 cx, cy = el.center_norm
+                self._clicked_target = target
+                self._before_uia_count = len(uia_elements)
                 return PlannedStep(
                     thought=f"Located live UIA control [{el.control_type}] {el.name!r} at ({cx},{cy})",
                     confidence=0.95,

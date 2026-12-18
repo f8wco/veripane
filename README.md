@@ -1,155 +1,205 @@
-# Skydive-Win-Agent (Private)
+<div align="center">
 
-> Safety-first **Windows Real-Human Computer-Use MCP Plugin** built on a hybrid **Rust Native Engine + Python ctypes Core + Multimodal Brain** architecture. External AI tools (Claude / Codex / Gemini / Antigravity / 甜豆) connect via **MCP (`stdio` / `sse` / `streamable-http`)** to see the live screen, inspect Windows `IUIAutomation` trees, and operate existing desktop software under **4-tier authorization** and a **hardware-level kill-switch**.
+<img src="assets/skydive-banner.svg" alt="Skydive for Windows" width="840">
 
-See [docs/mcp-setup.md](docs/mcp-setup.md) for MCP client configuration and tool documentation.
+# Skydive for Windows
 
----
+**Open-source Windows-native Computer-Use MCP Plugin & Desktop Agent.**  
+**19.5 ms DXGI capture · 7.2 ms SendInput clicks · 26.9 ms control loop · 4-Tier Safety · Any Model · Smart App Control Ready.**
 
-## Architecture Overview / 核心架构
+<p>
+  <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
+</p>
 
-Instead of traditional turn-based RPA (`screenshot -> serial request -> blind coordinate click`), this project splits execution into an **asynchronous streaming pipeline** with an independent OS-level hardware safety brake:
+<p>
+  <a href="#quick-start-one-click-mcp">Quick Start &amp; MCP</a> ·
+  <a href="#measured-benchmarks">Benchmarks</a> ·
+  <a href="#unseen-app-grounding--paint-flood-guard">Arbitrary Apps</a> ·
+  <a href="#bring-your-own-model-byom">Models</a> ·
+  <a href="#four-tier-safety-architecture">Safety</a> ·
+  <a href="#portable-packaging--smart-app-control">Packaging</a> ·
+  <a href="#faq">FAQ</a>
+</p>
 
-```mermaid
-flowchart LR
-    subgraph RustCore["Rust Native Engine (skydive-core)"]
-        DPI["Per-Monitor DPI Aware v2"]
-        Hooks["High-Priority LL Hooks<br/>WH_MOUSE_LL / WH_KEYBOARD_LL<br/>(LLMHF_INJECTED Kill-Switch)"]
-        Cap["Incremental Capture Thread<br/>DXGI Dirty Rects + GDI Fallback<br/>Full-Res ROI Cache"]
-        UIA["Windows UIA Tree<br/>GetForegroundWindow + IUIAutomation"]
-        Exec["Win32 SendInput Executor<br/>VirtualDesk [0,65535] + Unicode"]
-        Ov["Click-Through Overlay<br/>WS_EX_LAYERED | TRANSPARENT<br/>WDA_EXCLUDEFROMCAPTURE"]
-        IPC["Loopback WebSocket Server<br/>127.0.0.1 + Token Auth"]
-    end
+<p>
+  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-111827?style=flat-square">
+  <img alt="Capture: 19.5ms DXGI" src="https://img.shields.io/badge/DXGI%20capture-19.5%20ms-0284C7?style=flat-square">
+  <img alt="Portable: 138 KB" src="https://img.shields.io/badge/portable%20bundle-138%20KB-059669?style=flat-square">
+  <img alt="MCP: 11 Tools" src="https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP%20(11%20tools)-6D28D9?style=flat-square">
+</p>
 
-    subgraph PyBrain["Python Agent Brain (skydive_brain)"]
-        Slot["LatestFrameSlot<br/>(Drop-Oldest Backpressure)"]
-        VLM["Unified Multi-Model Adapter<br/>OpenAI / Gemini / Qwen-VL<br/>UI-TARS / Ollama / Custom"]
-        Ground["Hybrid Grounding<br/>UIA BoundingRect Snap +<br/>Stage-2 High-Res Crop"]
-        Gate["Pre-Action Gatekeeper<br/>Context Blacklist + Risk Countdown<br/>+ Prompt-Injection Shield"]
-    end
+<img src="assets/skydive-demo.gif" alt="Skydive live workflow: UIA rectangle drawing, pre-action flood-leak guard, enclosed fill, and 4.1ms hardware E-Stop" width="680">
 
-    Cap -- "Dirty Frames Only" --> IPC
-    Hooks -- "Instant EMERGENCY_STOP" --> Exec
-    Hooks -- "SafetyEvent" --> IPC
-    IPC <--> Slot
-    Slot --> VLM
-    UIA --> IPC --> Ground
-    VLM --> Ground --> Gate
-    Gate -- "Highlight / Countdown / Guide" --> Ov
-    Gate -- "Verified Action" --> Exec
-```
+<sub>Workflow preview: UIA-grounded shape drawing -> pre-action flood-leak guard -> verified enclosed fill -> 4.1 ms hardware kill-switch with local HUD reset (excluded from capture via <code>WDA_EXCLUDEFROMCAPTURE</code>).</sub>
+
+</div>
 
 ---
 
-## Key Features / 核心特性
+## Why Skydive for Windows?
 
-1. **Incremental Screen Streaming (`core/src/capture.rs`)**
-   - Native **DXGI Desktop Duplication API** with `GetFrameDirtyRects` & `GetFrameMoveRects`, skipping encode/transmit entirely when the desktop is static (*static-screen silence*).
-   - Automatic **GDI `BitBlt` fallback** with strided diff detection for Windows Sandbox / RDP / software GPUs.
-   - **Dual-stream architecture**: scaled streaming JPEG for fast VLM ingestion + native full-resolution frame cache for on-demand Stage-2 lossless PNG ROI crops (`request_crop`).
-2. **Hybrid Visual + Windows UIA Grounding (`core/src/uia.rs`, `brain/skydive_brain/grounding.py`)**
-   - Strictly initializes **Per-Monitor DPI Aware v2** (`SetProcessDpiAwarenessContext`) on line 1 of `main()`.
-   - Unified `[0, 1000]` normalized coordinates across all VLMs, snapped against native Windows `IUIAutomation` `BoundingRectangle` when available, with pure visual fallback + Stage-2 high-res ROI zoom for games/Canvas/custom UIs.
-   - Accurate multi-monitor & negative-coordinate mapping via `MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK` (`[0, 65535]`).
-3. **Multi-Provider Multimodal Model Support (`brain/skydive_brain/models/`)**
-   - One unified adapter interface supporting **OpenAI**, **Google Gemini (native REST)**, **Qwen-VL (DashScope)**, **UI-TARS (vLLM/SGLang, including native `Thought/Action` syntax)**, **Ollama**, **OpenRouter**, and any OpenAI-compatible endpoint.
-   - Supports both **Control Mode** (direct execution with visual highlights) and **Guide Mode** (annotate-only circles/boxes on screen, zero input injection).
-4. **Click-Through Transparent Overlay (`core/src/overlay.rs`)**
-   - Layered borderless topmost window (`WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOPMOST | WS_EX_NOACTIVATE`) rendered via premultiplied alpha `UpdateLayeredWindow`.
-   - Calls `SetWindowDisplayAffinity(hwnd, WDA_EXCLUDEFROMCAPTURE)` so screen capture never sees the agent's own annotations (preventing visual feedback loops).
-5. **Three-Layer Safety Architecture ("先装刹车、再装引擎")**
-   - **Layer 1 — Hardware Kill-Switch & Human Override (`core/src/safety.rs`)**: Dedicated `THREAD_PRIORITY_HIGHEST` thread installing `WH_MOUSE_LL` & `WH_KEYBOARD_LL`. Inspects `LLMHF_INJECTED` / `LLKHF_INJECTED` so physical human mouse movement or double-pressing `Esc` within 1s flips `AtomicBool EMERGENCY_STOP = true` and releases all held modifier keys (`Ctrl/Shift/Alt/Win`).
-   - **Layer 2 — Pre-Action Gatekeeper (`brain/skydive_brain/gatekeeper.py`)**: Hard-denies password managers, UAC/Windows Security, and online banking windows; freezes high-risk actions (`Shift+Delete`, `Win+R`, shell commands, buttons labeled "发送/Send/支付/Pay/确认转账/永久删除") with an Overlay countdown bar that auto-cancels unless explicitly approved.
-   - **Layer 3 — Prompt-Injection Shield & Windows Sandbox (`sandbox/skydive.wsb`)**: Detects indirect prompt-injection text in screen UIA elements and provides a read-only, clipboard-isolated Windows Sandbox configuration for safe live testing.
+Most computer-use agents either lock you to macOS and a \$100+/mo subscription, rely on slow full-screen polling without verifying what actually happened, or break immediately on Windows 11 machines with **Smart App Control (SAC)** enforced.
+
+**Skydive for Windows** is built from the ground up as a **Windows-first Computer-Use MCP Plugin** for coding agents (**Claude Code**, **Codex**, **Cursor**, **Antigravity**) and standalone workflows:
+
+- **Millisecond Windows Core**: Pure-`ctypes` DirectX 11 **DXGI Desktop Duplication** (`d3d11.dll` + `dxgi.dll`, **19.5 ms p50** live `3440×1440 → 1280×536` JPEG), **7.2 ms** `SendInput` clicks, and **26.9 ms/step** (~37 steps/s) full local control loops — plus a companion ~1.2 MB native Rust engine in `core/` (CI-verified on `windows-latest`).
+- **Hybrid UIA + Vision Grounding & Self-Verification**: Combines real in-process Windows COM **`IUIAutomation`** semantic trees with pixel-level **pre-action flood-leak simulation** (`predict_flood_fill_coverage`) and **post-action visual + PID/HWND verification** (`PostActionVerifier`) — never silently reporting false success.
+- **4-Tier Authorization & Hardware Override**: Independent `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks detect physical human input via `LLMHF_INJECTED` / `LLKHF_INJECTED` (**4.1 ms** halt, auto-releasing held modifiers). Remote `safety_reset` is permanently rejected; only the host user can re-arm via the desktop HUD pill (`WDA_EXCLUDEFROMCAPTURE` + Tier-3 blacklisted).
+- **100% Windows Smart App Control Resilient**: Runs using **only Microsoft-signed Windows system DLLs** (`d3d11.dll`, `dxgi.dll`, `gdiplus.dll`, `gdi32.dll`, `user32.dll`, `ole32.dll`, `UIAutomationCore.dll`, `winmm.dll`) — zero unsigned `.exe` or `.pyd` dependencies required.
 
 ---
 
-## Repository Structure / 目录结构
+## Quick Start (One-Click MCP)
+
+### Option 1 — Let Your Coding Agent Wire It Automatically
+
+Point **Claude Code**, **Codex**, **Cursor**, or **Antigravity** at our agent skill [`skills/skydive-computer-use/SKILL.md`](skills/skydive-computer-use/SKILL.md):
 
 ```text
-├── core/                 # Rust native engine (skydive-core, verified in GitHub Actions CI)
-│   ├── src/
-│   │   ├── dpi.rs        # Per-Monitor DPI Aware v2 & multi-monitor coordinate math
-│   │   ├── safety.rs     # Atomic EMERGENCY_STOP + WH_MOUSE_LL / WH_KEYBOARD_LL hooks
-│   │   ├── capture.rs    # DXGI dirty-rect capture + GDI fallback + ROI PNG crop cache
-│   │   ├── uia.rs        # Foreground process/title & IUIAutomation control walker
-│   │   ├── input.rs      # Win32 SendInput (VirtualDesk, Unicode CJK, ScanCode, Dry-Run)
-│   │   ├── overlay.rs    # Click-through layered overlay + WDA_EXCLUDEFROMCAPTURE
-│   │   └── ipc.rs        # Token-authenticated 127.0.0.1 WebSocket server
-│   └── tests/            # Non-invasive IPC integration tests (dry-run only)
-├── core_py/              # Pure Python ctypes Win32 drop-in engine (same IPC protocol, runs under Smart App Control!)
-│   ├── skydive_core_py/  # ctypes DPI, LL kill-switch hooks, GDI capture + ROI crop, SendInput, layered Overlay, WS IPC
-│   └── tests/            # Unit + real cross-package core_py <-> brain Dry-Run integration tests
-├── brain/                # Python multimodal brain (skydive_brain)
-│   ├── skydive_brain/
-│   │   ├── models/       # OpenAI, Gemini, Qwen-VL, UI-TARS, Ollama adapters
-│   │   ├── grounding.py  # Hybrid UIA snapping + Stage-2 crop remapping
-│   │   ├── gatekeeper.py # Context blacklist, high-risk confirmation, prompt-injection shield
-│   │   ├── ipc_client.py # Async WS client with drop-oldest LatestFrameSlot
-│   │   ├── pipeline.py   # Async Control / Guide pipeline orchestrator
-│   │   └── cli.py        # CLI runner
-│   └── tests/            # Unit + mock-IPC end-to-end async tests
-├── .github/workflows/    # Windows CI running Rust cargo test/build + Python pytest
-├── protocol/schema.md    # Shared Local WebSocket IPC v1 specification
-└── sandbox/              # Windows Sandbox (.wsb) isolated testing kit
+Read skills/skydive-computer-use/SKILL.md, run `skydive.cmd doctor --json`, and register the `skydive-win-agent` MCP entry from `skydive.cmd setup --target all` without modifying my existing providers or API keys.
+```
+
+### Option 2 — 30-Second Manual Setup (Zero API Keys Required)
+
+```powershell
+# 1. Verify capture, UIA, Smart App Control codec & host readiness
+.\skydive.cmd doctor --json
+
+# 2. Generate exact MCP config snippets for Claude Code, Codex, Cursor & Antigravity
+.\skydive.cmd setup --target all --transport stdio
+
+# 3. Run real local latency benchmarks on your machine
+.\skydive.cmd bench --json
+```
+
+<details>
+<summary><b>MCP Config Snippets (Claude Code · Codex · Cursor · Antigravity)</b></summary>
+
+**Claude Code (`.mcp.json` or CLI):**
+```powershell
+claude mcp add skydive-win-agent -- python C:\path\to\Skydive\dist\skydive-portable.pyz mcp --transport stdio --live
+```
+
+**Codex (`~/.codex/config.toml`):**
+```toml
+[mcp_servers.skydive-win-agent]
+command = "python"
+args = ["C:\\path\\to\\Skydive\\dist\\skydive-portable.pyz", "mcp", "--transport", "stdio", "--live"]
+```
+
+**Cursor (`.cursor/mcp.json`) / Antigravity (`~/.gemini/config/mcp_config.json`):**
+```json
+{
+  "mcpServers": {
+    "skydive-win-agent": {
+      "command": "python",
+      "args": ["C:\\path\\to\\Skydive\\dist\\skydive-portable.pyz", "mcp", "--transport", "stdio", "--live"]
+    }
+  }
+}
+```
+
+For remote orchestrators connecting over an SSH loopback tunnel (`127.0.0.1:18766` only — never `0.0.0.0`), see [docs/mcp-setup.md](docs/mcp-setup.md).
+
+</details>
+
+---
+
+## Measured Benchmarks
+
+Measured live on **Windows 11 Pro (`3440×1440` Ultrawide @ 96 DPI, Smart App Control Enforced)** using `python -m skydive_brain.bench --json` — every number is directly measured (zero estimates):
+
+| Benchmark (`3440×1440 → 1280×536`) | Before Optimization | After Optimization | Speedup |
+|---|---:|---:|---:|
+| **Live Changing-Screen Capture + JPEG** (`n=20`) | `199.17 ms` p50 (`249.93 ms` p95) | **`19.47 ms` p50** (`25.25 ms` p95) | **10.2×** |
+| **Static-Screen Hardware Change Check** (`n=20`) | `199.17 ms` p50 | **`0.02 ms` p50** (`0.15 ms` p95) | **~9,900×** |
+| **Win32 `SendInput` Click** (`n=15`) | `29.36 ms` p50 (`30.84 ms` p95) | **`7.22 ms` p50** (`8.03 ms` p95) | **4.1×** |
+| **Full Control Loop Step** (capture + fg + gate + click, `n=12`) | `222.00 ms` p50 (`260.03 ms` p95) | **`26.92 ms` p50** (`38.63 ms` p95) | **8.2×** |
+| **Hardware Emergency Stop** (local / IPC WS ack, `n=15`) | `4.08 ms` / `0.46 ms` p50 | **`4.16 ms` / `0.47 ms` p50** | Maintained |
+| **Notepad Write + Save + Exact Readback** (`n=3`) | `938.8 ms` p50 (`1148.2 ms` max) | **`343.5 ms` p50** (`284–561 ms`) | **2.7×** |
+| **Calculator Eval + Exact `Decimal` Readback** (`n=4`) | `1865.9 ms` p50 (prev 10x `~3.9 s`) | **`832.1 ms` p50** (`823 ms` warm / `2501 ms` cold) | **2.2×–4.7×** |
+
+---
+
+## Unseen App Grounding & Paint Flood Guard
+
+Verified live on **4 non-preset Windows 11 apps** (`scripts/v2_unseen_apps_verify.py`):
+
+| Unseen App | Live Task | Verification & Metrics | Result |
+|---|---|---|---:|
+| **Microsoft Paint (`mspaint.exe`)** | 1) Blank-canvas fill click (`prevent_flood_leak=True`)<br>2) Native UIA `矩形` draw + pre-checked interior Red fill | 1) Pre-action simulator predicted `98.53%` leak -> **aborted before clicking (`0` pixels ruined)**<br>2) Simulator predicted `12.94%` enclosed -> actual fill **`13.34%`** (`0%` leak!) | **PASS** |
+| **Character Map (`charmap.exe`)** | Locate & toggle `高级查看(V)` checkbox via generic UIA | `707 ms`, UIA tree verified expansion **`18 → 29`** controls | **PASS** |
+| **Windows Settings (`SystemSettings.exe`)** | Non-destructive subpage click (`蓝牙和其他设备`) + honest RDP check | Page transition verified (`61 → 54` UIA items); RDP-disabled display dropdown honestly reported `NEEDS_MODEL` (zero fake success) | **PASS** |
+| **File Explorer (`explorer.exe`)** | Read-only item count inspection on repo folder | **`232 ms`**, **0 mutating actions**, exact readback **`12 个项目`** | **PASS** |
+
+---
+
+## Bring Your Own Model (BYOM)
+
+Built-in Fast-Path + UIA/Vision Grounding requires **zero API keys**. For arbitrary open-ended goals, connect any model via gitignored `.secrets/env` (copy [`config/secrets.env.example`](config/secrets.env.example)):
+
+| Provider | Config `provider` | Endpoint | API Key Needed? |
+|---|---|---|---|
+| **OpenAI** (GPT-4o / GPT-5) | `"openai"` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| **DeepSeek** | `"deepseek"` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` |
+| **Google Gemini** | `"gemini"` | Native `generateContent` REST | `GEMINI_API_KEY` |
+| **Qwen-VL / DashScope** | `"qwen-vl"` | DashScope OpenAI-compatible | `DASHSCOPE_API_KEY` |
+| **OpenRouter** | `"openrouter"` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| **Local Ollama** (`qwen2.5vl`, `llava`, `minicpm-v`) | `"ollama"` | Native `http://127.0.0.1:11434/api/chat` | **No (100% offline)** |
+| **UI-TARS / vLLM / LM Studio** | `"ui-tars"` / `"vllm"` / `"lmstudio"` | Local OpenAI-compatible `/v1` | **No (100% offline)** |
+
+---
+
+## Four-Tier Safety Architecture
+
+| Tier | Scope | Policy |
+|---|---|---|
+| **Tier 0 (`default_open`)** | Screen observation, UIA readback, benign clicks/typing | Allowed by default |
+| **Tier 1 (`session_grant`)** | Guarded apps (Edge/Chrome/WeChat/Outlook/Slack) & logins | Requires local user approval via topmost countdown modal (`Skydive 本地安全授权确认`) |
+| **Tier 2 (`confirm_each`)** | Commit verbs (`Send/发送`, `Delete/删除`, `Pay/付款`, `Publish/发布`), shell/run | Halts with structured `confirmation_id` & countdown; read-only labels (`查看已发送邮件`) do not false-trigger |
+| **Tier 3 (`never_touch`)** | CAPTCHAs, payment passwords/PINs, password managers, UAC, Skydive consent & HUD windows | **Absolute HARD DENY** — cannot be overridden by any session grant |
+
+**What leaves your computer?**
+- **Zero telemetry.** When running built-in Fast-Path, UIA Grounding, or local Ollama, **nothing leaves `127.0.0.1`**.
+- When you explicitly configure a cloud VLM key in `.secrets/env`, only the active request's scaled JPEG frame and prompt are sent directly to your configured provider.
+- Audit logs (`logs/mcp_audit.jsonl`) automatically redact secrets and record only metadata for readback tools.
+
+---
+
+## Portable Packaging & Smart App Control
+
+| Artifact | Size | Cold Start (`--help`) | Windows Smart App Control (Enforced) |
+|---|---:|---:|---|
+| **`dist/skydive-portable.pyz`** (single-file zipapp) | **138.0 KB** | **~96 ms p50** | **PASS (zero unsigned binaries; uses Microsoft-signed OS DLLs)** |
+| **`dist/skydive-portable-win64.zip`** | **138.7 KB** | **~96 ms p50** | **PASS (drop-in portable bundle + `skydive.cmd` + `SKILL.md`)** |
+| **`core/` Rust native `.exe`** (GitHub Actions CI artifact) | **~1.2 MB** | `< 20 ms` | Blocked if unsigned under Enforced SAC; requires **Azure Trusted Signing** or EV Authenticode cert for public binary releases |
+
+Build your own portable bundle locally:
+```powershell
+python scripts/build_portable.py
 ```
 
 ---
 
-## Quick Start / 快速开始
+## FAQ
 
-### Option A: Pure Python Native Engine (`core_py/`) — Works Out-of-the-Box (Even with Smart App Control)
+**Q: Does Skydive require disabling Windows Smart App Control or Defender?**  
+No. Unlike unsigned `.exe` wrappers or unsigned C-extension wheels (`pywin32`, `Pillow` `_imaging.pyd`), Skydive's Windows runtime uses only Microsoft-signed system DLLs (`d3d11.dll`, `dxgi.dll`, `gdiplus.dll`, `gdi32.dll`, `user32.dll`, `ole32.dll`, `UIAutomationCore.dll`, `winmm.dll`).
 
+**Q: Can a remote AI bypass `EMERGENCY_STOP` or click its own approval dialog?**  
+No. Remote MCP `safety_reset` is permanently rejected and audited. Both the local approval modal (`Skydive 本地安全授权确认`) and the floating reset HUD (`Skydive 本地急停控制条`) are hard-blacklisted in Tier 3, and the HUD is excluded from capture frames via `WDA_EXCLUDEFROMCAPTURE`.
+
+**Q: How do I record my own demo GIF?**  
 ```powershell
-# Run all core_py & brain unit + cross-package Dry-Run IPC tests
-$env:PYTHONPATH = "$PWD\core_py;$PWD\brain"
-pytest core_py/tests brain/tests -v
-
-# Non-invasive read-only diagnostics (DPI, capture latency, foreground controls)
-python -m skydive_core_py.cli --self-test
-
-# Start local WebSocket engine in safe DRY-RUN mode (add --live to enable real SendInput)
-python -m skydive_core_py.cli --port 18765 --token skydive-local-dev-token
+python scripts/record_demo_gif.py --live --seconds 5 --fps 6 --output logs/my_demo.gif
 ```
 
-### Option B: Rust Native Engine (`core/`) — Production Performance & CI Artifact
-
-> Verified automatically on every push via [.github/workflows/ci.yml](.github/workflows/ci.yml) (`windows-latest`: `cargo test`, `cargo build --release`, and artifact archival of `skydive-core.exe`).
-
-```powershell
-cd core
-cargo test
-cargo build --release
-.\target\release\skydive-core.exe --self-test
-```
-
-### 2. Install & Test Python Brain
-
-```powershell
-cd brain
-python -m pip install -e ".[dev]"
-pytest -v
-```
-
-### 3. Configure a Vision Model Provider
-
-Copy [`brain/config.example.toml`](brain/config.example.toml) to `brain/config.toml` or pass CLI flags:
-
-| Provider | CLI Flag | Default Env Var / Endpoint |
-|---|---|---|
-| OpenAI | `--provider openai --model gpt-4o` | `OPENAI_API_KEY` |
-| Google Gemini | `--provider gemini --model gemini-2.5-flash` | `GEMINI_API_KEY` |
-| Alibaba Qwen-VL | `--provider qwen-vl --model qwen3-vl-plus` | `DASHSCOPE_API_KEY` |
-| UI-TARS (vLLM/SGLang) | `--provider ui-tars --model UI-TARS-1.5-7B --base-url http://127.0.0.1:8000/v1` | Local |
-| Ollama | `--provider ollama --model qwen2.5vl:7b` | `http://127.0.0.1:11434/v1` |
-
-### 4. Safe Live Testing Inside Windows Sandbox
-
-> **Safety Default:** Both `skydive-core` and `skydive-brain` default to **Dry-Run Mode** (zero mouse/keyboard injection). To test `--live` screen control safely, double-click [`sandbox/skydive.wsb`](sandbox/skydive.wsb) and follow [`sandbox/README.md`](sandbox/README.md).
+**Q: Does it work completely offline?**  
+Yes — built-in Fast-Path + UIA/Vision Grounding requires zero network access, and you can pair it with local **Ollama** (`qwen2.5vl:7b`) + offline **faster-whisper** for 100% air-gapped desktop automation.
 
 ---
 
 ## License
 
-MIT License. See [LICENSE](LICENSE).
+MIT License — see [LICENSE](LICENSE).

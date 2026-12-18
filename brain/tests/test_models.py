@@ -6,6 +6,7 @@ import pytest
 from skydive_brain.config import ModelConfig
 from skydive_brain.models.factory import create_model_adapter
 from skydive_brain.models.gemini import GeminiNativeAdapter
+from skydive_brain.models.ollama import OllamaNativeAdapter
 from skydive_brain.models.openai_compat import OpenAICompatibleAdapter
 from skydive_brain.models.prompts import parse_crop_refinement, parse_planned_step
 from skydive_brain.protocol import (
@@ -20,15 +21,22 @@ from skydive_brain.protocol import (
 def test_factory_selects_expected_adapters_and_defaults():
     for provider, expected_url_part in [
         ("openai", "api.openai.com"),
+        ("deepseek", "api.deepseek.com"),
         ("qwen-vl", "dashscope.aliyuncs.com"),
         ("ui-tars", "127.0.0.1:8000"),
-        ("ollama", "127.0.0.1:11434"),
         ("openrouter", "openrouter.ai"),
     ]:
         cfg = ModelConfig(provider=provider, model="test-model")
         adapter = create_model_adapter(cfg)
         assert isinstance(adapter, OpenAICompatibleAdapter)
         assert expected_url_part in cfg.resolved_base_url()
+
+    ollama_cfg = ModelConfig(provider="ollama", model="qwen2.5vl:7b")
+    assert isinstance(create_model_adapter(ollama_cfg), OllamaNativeAdapter)
+    assert "127.0.0.1:11434" in ollama_cfg.resolved_base_url()
+
+    ollama_v1_cfg = ModelConfig(provider="ollama", model="qwen2.5vl:7b", base_url="http://127.0.0.1:11434/v1")
+    assert isinstance(create_model_adapter(ollama_v1_cfg), OpenAICompatibleAdapter)
 
     gem_cfg = ModelConfig(provider="gemini", model="gemini-2.5-flash", api_key="test-key")
     gem_adapter = create_model_adapter(gem_cfg)

@@ -7,13 +7,18 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from skydive_brain.secrets import load_local_secrets
+
 
 ProviderName = Literal[
     "openai",
+    "deepseek",
     "gemini",
     "qwen-vl",
     "ui-tars",
     "ollama",
+    "lmstudio",
+    "vllm",
     "openrouter",
     "custom",
 ]
@@ -44,12 +49,16 @@ class ModelConfig(BaseModel):
     def resolved_api_key(self) -> str:
         if self.api_key:
             return self.api_key
+        load_local_secrets()
         env_map = {
             "openai": ["OPENAI_API_KEY", "SKYDIVE_API_KEY"],
+            "deepseek": ["DEEPSEEK_API_KEY", "SKYDIVE_API_KEY"],
             "gemini": ["GEMINI_API_KEY", "GOOGLE_API_KEY", "SKYDIVE_API_KEY"],
             "qwen-vl": ["DASHSCOPE_API_KEY", "QWEN_API_KEY", "SKYDIVE_API_KEY"],
             "ui-tars": ["UITARS_API_KEY", "OPENAI_API_KEY", "SKYDIVE_API_KEY"],
             "ollama": ["OLLAMA_API_KEY"],
+            "lmstudio": ["LMSTUDIO_API_KEY", "OPENAI_API_KEY"],
+            "vllm": ["VLLM_API_KEY", "OPENAI_API_KEY"],
             "openrouter": ["OPENROUTER_API_KEY", "SKYDIVE_API_KEY"],
             "custom": ["SKYDIVE_API_KEY", "OPENAI_API_KEY"],
         }
@@ -57,19 +66,23 @@ class ModelConfig(BaseModel):
             val = os.getenv(key_name, "").strip()
             if val:
                 return val
-        if self.provider in ("ollama", "ui-tars"):
+        if self.provider in ("ollama", "ui-tars", "lmstudio", "vllm"):
             return "local-no-key"
         return ""
 
     def resolved_base_url(self) -> str:
         if self.base_url:
             return self.base_url.rstrip("/")
+        ollama_host = os.getenv("OLLAMA_HOST", "http://127.0.0.1:11434").strip().rstrip("/")
         defaults = {
             "openai": "https://api.openai.com/v1",
+            "deepseek": "https://api.deepseek.com/v1",
             "gemini": "https://generativelanguage.googleapis.com/v1beta",
             "qwen-vl": "https://dashscope.aliyuncs.com/compatible-mode/v1",
             "ui-tars": "http://127.0.0.1:8000/v1",
-            "ollama": "http://127.0.0.1:11434/v1",
+            "ollama": ollama_host,
+            "lmstudio": "http://127.0.0.1:1234/v1",
+            "vllm": "http://127.0.0.1:8000/v1",
             "openrouter": "https://openrouter.ai/api/v1",
             "custom": "http://127.0.0.1:8000/v1",
         }
@@ -108,6 +121,7 @@ class BrainConfig(BaseModel):
 
     @classmethod
     def load(cls, path: str | Path | None = None) -> "BrainConfig":
+        load_local_secrets()
         data: dict = {}
         if path is not None:
             cfg_path = Path(path)

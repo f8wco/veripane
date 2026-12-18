@@ -24,6 +24,7 @@ github_token.txt
 **/.secrets
 **/.secrets/**
 secrets.*
+!config/secrets.env.example
 *.secret
 *.key
 *.pem

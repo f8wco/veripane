@@ -402,8 +402,8 @@ def _walk_com_uia_tree(hwnd: int, monitor: MonitorInfo, max_elements: int) -> li
         to_release.append(root)
 
         visited = 0
-        max_visited = max_elements * 10
-        max_depth = 10
+        max_visited = max_elements * 14
+        max_depth = 16
 
         while queue and len(result) < max_elements and visited < max_visited:
             elem, depth = queue.popleft()

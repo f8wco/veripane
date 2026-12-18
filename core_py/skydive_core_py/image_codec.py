@@ -41,6 +41,7 @@ _ole32: Any = None
 _kernel32: Any = None
 
 _PIXEL_FORMAT_32BPP_ARGB = 0x0026200A
+_PIXEL_FORMAT_32BPP_RGB = 0x00022009
 _GMEM_MOVEABLE = 0x0002
 _IMAGE_LOCK_MODE_READ = 1
 
@@ -383,6 +384,52 @@ def _decode_gdiplus(raw_bytes: bytes) -> np.ndarray:
         if bmp.value:
             _gdiplus.GdipDisposeImage(bmp)
         _release_com(stream)
+
+
+def encode_jpeg_bgra(bgra: np.ndarray, quality: int = 80) -> bytes:
+    """Zero-shuffle JPEG encoder directly from contiguous HxWx4 BGRA/BGRX buffers (~2.5ms on Windows GDI+)."""
+    arr = np.ascontiguousarray(bgra, dtype=np.uint8)
+    if arr.ndim != 3 or arr.shape[2] != 4:
+        raise ValueError(f"Expected HxWx4 BGRA array, got shape {arr.shape}")
+    h, w, _ = arr.shape
+    q = max(10, min(100, int(quality)))
+    if _ensure_gdiplus():
+        bmp = ctypes.c_void_p()
+        stream = ctypes.c_void_p()
+        try:
+            st = _gdiplus.GdipCreateBitmapFromScan0(
+                w, h, w * 4, _PIXEL_FORMAT_32BPP_RGB, arr.ctypes.data, ctypes.byref(bmp)
+            )
+            if st != 0 or not bmp.value:
+                raise RuntimeError(f"GdipCreateBitmapFromScan0 failed (status={st})")
+            if _ole32.CreateStreamOnHGlobal(None, True, ctypes.byref(stream)) != 0 or not stream.value:
+                raise RuntimeError("CreateStreamOnHGlobal failed")
+            qv = wintypes.ULONG(q)
+            ep = _EncoderParameters(
+                1,
+                (_EncoderParameter(_ENCODER_QUALITY, 1, 4, ctypes.addressof(qv)),),
+            )
+            st_save = _gdiplus.GdipSaveImageToStream(
+                bmp, stream, ctypes.byref(_CLSID_JPEG), ctypes.byref(ep)
+            )
+            if st_save != 0:
+                raise RuntimeError(f"GdipSaveImageToStream(jpeg) failed (status={st_save})")
+            hglob = wintypes.HGLOBAL()
+            if _ole32.GetHGlobalFromStream(stream, ctypes.byref(hglob)) != 0:
+                raise RuntimeError("GetHGlobalFromStream failed")
+            sz = _kernel32.GlobalSize(hglob)
+            ptr = _kernel32.GlobalLock(hglob)
+            if not ptr or sz <= 0:
+                raise RuntimeError("GlobalLock returned empty buffer")
+            try:
+                return ctypes.string_at(ptr, sz)
+            finally:
+                _kernel32.GlobalUnlock(hglob)
+        finally:
+            if bmp.value:
+                _gdiplus.GdipDisposeImage(bmp)
+            _release_com(stream)
+    return encode_jpeg_rgb(arr[:, :, [2, 1, 0]], quality=q)
 
 
 def encode_jpeg_rgb(rgb: Any, quality: int = 80) -> bytes:

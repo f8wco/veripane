@@ -1,0 +1,203 @@
+<div align="center">
+
+<img src="assets/skydive-banner.svg" alt="Skydive for Windows" width="840">
+
+# Skydive for Windows
+
+**面向 Windows 10/11 的开源原生控屏 MCP 插件与桌面智能体。**  
+**19.5 ms DXGI 截屏 · 7.2 ms SendInput 点击 · 26.9 ms 完整控制环 · 四级安全授权 · 任意模型 · 原生兼容智能应用控制。**
+
+<p>
+  <a href="README.md">English</a> | <strong>简体中文</strong>
+</p>
+
+<p>
+  <a href="#快速开始一键接入-mcp">一键接入 MCP</a> ·
+  <a href="#实测性能基准">性能基准</a> ·
+  <a href="#任意软件定位与画图防漏填">任意软件实测</a> ·
+  <a href="#任意模型接入byom">任意模型</a> ·
+  <a href="#四级安全架构与隐私边界">安全架构</a> ·
+  <a href="#免安装打包与智能应用控制">打包方案</a> ·
+  <a href="#常见问题-faq">FAQ</a>
+</p>
+
+<p>
+  <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square">
+  <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-111827?style=flat-square">
+  <img alt="Capture: 19.5ms DXGI" src="https://img.shields.io/badge/DXGI%20截屏-19.5%20ms-0284C7?style=flat-square">
+  <img alt="Portable: 138 KB" src="https://img.shields.io/badge/免安装单文件-138%20KB-059669?style=flat-square">
+  <img alt="MCP: 11 Tools" src="https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP%20(11%20工具)-6D28D9?style=flat-square">
+</p>
+
+<img src="assets/skydive-demo.gif" alt="Skydive 演示：UIA 矩形绘制、动作前防漏填校验、封闭区域精确填充与 4.1ms 硬件急停" width="680">
+
+<sub>演示流程：UIA 原生矩形绘制 → 动作前连通域防漏填拦截 → 封闭图形内部精确填充 → 4.1 ms 硬件级急停与本机悬浮复位条（通过 <code>WDA_EXCLUDEFROMCAPTURE</code> 彻底排除出截屏画面）。</sub>
+
+</div>
+
+---
+
+## 为什么做 Skydive for Windows？
+
+市面上很多桌面控屏 Agent 要么仅支持 macOS 且订阅高昂，要么靠慢速轮询盲点坐标、不核对动作后果，或者在开启 **Windows 11 智能应用控制（Smart App Control）** 的电脑上直接被拦截报错。
+
+**Skydive for Windows** 专为外部编码智能体（**Claude Code / Codex / Cursor / Antigravity / 甜豆**）与本机桌面自动化打造：
+
+- **毫秒级 Windows 底层引擎**：纯 `ctypes` 直调 DirectX 11 **DXGI Desktop Duplication**（`d3d11.dll` + `dxgi.dll`，3440×1440 带鱼屏实时截屏+JPEG 仅 **19.5 ms p50**）、**7.2 ms** `SendInput` 点击、**26.9 ms/步**（~37 步/秒）完整本地控制环；同时保留 `core/` 目录 ~1.2 MB 原生 Rust 引擎（GitHub Actions `windows-latest` CI 验证）。
+- **UIA 语义树 + 视觉混合定位与动作前后双自查**：进程内 COM **`IUIAutomation`** 遍历结合 **动作前连通域防漏填模拟（`predict_flood_fill_coverage`）** 与 **动作后视觉+PID/HWND 校验（`PostActionVerifier`）**，杜绝假成功与画布漏满。
+- **四级安全授权与硬件急停**：独立线程挂载 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 钩子，通过 `LLMHF_INJECTED` / `LLKHF_INJECTED` 精准区分人手介入与 AI 注入（**4.1 ms** 熔断并释放修饰键）；远程 `safety_reset` 永久拒绝，仅本机用户可通过桌面悬浮条确认复位。
+- **原生免疫 Windows 智能应用控制（SAC）**：全链路只调用微软签名系统 DLL（`d3d11.dll`、`dxgi.dll`、`gdiplus.dll`、`gdi32.dll`、`user32.dll`、`ole32.dll`、`UIAutomationCore.dll`、`winmm.dll`），**无需关闭智能应用控制**，不依赖未签名 `.pyd` 或 `.exe`。
+
+---
+
+## 快速开始（一键接入 MCP）
+
+### 方式一：让你的编码 AI 自己完成安装与接线
+
+把下面这句话发给 **Claude Code / Codex / Cursor / Antigravity**（直接读取 [`skills/skydive-computer-use/SKILL.md`](skills/skydive-computer-use/SKILL.md)）：
+
+```text
+阅读 skills/skydive-computer-use/SKILL.md，运行 skydive.cmd doctor --json 检查环境，再按 skydive.cmd setup --target all 的输出把 skydive-win-agent 接入我的 MCP 配置，不要改动我现有的模型供应商和环境变量。
+```
+
+### 方式二：30 秒手动自检与配置生成（零 API Key 可用）
+
+```powershell
+# 1. 检查 DXGI 截屏、COM UIA、GDI+ SAC 编解码与模型就绪状态
+.\skydive.cmd doctor --json
+
+# 2. 一键打印 Claude Code / Codex / Cursor / Antigravity 四端 MCP 配置片段
+.\skydive.cmd setup --target all --transport stdio
+
+# 3. 在本机跑一遍真实性能基准测试
+.\skydive.cmd bench --json
+```
+
+<details>
+<summary><b>各客户端 MCP 配置示例（Claude Code · Codex · Cursor · Antigravity）</b></summary>
+
+**Claude Code（一行命令或 `.mcp.json`）：**
+```powershell
+claude mcp add skydive-win-agent -- python C:\path\to\Skydive\dist\skydive-portable.pyz mcp --transport stdio --live
+```
+
+**Codex（`~/.codex/config.toml`）：**
+```toml
+[mcp_servers.skydive-win-agent]
+command = "python"
+args = ["C:\\path\\to\\Skydive\\dist\\skydive-portable.pyz", "mcp", "--transport", "stdio", "--live"]
+```
+
+**Cursor（`.cursor/mcp.json`）/ Antigravity（`~/.gemini/config/mcp_config.json`）：**
+```json
+{
+  "mcpServers": {
+    "skydive-win-agent": {
+      "command": "python",
+      "args": ["C:\\path\\to\\Skydive\\dist\\skydive-portable.pyz", "mcp", "--transport", "stdio", "--live"]
+    }
+  }
+}
+```
+
+如需通过 SSH 本地隧道使用 Streamable HTTP（严格只绑 `127.0.0.1:18766`，严禁公网暴露），详见 [docs/mcp-setup.md](docs/mcp-setup.md)。
+
+</details>
+
+---
+
+## 实测性能基准
+
+实测环境：**Windows 11 Pro（`3440×1440` 带鱼屏 @ 96 DPI，开启智能应用控制）**，全部数字由 `python -m skydive_brain.bench --json` 真机实测产生（无估算）：
+
+| 测试项（`3440×1440 → 1280×536`） | 优化前实测 | 优化后实测 | 提速倍率 |
+|---|---:|---:|---:|
+| **动态画面实时截屏 + JPEG 编码**（`n=20`） | `199.17 ms` p50（p95 `249.93 ms`） | **`19.47 ms` p50**（p95 `25.25 ms`） | **10.2×** |
+| **静止画面硬件变化检测**（`n=20`） | `199.17 ms` p50 | **`0.02 ms` p50**（p95 `0.15 ms`） | **~9,900×** |
+| **Win32 `SendInput` 真机点击**（`n=15`） | `29.36 ms` p50（p95 `30.84 ms`） | **`7.22 ms` p50**（p95 `8.03 ms`） | **4.1×** |
+| **完整控制环单步**（截屏+前台+闸门+点击，`n=12`） | `222.00 ms` p50（p95 `260.03 ms`） | **`26.92 ms` p50**（p95 `38.63 ms`） | **8.2×** |
+| **硬件急停触发**（本机原子熔断 / IPC 应答，`n=15`） | `4.08 ms` / `0.46 ms` p50 | **`4.16 ms` / `0.47 ms` p50** | 保持毫秒级 |
+| **记事本写入 + 保存 + 精确读回**（`n=3`） | `938.8 ms` p50（最大 `1148.2 ms`） | **`343.5 ms` p50**（`284–561 ms`） | **2.7×** |
+| **计算器算式 + `Decimal` 精确读回**（`n=4`） | `1865.9 ms` p50（此前 10 连跑 ~`3.9 s`） | **`832.1 ms` p50**（热窗 `823 ms` / 冷启 `2501 ms`） | **2.2×–4.7×** |
+
+---
+
+## 任意软件定位与画图防漏填
+
+由 `scripts/v2_unseen_apps_verify.py` 在 **4 个未预设的 Windows 11 原生软件**上真机实测：
+
+| 未预设软件 | 实测任务 | 实测证据与指标 | 结果 |
+|---|---|---|---:|
+| **画图 (`mspaint.exe`)** | 1）空白画布尝试填充（开启 `prevent_flood_leak=True`）<br>2）UIA 选原生`矩形`绘制 + 封闭预检后填红 | 1）点击前预判将漏满 `98.53%` → **点击前直接中止（0 像素受损）**<br>2）预判封闭内部 `12.94%` → 真机实填 **`13.34%`**（零溢出！） | **通过** |
+| **字符映射表 (`charmap.exe`)** | 通用 UIA 定位并勾选`高级查看(V)`复选框 | `707 ms`，验证 UIA 控件数动态展开 **`18 → 29`** | **通过** |
+| **Windows 设置 (`SystemSettings.exe`)** | 非破坏性导航点击`蓝牙和其他设备` + 诚实处理 RDP 禁改项 | 页面跳转验证通过（`61 → 54` 控件）；远程会话下被禁用的分辨率下拉框诚实报 `NEEDS_MODEL`，绝不造假 | **通过** |
+| **文件资源管理器 (`explorer.exe`)** | 只读查看仓库目录项目总数 | **`232 ms`**，**0 次修改动作**，准确读回 **`12 个项目`** | **通过** |
+
+---
+
+## 任意模型接入（BYOM）
+
+内置快速通道与本地 UIA/视觉定位 **零 API Key 即可运行**。如需接大模型处理开放任务，复制 [`config/secrets.env.example`](config/secrets.env.example) 为 `.secrets/env`（已被 `.gitignore` 严格排除，绝不进仓库）：
+
+| 模型来源 | `provider` | 接口地址 | 是否需要 Key |
+|---|---|---|---|
+| **OpenAI**（GPT-4o / GPT-5） | `"openai"` | `https://api.openai.com/v1` | `OPENAI_API_KEY` |
+| **DeepSeek** | `"deepseek"` | `https://api.deepseek.com/v1` | `DEEPSEEK_API_KEY` |
+| **Google Gemini** | `"gemini"` | 原生 `generateContent` REST | `GEMINI_API_KEY` |
+| **通义千问 Qwen-VL** | `"qwen-vl"` | DashScope OpenAI 兼容端点 | `DASHSCOPE_API_KEY` |
+| **OpenRouter** | `"openrouter"` | `https://openrouter.ai/api/v1` | `OPENROUTER_API_KEY` |
+| **本地 Ollama**（`qwen2.5vl` / `llava`） | `"ollama"` | 原生 `http://127.0.0.1:11434/api/chat` | **无需 Key（全离线）** |
+| **UI-TARS / vLLM / LM Studio** | `"ui-tars"` / `"vllm"` / `"lmstudio"` | 本地 OpenAI 兼容 `/v1` | **无需 Key（全离线）** |
+
+---
+
+## 四级安全架构与隐私边界
+
+| 级别 | 覆盖范围 | 策略 |
+|---|---|---|
+| **Tier 0（默认开放）** | 看屏、UIA 读回、记事本/计算器等普通安全操作 | 默认放行 |
+| **Tier 1（会话授权）** | 浏览器、微信/钉钉/邮箱等受保护软件及登录流程 | 默认弹出本机置顶倒计时确认窗（`Skydive 本地安全授权确认`），本机用户点同意后生效 |
+| **Tier 2（逐次确认）** | 发送/Send、删除/Delete、付款/Pay、发布/Publish、终端命令 | 拦截并返回 `confirmation_id` 与倒计时；只读导航词（如`查看已发送邮件`）不误报 |
+| **Tier 3（永不触碰）** | 验证码、支付密码/PIN、密码管理器、UAC、Skydive 授权窗与急停悬浮条 | **绝对硬拒绝**，任何会话授权均不可绕过 |
+
+- **数据不出本机**：零遥测；使用快速通道、本地 UIA 或本地 Ollama 时所有画面留在 `127.0.0.1`。仅当你在 `.secrets/env` 中显式配置云端 Key 时，当前步截图才直连你指定的模型接口。
+- **审计脱敏**：`logs/mcp_audit.jsonl` 自动脱敏密钥，`desktop_read_result` 只记元数据不落屏上正文。
+
+---
+
+## 免安装打包与智能应用控制
+
+| 产物形态 | 体积 | 冷启动（`--help`） | Windows 智能应用控制（强制模式） |
+|---|---:|---:|---|
+| **`dist/skydive-portable.pyz`**（单文件 zipapp） | **138.0 KB** | **~96 ms p50** | **直接放行（0 未签名二进制，全走微软签名系统 DLL）** |
+| **`dist/skydive-portable-win64.zip`** | **138.7 KB** | **~96 ms p50** | **解压即用，内置 `skydive.cmd` 与 `SKILL.md`** |
+| **`core/` 原生 Rust `.exe`**（CI 构建产物） | **~1.2 MB** | `< 20 ms` | 未签名版本会被强制 SAC 拦截；公开发布需接入 **Azure Trusted Signing** 或 EV 代码签名 |
+
+本地一键构建免安装包：
+```powershell
+python scripts/build_portable.py
+```
+
+---
+
+## 常见问题（FAQ）
+
+**问：使用 Skydive 需要关闭 Windows 智能应用控制或杀毒软件吗？**  
+不需要。Skydive 的 Windows 运行时全部直接调用微软签名系统 DLL（`d3d11.dll`、`dxgi.dll`、`gdiplus.dll`、`gdi32.dll`、`user32.dll`、`ole32.dll`、`UIAutomationCore.dll`、`winmm.dll`），不依赖未签名 `.exe` 或 `.pyd`。
+
+**问：远程 AI 能不能自己解除急停或偷点本机授权按钮？**  
+不能。远程 `safety_reset` 永久拒绝并记入审计；本机授权弹窗与急停悬浮条均列入 Tier-3 硬黑名单，且悬浮条调用了 `WDA_EXCLUDEFROMCAPTURE` 对截屏流隐身。
+
+**问：如何录制自己的演示 GIF？**  
+```powershell
+python scripts/record_demo_gif.py --live --seconds 5 --fps 6 --output logs/my_demo.gif
+```
+
+**问：可以完全离线使用吗？**  
+可以。内置快速通道与 UIA 定位无需联网，配合本地 **Ollama**（如 `qwen2.5vl:7b`）与离线 **faster-whisper** 即可全离线运行。
+
+---
+
+## 许可证
+
+MIT License — 详见 [LICENSE](LICENSE)。

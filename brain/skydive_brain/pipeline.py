@@ -124,7 +124,7 @@ class SkydivePipeline:
                     )
             last_frame_id = frame.frame_id
 
-            uia_snap = await self.ipc.request_uia(max_elements=80)
+            uia_snap = await self.ipc.request_uia(max_elements=140)
 
             step: PlannedStep = await self.model.plan_step(
                 goal=goal,
@@ -382,8 +382,9 @@ class SkydivePipeline:
                     )
 
                 if should_verify:
-                    await asyncio.sleep(0.16)
-                    prev_fid = frame.frame_id
+                    await asyncio.sleep(0.18)
+                    peeked = self.ipc.frames.peek()
+                    prev_fid = max(frame.frame_id, peeked.frame_id if peeked is not None else 0)
                     await self.ipc.request_frame()
                     after_frame = await self.ipc.frames.wait_next(timeout=1.5, min_frame_id=prev_fid)
                     if after_frame is None:

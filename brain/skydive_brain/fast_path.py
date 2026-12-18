@@ -675,20 +675,28 @@ class CrossAppOrchestrator:
                 details={"expr": expr, "expected": expected_str},
             )
 
-        proc = subprocess.Popen(["calc.exe"])
-        hwnd = None
+        def _find_calc_hwnd() -> int | None:
+            wins = (
+                w32["find_visible_windows"](process_name="CalculatorApp.exe")
+                or w32["find_visible_windows"](title_substr="计算器")
+                or w32["find_visible_windows"](title_substr="Calculator")
+            )
+            return wins[0] if wins else None
+
+        hwnd = _find_calc_hwnd()
+        launched_here = False
+        proc = None
+        if hwnd is None:
+            proc = subprocess.Popen(["calc.exe"])
+            launched_here = True
         try:
-            deadline = time.perf_counter() + 6.0
-            while time.perf_counter() < deadline:
-                wins = (
-                    w32["find_visible_windows"](process_name="CalculatorApp.exe")
-                    or w32["find_visible_windows"](title_substr="计算器")
-                    or w32["find_visible_windows"](title_substr="Calculator")
-                )
-                if wins:
-                    hwnd = wins[0]
-                    break
-                await asyncio.sleep(0.08)
+            if hwnd is None:
+                deadline = time.perf_counter() + 6.0
+                while time.perf_counter() < deadline:
+                    hwnd = _find_calc_hwnd()
+                    if hwnd is not None:
+                        break
+                    await asyncio.sleep(0.03)
 
             if hwnd is None:
                 return SubTaskOutcome(
@@ -702,7 +710,16 @@ class CrossAppOrchestrator:
                 )
 
             w32["focus_window"](hwnd)
-            await asyncio.sleep(0.32)
+            # Event-driven foreground check instead of flat 320ms sleep
+            fg_deadline = time.perf_counter() + (0.35 if launched_here else 0.15)
+            while time.perf_counter() < fg_deadline:
+                cur_fg = w32["get_window_info"](hwnd)
+                if cur_fg is not None:
+                    break
+                await asyncio.sleep(0.02)
+            if launched_here:
+                await asyncio.sleep(0.12)
+
             rc = w32["get_window_rect"](hwnd)
             assert rc is not None
             fg = w32["get_window_info"](hwnd)
@@ -725,20 +742,19 @@ class CrossAppOrchestrator:
             use_scientific = "(" in expr or ")" in expr
             op_map = {"*": "multiply", "+": "add", "-": "subtract", "/": "divide", ".": "decimal"}
 
-            def _build_calc_key_actions() -> list[Action]:
+            def _build_calc_key_actions(*, force_mode_switch: bool = False) -> list[Action]:
                 acts: list[Action] = []
+                # Avoid redundant Alt+1 animation on Standard mode (was swallowing first digit!)
                 if use_scientific:
                     acts.append(HotkeyAction(keys=["alt", "2"]))
-                else:
+                elif force_mode_switch:
                     acts.append(HotkeyAction(keys=["alt", "1"]))
                 acts.append(KeyPressAction(key="esc"))
-                # Handle leading unary negative (e.g. "-7+2") via digits + F9 (Windows Calculator negate!)
                 idx = 0
                 n = len(expr)
                 while idx < n:
                     ch = expr[idx]
                     if ch == "-" and (idx == 0 or expr[idx - 1] in "(+-*/"):
-                        # Collect following number and negate with F9
                         j = idx + 1
                         while j < n and (expr[j].isdigit() or expr[j] == "."):
                             c2 = expr[j]
@@ -764,7 +780,6 @@ class CrossAppOrchestrator:
             attempts = 0
             verified = False
 
-            # Up to 2 attempts (initial + 1 clean retry) with stable readback + exact expected verification!
             for attempt in range(1, 3):
                 attempts = attempt
                 w32["focus_window"](hwnd)
@@ -782,9 +797,10 @@ class CrossAppOrchestrator:
                         auth_tier=tier,
                         blocked_reason=msg,
                     )
-                await asyncio.sleep(0.14 if attempt == 1 else 0.25)
+                if attempt > 1 or use_scientific:
+                    await asyncio.sleep(0.08 if attempt == 1 else 0.16)
 
-                for act in _build_calc_key_actions():
+                for act in _build_calc_key_actions(force_mode_switch=(attempt > 1)):
                     ok, msg, tier = await self._audit_and_execute(act, foreground=fg, session_id=session_id)
                     if not ok:
                         return SubTaskOutcome(
@@ -797,14 +813,16 @@ class CrossAppOrchestrator:
                             auth_tier=tier,
                             blocked_reason=msg,
                         )
+                    if isinstance(act, HotkeyAction) and act.keys in (["alt", "1"], ["alt", "2"]):
+                        await asyncio.sleep(0.18)
 
-                # Wait for stable UIA readback (poll up to 900ms until display matches or stabilizes)
+                # Tight event-driven UIA poll (35ms intervals, max_elements=50 instead of 140)
                 prev_read = ""
                 stable_hits = 0
-                poll_end = time.perf_counter() + 0.90
+                poll_end = time.perf_counter() + 0.65
                 while time.perf_counter() < poll_end:
-                    await asyncio.sleep(0.12)
-                    uia_snap = await self.ipc.request_uia(max_elements=140)
+                    await asyncio.sleep(0.035)
+                    uia_snap = await self.ipc.request_uia(max_elements=50)
                     uia_count = len(uia_snap.elements)
                     if uia_snap.foreground and "calculator" not in uia_snap.foreground.process_name.lower():
                         w32["focus_window"](hwnd)
@@ -823,12 +841,11 @@ class CrossAppOrchestrator:
                             prev_read = cur_read
                             stable_hits = 0
 
-                # Pure-ctypes clipboard fallback if UIA didn't yield verified match
                 if not verified:
                     prev_clip = w32["read_clipboard_text"]()
                     w32["write_clipboard_text"]("")
                     await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "c"]))
-                    await asyncio.sleep(0.12)
+                    await asyncio.sleep(0.06)
                     raw_clip = w32["read_clipboard_text"]()
                     if prev_clip:
                         w32["write_clipboard_text"](prev_clip)
@@ -842,13 +859,10 @@ class CrossAppOrchestrator:
                     break
                 logger.info("Calculator attempt %d mismatch (got=%r expected=%r); retrying once", attempt, result_val, expected_str)
 
-            # Switch back to Standard mode before closing if Scientific was used, then close cleanly
+            # Switch back to Standard mode cleanly if Scientific was used; keep warm window reusable
             if use_scientific:
                 await self.ipc.execute_action(HotkeyAction(keys=["alt", "1"]))
                 await asyncio.sleep(0.05)
-            await self._audit_and_execute(
-                HotkeyAction(keys=["alt", "f4"]), foreground=fg, session_id=session_id, allow_internal_close=True
-            )
             await self.ipc.clear_overlay()
 
             ms = round((time.perf_counter() - t0) * 1000.0, 1)
@@ -875,6 +889,7 @@ class CrossAppOrchestrator:
                     "result": result_val,
                     "exact_match": verified,
                     "attempts": attempts,
+                    "warm_window": not launched_here,
                     "uia_elements_seen": uia_count,
                 },
                 blocked_reason=(
@@ -884,7 +899,7 @@ class CrossAppOrchestrator:
                 ),
             )
         finally:
-            if proc.poll() is None:
+            if proc is not None and proc.poll() is None:
                 try:
                     proc.terminate()
                 except Exception:
@@ -931,7 +946,7 @@ class CrossAppOrchestrator:
                 if wins:
                     hwnd = wins[0]
                     break
-                await asyncio.sleep(0.08)
+                await asyncio.sleep(0.025)
 
             if hwnd is None:
                 return SubTaskOutcome(
@@ -945,7 +960,7 @@ class CrossAppOrchestrator:
                 )
 
             w32["focus_window"](hwnd)
-            await asyncio.sleep(0.22)
+            await asyncio.sleep(0.09)
             rc = w32["get_window_rect"](hwnd)
             assert rc is not None
             fg = w32["get_window_info"](hwnd)
@@ -974,16 +989,26 @@ class CrossAppOrchestrator:
             prev_clip = w32["read_clipboard_text"]()
             if w32["write_clipboard_text"](content):
                 await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "v"]))
-                await asyncio.sleep(0.08)
+                await asyncio.sleep(0.04)
                 if prev_clip:
                     w32["write_clipboard_text"](prev_clip)
             else:
                 await self.ipc.execute_action(TypeTextAction(text=content))
 
             await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "s"]))
-            await asyncio.sleep(0.30)
-            saved = temp_file.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
             expected_norm = content.replace("\r\n", "\n")
+            saved = ""
+            save_deadline = time.perf_counter() + 0.60
+            while time.perf_counter() < save_deadline:
+                await asyncio.sleep(0.025)
+                try:
+                    cur = temp_file.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+                    if cur:
+                        saved = cur
+                        if saved == expected_norm:
+                            break
+                except Exception:
+                    pass
             await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "w"]))
             await self.ipc.clear_overlay()
 

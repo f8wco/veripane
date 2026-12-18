@@ -150,12 +150,22 @@ def _poll_commands():
 root.protocol("WM_DELETE_WINDOW", root.iconify)
 
 def _notify_ready():
+    excluded = False
     try:
         root.update_idletasks()
+        # Exclude HUD from screen capture (WDA_EXCLUDEFROMCAPTURE = 0x11) and avoid stealing focus (WS_EX_NOACTIVATE)
+        if sys.platform == "win32":
+            user32 = ctypes.windll.user32
+            hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
+            excluded = bool(user32.SetWindowDisplayAffinity(hwnd, 0x00000011))
+            GWL_EXSTYLE = -20
+            WS_EX_NOACTIVATE = 0x08000000
+            ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE)
         visible = bool(root.winfo_viewable()) and (win_sid != 0)
     except Exception:
         visible = False
-    _emit({"event": "ready", "windows_session_id": win_sid, "visible": visible})
+    _emit({"event": "ready", "windows_session_id": win_sid, "visible": visible, "excluded_from_capture": excluded})
 
 root.after(120, _notify_ready)
 root.after(150, _poll_commands)
@@ -179,6 +189,7 @@ class LocalDesktopResetHud:
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
         self._visible: bool = False
+        self._excluded_from_capture: bool = False
         self._windows_session_id: int | None = get_current_windows_session_id()
         self._last_state: dict[str, Any] = {
             "emergency_stop": False,
@@ -196,6 +207,7 @@ class LocalDesktopResetHud:
             "enabled": self.enabled,
             "running": self.running,
             "visible": self._visible and self.running,
+            "excluded_from_capture": self._excluded_from_capture and self.running,
             "windows_session_id": self._windows_session_id,
             "window_title": HUD_WINDOW_TITLE,
         }
@@ -282,6 +294,7 @@ class LocalDesktopResetHud:
                 kind = ev.get("event")
                 if kind == "ready":
                     self._visible = bool(ev.get("visible", False))
+                    self._excluded_from_capture = bool(ev.get("excluded_from_capture", False))
                     if ev.get("windows_session_id") is not None:
                         self._windows_session_id = ev.get("windows_session_id")
                     await self.update_state(**self._last_state)

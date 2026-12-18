@@ -52,6 +52,7 @@ from skydive_brain.verifier import (
     ActionExpectation,
     PostActionVerifier,
     parse_expectation,
+    predict_flood_fill_coverage,
 )
 from skydive_brain.vision_brain import LocalVisualGroundingAdapter
 from skydive_brain.voice import VoiceCommander
@@ -175,6 +176,7 @@ _EXPECT_JSON_SCHEMA: dict[str, Any] = {
         "allow_window_switch": {"type": "boolean", "default": False},
         "allow_same_process_window_switch": {"type": "boolean", "default": False},
         "require_visual_evidence": {"type": "boolean", "default": True},
+        "prevent_flood_leak": {"type": "boolean", "default": False},
         "max_click_change_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.35},
         "max_white_canvas_loss_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.45},
         "max_dominant_fill_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.65},
@@ -295,7 +297,9 @@ class SkydivePluginRuntime:
         self.consent_handler: ConsentHandler = consent_handler or prompt_local_desktop_consent
         self.server_version: str = get_build_version()
 
-        root = Path(__file__).resolve().parents[2]
+        here = Path(__file__).resolve()
+        pyz_root = next((p.parent for p in here.parents if p.suffix.lower() == ".pyz"), None)
+        root = pyz_root if pyz_root is not None else here.parents[2]
         log_dir = root / "logs"
         self.audit = AuditLogger(audit_log_path or (log_dir / "mcp_audit.jsonl"))
         self.memory = ActionMemoryStore(memory_path or (log_dir / "action_memory.json"))
@@ -403,7 +407,7 @@ class SkydivePluginRuntime:
             self._current_emergency_stop()
 
             api_key = self.config.model.resolved_api_key()
-            if api_key and self.config.model.provider not in ("ollama", "ui-tars"):
+            if self.config.model.provider in ("ollama", "ui-tars", "lmstudio", "vllm") or bool(api_key):
                 model_adapter = create_model_adapter(self.config.model)
             else:
                 model_adapter = LocalVisualGroundingAdapter()
@@ -1102,6 +1106,50 @@ class SkydivePluginRuntime:
                 if bf is not None:
                     before_b64 = bf.image_base64
                     before_fid = bf.frame_id
+
+                # Pre-action flood-fill leak prevention (P0 Paint fix): simulate connected fill BEFORE clicking!
+                if expectation.prevent_flood_leak and isinstance(act, ClickAction) and before_b64:
+                    sim = predict_flood_fill_coverage(
+                        before_b64,
+                        (act.x, act.y),
+                        max_safe_ratio=expectation.max_white_canvas_loss_ratio,
+                    )
+                    if sim.get("valid") and not sim.get("is_enclosed"):
+                        all_ok = False
+                        blocked_count += 1
+                        aborted_on_deviation = True
+                        deviation_kind = "predicted_flood_leak"
+                        deviation_reason = (
+                            f"Pre-action flood-fill simulation aborted click ({act.x},{act.y}): "
+                            f"region is NOT enclosed (predicted_fill_ratio={sim['predicted_fill_ratio']:.2f}, "
+                            f"touches_border={sim['touches_canvas_border']})"
+                        )
+                        deviation_metrics = sim
+                        top_status = "aborted_before_action"
+                        top_error_code = "predicted_flood_leak"
+                        failed_step = idx + 1
+                        failed_phase = "pre_action_verification"
+                        failed_tier = decision.tier.value
+                        top_reason = deviation_reason
+                        results.append(
+                            {
+                                "step": idx + 1,
+                                "action": raw,
+                                "ok": False,
+                                "executed": False,
+                                "tier": decision.tier.value,
+                                "message": deviation_reason,
+                                "verification": {
+                                    "applicable": True,
+                                    "ok": False,
+                                    "status": "aborted_before_action",
+                                    "skip_reason": "",
+                                    "deviation_kind": "predicted_flood_leak",
+                                    "metrics": sim,
+                                },
+                            }
+                        )
+                        break
 
             dispatched_count += 1
             exec_res = await ipc.execute_action(act)
