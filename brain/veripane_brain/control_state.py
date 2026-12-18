@@ -5650,3 +5650,326 @@ async def execute_read_clipboard_meta(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 48th Zero-Coordinate Primitive: `read_audio_state` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_READ_AUDIO_STATE_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "include_capture",
+        "peak_threshold",
+        "expect_muted",
+        "expect_mic_muted",
+        "expect_audio_playing",
+        "expect_min_volume",
+        "expect_max_volume",
+        "expect_device_contains",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadAudioStateSpec:
+    include_capture: bool = True
+    peak_threshold: float = 0.001
+    expect_muted: bool | None = None
+    expect_mic_muted: bool | None = None
+    expect_audio_playing: bool | None = None
+    expect_min_volume: float | None = None
+    expect_max_volume: float | None = None
+    expect_device_contains: str = ""
+
+
+@dataclass
+class ReadAudioStateOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    has_output_device: bool = False
+    device_name: str = ""
+    volume_pct: float | None = None
+    is_muted: bool | None = None
+    channels: int = 0
+    peak_level: float = 0.0
+    is_audio_playing: bool = False
+    has_input_device: bool = False
+    mic_device_name: str = ""
+    mic_volume_pct: float | None = None
+    mic_is_muted: bool | None = None
+    mic_channels: int = 0
+    mic_peak_level: float = 0.0
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "has_output_device": self.has_output_device,
+            "device_name": self.device_name,
+            "volume_pct": self.volume_pct,
+            "is_muted": self.is_muted,
+            "channels": self.channels,
+            "peak_level": self.peak_level,
+            "is_audio_playing": self.is_audio_playing,
+            "has_input_device": self.has_input_device,
+            "mic_device_name": self.mic_device_name,
+            "mic_volume_pct": self.mic_volume_pct,
+            "mic_is_muted": self.mic_is_muted,
+            "mic_channels": self.mic_channels,
+            "mic_peak_level": self.mic_peak_level,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_audio_state_spec(raw: dict[str, Any], *, index: int = 0) -> ReadAudioStateSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_audio_state":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_audio_state'")
+    extra = sorted(set(raw.keys()) - _READ_AUDIO_STATE_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    inc_cap = raw.get("include_capture", True)
+    if not isinstance(inc_cap, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_capture': boolean required")
+
+    pt_raw = raw.get("peak_threshold", 0.001)
+    if isinstance(pt_raw, bool) or not isinstance(pt_raw, (int, float)) or not (0.0 <= float(pt_raw) <= 1.0):
+        raise ValueError(f"Validation failed at '{prefix}.peak_threshold': number in [0.0, 1.0] required")
+    pt_val = float(pt_raw)
+
+    for obname in ("expect_muted", "expect_mic_muted", "expect_audio_playing"):
+        obv = raw.get(obname)
+        if obv is not None and not isinstance(obv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{obname}': boolean required")
+
+    min_v_raw = raw.get("expect_min_volume")
+    min_v: float | None = None
+    if min_v_raw is not None:
+        if isinstance(min_v_raw, bool) or not isinstance(min_v_raw, (int, float)) or not (0.0 <= float(min_v_raw) <= 100.0):
+            raise ValueError(f"Validation failed at '{prefix}.expect_min_volume': number in [0, 100] required")
+        min_v = float(min_v_raw)
+
+    max_v_raw = raw.get("expect_max_volume")
+    max_v: float | None = None
+    if max_v_raw is not None:
+        if isinstance(max_v_raw, bool) or not isinstance(max_v_raw, (int, float)) or not (0.0 <= float(max_v_raw) <= 100.0):
+            raise ValueError(f"Validation failed at '{prefix}.expect_max_volume': number in [0, 100] required")
+        max_v = float(max_v_raw)
+
+    if min_v is not None and max_v is not None and min_v > max_v:
+        raise ValueError(f"Validation failed at '{prefix}': expect_min_volume must be <= expect_max_volume")
+
+    dev_raw = raw.get("expect_device_contains", "")
+    if dev_raw is None:
+        dev_raw = ""
+    if not isinstance(dev_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_device_contains': string required")
+    dev_s = dev_raw.strip()
+
+    return ReadAudioStateSpec(
+        include_capture=inc_cap,
+        peak_threshold=pt_val,
+        expect_muted=raw.get("expect_muted"),
+        expect_mic_muted=raw.get("expect_mic_muted"),
+        expect_audio_playing=raw.get("expect_audio_playing"),
+        expect_min_volume=min_v,
+        expect_max_volume=max_v,
+        expect_device_contains=dev_s,
+    )
+
+
+def _default_native_audio_state(include_capture: bool, peak_threshold: float) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_audio_state
+
+        return read_win32_audio_state(include_capture=include_capture, peak_threshold=peak_threshold)
+    except Exception:
+        return None
+
+
+async def execute_read_audio_state(
+    spec: ReadAudioStateSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_audio_state_fn: Callable[[bool, float], dict[str, Any] | None] | None = None,
+) -> ReadAudioStateOutcome:
+    """Zero-screenshot Windows Core Audio output/input volume, mute & peak meter inspector."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadAudioStateOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_audio_state: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE inspecting Core Audio COM!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadAudioStateOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_audio_state blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_audio_state_fn if native_audio_state_fn is not None else _default_native_audio_state
+    raw = await asyncio.to_thread(reader, spec.include_capture, spec.peak_threshold)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadAudioStateOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="audio_state_unavailable",
+            reason=f"read_audio_state: Windows Core Audio endpoint unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    has_out = bool(raw.get("has_output_device", False))
+    dev_name = str(raw.get("device_name") or "")
+    vol_raw = raw.get("volume_pct")
+    vol_f = float(vol_raw) if isinstance(vol_raw, (int, float)) and not isinstance(vol_raw, bool) else None
+    is_mut = raw.get("is_muted") if isinstance(raw.get("is_muted"), bool) else None
+    ch = int(raw.get("channels") or 0)
+    pk_raw = raw.get("peak_level", 0.0)
+    pk_f = float(pk_raw) if isinstance(pk_raw, (int, float)) and not isinstance(pk_raw, bool) else 0.0
+    is_play = bool(raw.get("is_audio_playing", pk_f >= spec.peak_threshold and not bool(is_mut)))
+
+    has_in = bool(raw.get("has_input_device", False))
+    mic_name = str(raw.get("mic_device_name") or "")
+    mvol_raw = raw.get("mic_volume_pct")
+    mvol_f = float(mvol_raw) if isinstance(mvol_raw, (int, float)) and not isinstance(mvol_raw, bool) else None
+    mic_mut = raw.get("mic_is_muted") if isinstance(raw.get("mic_is_muted"), bool) else None
+    mch = int(raw.get("mic_channels") or 0)
+    mpk_raw = raw.get("mic_peak_level", 0.0)
+    mpk_f = float(mpk_raw) if isinstance(mpk_raw, (int, float)) and not isinstance(mpk_raw, bool) else 0.0
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "has_output_device": has_out,
+        "device_name": dev_name,
+        "volume_pct": vol_f,
+        "is_muted": is_mut,
+        "channels": ch,
+        "peak_level": pk_f,
+        "is_audio_playing": is_play,
+        "has_input_device": has_in,
+        "mic_device_name": mic_name,
+        "mic_volume_pct": mvol_f,
+        "mic_is_muted": mic_mut,
+        "mic_channels": mch,
+        "mic_peak_level": mpk_f,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_muted is not None and is_mut != spec.expect_muted:
+        return ReadAudioStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="audio_mute_mismatch",
+            reason=f"read_audio_state expected is_muted={spec.expect_muted}, got {is_mut!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_mic_muted is not None and mic_mut != spec.expect_mic_muted:
+        return ReadAudioStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="audio_mic_mute_mismatch",
+            reason=f"read_audio_state expected mic_is_muted={spec.expect_mic_muted}, got {mic_mut!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_audio_playing is not None and is_play != spec.expect_audio_playing:
+        return ReadAudioStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="audio_playback_mismatch",
+            reason=(
+                f"read_audio_state expected is_audio_playing={spec.expect_audio_playing}, "
+                f"got {is_play} (peak={pk_f}) ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_min_volume is not None and (vol_f is None or vol_f < spec.expect_min_volume):
+        return ReadAudioStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="audio_volume_below_min",
+            reason=f"read_audio_state expected volume_pct >= {spec.expect_min_volume}, got {vol_f!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_max_volume is not None and (vol_f is None or vol_f > spec.expect_max_volume):
+        return ReadAudioStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="audio_volume_above_max",
+            reason=f"read_audio_state expected volume_pct <= {spec.expect_max_volume}, got {vol_f!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_device_contains and spec.expect_device_contains.lower() not in dev_name.lower():
+        return ReadAudioStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="audio_device_mismatch",
+            reason=(
+                f"read_audio_state expected device containing {spec.expect_device_contains!r}, "
+                f"got {dev_name!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadAudioStateOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_audio_state: {dev_name or 'no-output'} vol={vol_f}%, muted={is_mut}, "
+            f"playing={is_play} (peak={pk_f}) in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

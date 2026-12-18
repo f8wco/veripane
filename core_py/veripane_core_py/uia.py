@@ -278,25 +278,78 @@ _CLASS_CONTROL_TYPE_MAP = {
 }
 
 
-def _vcall(ptr: ctypes.c_void_p, slot: int, restype, argtypes: list, *args):
-    vtbl_ptr = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p)).contents.value
-    fn_addr = ctypes.cast(vtbl_ptr, ctypes.POINTER(ctypes.c_void_p))[slot]
-    fn = ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(fn_addr)
-    return fn(ptr, *args)
+_C_VOID_P = ctypes.c_void_p
+_C_VOID_P_FROM_ADDR = ctypes.c_void_p.from_address
+_PTR_SIZE = ctypes.sizeof(ctypes.c_void_p)
+_RELEASE_OFFSET = _VT_RELEASE * _PTR_SIZE
+_RELEASE_PROTO = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p) if IS_WINDOWS else None
+_PROTO_CACHE: dict[tuple[Any, tuple[Any, ...]], Any] = {}
+_VFN_CACHE: dict[tuple[int, int, Any, tuple[Any, ...]], Any] = {}
+_RELEASE_FN_CACHE: dict[int, Any] = {}
 
 
 def _bind_vfn(ptr: ctypes.c_void_p, slot: int, restype, argtypes: list):
-    vtbl_ptr = ctypes.cast(ptr, ctypes.POINTER(ctypes.c_void_p)).contents.value
-    fn_addr = ctypes.cast(vtbl_ptr, ctypes.POINTER(ctypes.c_void_p))[slot]
-    return ctypes.WINFUNCTYPE(restype, ctypes.c_void_p, *argtypes)(fn_addr)
+    addr = ptr.value if type(ptr) is _C_VOID_P else int(ptr)
+    vtbl_ptr = _C_VOID_P_FROM_ADDR(addr).value
+    at = tuple(argtypes)
+    key = (vtbl_ptr, slot, restype, at)
+    fn = _VFN_CACHE.get(key)
+    if fn is not None:
+        return fn
+    fn_addr = _C_VOID_P_FROM_ADDR(vtbl_ptr + slot * _PTR_SIZE).value
+    pkey = (restype, at)
+    proto = _PROTO_CACHE.get(pkey)
+    if proto is None:
+        proto = ctypes.WINFUNCTYPE(restype, _C_VOID_P, *at)
+        if len(_PROTO_CACHE) < 1024:
+            _PROTO_CACHE[pkey] = proto
+    fn = proto(fn_addr)
+    if len(_VFN_CACHE) < 4096:
+        _VFN_CACHE[key] = fn
+    return fn
+
+
+def _vcall(ptr: ctypes.c_void_p, slot: int, restype, argtypes: list, *args):
+    addr = ptr.value if type(ptr) is _C_VOID_P else int(ptr)
+    vtbl_ptr = _C_VOID_P_FROM_ADDR(addr).value
+    at = tuple(argtypes)
+    key = (vtbl_ptr, slot, restype, at)
+    fn = _VFN_CACHE.get(key)
+    if fn is None:
+        fn_addr = _C_VOID_P_FROM_ADDR(vtbl_ptr + slot * _PTR_SIZE).value
+        pkey = (restype, at)
+        proto = _PROTO_CACHE.get(pkey)
+        if proto is None:
+            proto = ctypes.WINFUNCTYPE(restype, _C_VOID_P, *at)
+            if len(_PROTO_CACHE) < 1024:
+                _PROTO_CACHE[pkey] = proto
+        fn = proto(fn_addr)
+        if len(_VFN_CACHE) < 4096:
+            _VFN_CACHE[key] = fn
+    return fn(ptr, *args)
 
 
 def _com_release(ptr: ctypes.c_void_p | None) -> None:
-    if ptr is not None and ptr.value:
-        try:
-            _vcall(ptr, _VT_RELEASE, wintypes.ULONG, [])
-        except Exception:
-            pass
+    if ptr is None:
+        return
+    addr = ptr.value
+    if not addr:
+        return
+    try:
+        vtbl_ptr = _C_VOID_P_FROM_ADDR(addr).value
+        if not vtbl_ptr:
+            return
+        fn = _RELEASE_FN_CACHE.get(vtbl_ptr)
+        if fn is None:
+            fn_addr = _C_VOID_P_FROM_ADDR(vtbl_ptr + _RELEASE_OFFSET).value
+            if not fn_addr:
+                return
+            fn = _RELEASE_PROTO(fn_addr)
+            if len(_RELEASE_FN_CACHE) < 512:
+                _RELEASE_FN_CACHE[vtbl_ptr] = fn
+        fn(addr)
+    except Exception:
+        pass
 
 
 _UIA_TLS = threading.local()
@@ -6368,6 +6421,225 @@ def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_clipboard_meta failed cleanly: %s", exc)
         return None
+
+
+_CLSID_MM_DEVICE_ENUMERATOR = _GUID(
+    0xBCDE0395, 0xE52F, 0x467C, (ctypes.c_ubyte * 8)(0x8E, 0x3D, 0xC4, 0x57, 0x92, 0x91, 0x69, 0x2E)
+)
+_IID_IMM_DEVICE_ENUMERATOR = _GUID(
+    0xA95664D2, 0x9614, 0x4F35, (ctypes.c_ubyte * 8)(0xA7, 0x46, 0xDE, 0x8D, 0xB6, 0x36, 0x17, 0xE6)
+)
+_IID_IAUDIO_ENDPOINT_VOLUME = _GUID(
+    0x5CDF2C82, 0x841E, 0x4546, (ctypes.c_ubyte * 8)(0x97, 0x22, 0x0C, 0xF7, 0x40, 0x78, 0x22, 0x9A)
+)
+_IID_IAUDIO_METER_INFO = _GUID(
+    0xC02216F6, 0x8C67, 0x4B5B, (ctypes.c_ubyte * 8)(0x9D, 0x00, 0xD0, 0x08, 0xE7, 0x3E, 0x00, 0x64)
+)
+
+
+class _AUDIO_PROPERTYKEY(ctypes.Structure):
+    _fields_ = [("fmtid", _GUID), ("pid", wintypes.DWORD)]
+
+
+class _AUDIO_PROPVARIANT(ctypes.Structure):
+    _fields_ = [
+        ("vt", wintypes.WORD),
+        ("r1", wintypes.WORD),
+        ("r2", wintypes.WORD),
+        ("r3", wintypes.WORD),
+        ("ptr", ctypes.c_void_p),
+        ("extra", ctypes.c_void_p),
+    ]
+
+
+_PKEY_DEVICE_FRIENDLY_NAME = _AUDIO_PROPERTYKEY(
+    _GUID(0xA45C254E, 0xDF1C, 0x4EFD, (ctypes.c_ubyte * 8)(0x80, 0x20, 0x67, 0xD1, 0x46, 0xA8, 0x50, 0xE0)),
+    14,
+)
+
+
+def _read_audio_endpoint(
+    enum_ptr: ctypes.c_void_p,
+    data_flow: int,
+    *,
+    peak_threshold: float,
+) -> dict[str, Any]:
+    """Reads scalar endpoint metadata (name, volume_pct, is_muted, channels, peak_level) for eRender/eCapture."""
+    out: dict[str, Any] = {
+        "available": False,
+        "device_name": "",
+        "volume_pct": None,
+        "is_muted": None,
+        "channels": 0,
+        "peak_level": 0.0,
+        "is_active_signal": False,
+    }
+    dev = ctypes.c_void_p()
+    hr_d = _vcall(
+        enum_ptr,
+        4,  # IMMDeviceEnumerator::GetDefaultAudioEndpoint
+        ctypes.c_long,
+        [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+        data_flow,
+        0,  # eConsole
+        ctypes.byref(dev),
+    )
+    if hr_d < 0 or not dev.value:
+        return out
+    try:
+        out["available"] = True
+        ps = ctypes.c_void_p()
+        if (
+            _vcall(dev, 4, ctypes.c_long, [wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)], 0, ctypes.byref(ps)) >= 0
+            and ps.value
+        ):
+            try:
+                pv = _AUDIO_PROPVARIANT()
+                if (
+                    _vcall(
+                        ps,
+                        5,  # IPropertyStore::GetValue
+                        ctypes.c_long,
+                        [ctypes.POINTER(_AUDIO_PROPERTYKEY), ctypes.POINTER(_AUDIO_PROPVARIANT)],
+                        ctypes.byref(_PKEY_DEVICE_FRIENDLY_NAME),
+                        ctypes.byref(pv),
+                    )
+                    >= 0
+                ):
+                    try:
+                        if pv.vt == 31 and pv.ptr:  # VT_LPWSTR
+                            out["device_name"] = ctypes.wstring_at(pv.ptr)[:160]
+                    finally:
+                        ole32.PropVariantClear(ctypes.byref(pv))
+            finally:
+                _com_release(ps)
+
+        aev = ctypes.c_void_p()
+        if (
+            _vcall(
+                dev,
+                3,  # IMMDevice::Activate
+                ctypes.c_long,
+                [ctypes.POINTER(_GUID), wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                ctypes.byref(_IID_IAUDIO_ENDPOINT_VOLUME),
+                23,  # CLSCTX_ALL
+                None,
+                ctypes.byref(aev),
+            )
+            >= 0
+            and aev.value
+        ):
+            try:
+                f_vol = ctypes.c_float(0.0)
+                b_mut = wintypes.BOOL(0)
+                u_ch = wintypes.UINT(0)
+                if _vcall(aev, 9, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], ctypes.byref(f_vol)) >= 0:
+                    out["volume_pct"] = round(max(0.0, min(100.0, float(f_vol.value) * 100.0)), 1)
+                if _vcall(aev, 15, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(b_mut)) >= 0:
+                    out["is_muted"] = bool(b_mut.value)
+                if _vcall(aev, 5, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], ctypes.byref(u_ch)) >= 0:
+                    out["channels"] = int(u_ch.value)
+            finally:
+                _com_release(aev)
+
+        am = ctypes.c_void_p()
+        if (
+            _vcall(
+                dev,
+                3,  # IMMDevice::Activate
+                ctypes.c_long,
+                [ctypes.POINTER(_GUID), wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                ctypes.byref(_IID_IAUDIO_METER_INFO),
+                23,
+                None,
+                ctypes.byref(am),
+            )
+            >= 0
+            and am.value
+        ):
+            try:
+                f_pk = ctypes.c_float(0.0)
+                if _vcall(am, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], ctypes.byref(f_pk)) >= 0:
+                    pk = max(0.0, min(1.0, float(f_pk.value)))
+                    out["peak_level"] = round(pk, 5)
+                    out["is_active_signal"] = bool(pk >= peak_threshold and not out["is_muted"])
+            finally:
+                _com_release(am)
+
+        return out
+    finally:
+        _com_release(dev)
+
+
+def read_win32_audio_state(
+    *,
+    include_capture: bool = True,
+    peak_threshold: float = 0.001,
+) -> dict[str, Any] | None:
+    """Zero-screenshot pure-`ctypes` Windows Core Audio endpoint state & peak meter reader.
+
+    Uses only Microsoft-signed `ole32.dll` (`IMMDeviceEnumerator`, `IAudioEndpointVolume`,
+    `IAudioMeterInformation`, `IPropertyStore`) — strictly read-only, never records audio samples
+    and never mutates volume or mute state.
+    """
+    if not IS_WINDOWS or ole32 is None:
+        return None
+    should_uninit = False
+    enum = ctypes.c_void_p()
+    try:
+        ole32.PropVariantClear.argtypes = [ctypes.POINTER(_AUDIO_PROPVARIANT)]
+        ole32.PropVariantClear.restype = ctypes.c_long
+
+        hr_init = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+        should_uninit = hr_init in (0, 1)
+
+        hr = ole32.CoCreateInstance(
+            ctypes.byref(_CLSID_MM_DEVICE_ENUMERATOR),
+            None,
+            23,  # CLSCTX_ALL
+            ctypes.byref(_IID_IMM_DEVICE_ENUMERATOR),
+            ctypes.byref(enum),
+        )
+        if hr < 0 or not enum.value:
+            return None
+
+        render = _read_audio_endpoint(enum, 0, peak_threshold=peak_threshold)
+        capture = (
+            _read_audio_endpoint(enum, 1, peak_threshold=peak_threshold)
+            if include_capture
+            else {
+                "available": False,
+                "device_name": "",
+                "volume_pct": None,
+                "is_muted": None,
+                "channels": 0,
+                "peak_level": 0.0,
+                "is_active_signal": False,
+            }
+        )
+
+        return {
+            "has_output_device": bool(render["available"]),
+            "device_name": str(render["device_name"]),
+            "volume_pct": render["volume_pct"],
+            "is_muted": render["is_muted"],
+            "channels": int(render["channels"]),
+            "peak_level": float(render["peak_level"]),
+            "is_audio_playing": bool(render["is_active_signal"]),
+            "has_input_device": bool(capture["available"]),
+            "mic_device_name": str(capture["device_name"]),
+            "mic_volume_pct": capture["volume_pct"],
+            "mic_is_muted": capture["is_muted"],
+            "mic_channels": int(capture["channels"]),
+            "mic_peak_level": float(capture["peak_level"]),
+        }
+    except Exception as exc:
+        logger.debug("read_win32_audio_state failed cleanly: %s", exc)
+        return None
+    finally:
+        _com_release(enum)
+        if should_uninit:
+            ole32.CoUninitialize()
 
 
 def invoke_com_uia_control(

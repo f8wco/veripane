@@ -90,6 +90,7 @@ from veripane_brain.menu_bar import (
 from veripane_brain.control_state import (
     ReadActiveDialogSpec,
     ReadActiveMenuSpec,
+    ReadAudioStateSpec,
     ReadCaretPositionSpec,
     ReadClipboardMetaSpec,
     ReadControlStateSpec,
@@ -107,6 +108,7 @@ from veripane_brain.control_state import (
     ReadWindowStateSpec,
     execute_read_active_dialog,
     execute_read_active_menu,
+    execute_read_audio_state,
     execute_read_caret_position,
     execute_read_clipboard_meta,
     execute_read_control_state,
@@ -124,6 +126,7 @@ from veripane_brain.control_state import (
     execute_read_window_state,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
+    parse_read_audio_state_spec,
     parse_read_caret_position_spec,
     parse_read_clipboard_meta_spec,
     parse_read_control_state_spec,
@@ -1114,6 +1117,22 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_sequence_changed_from": {"type": "integer", "minimum": 0, "description": "Fail with clipboard_sequence_unchanged if sequence number still equals this prior snapshot."},
                 "expect_owner_process": {"type": "string", "default": "", "description": "Optional clipboard owner process name assertion (e.g. notepad.exe)."},
                 "max_files": {"type": "integer", "minimum": 0, "maximum": 100, "default": 20, "description": "Maximum CF_HDROP file basenames to include (sensitive paths are always redacted)."},
+            },
+        },
+        {
+            "title": "ReadAudioStateAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_audio_state"},
+                "include_capture": {"type": "boolean", "default": True, "description": "Also inspect the default microphone/capture endpoint volume, mute, and peak level."},
+                "peak_threshold": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.001, "description": "Scalar peak level threshold [0..1] for is_audio_playing."},
+                "expect_muted": {"type": "boolean", "description": "Optional speaker mute state assertion."},
+                "expect_mic_muted": {"type": "boolean", "description": "Optional microphone mute state assertion."},
+                "expect_audio_playing": {"type": "boolean", "description": "Optional live audio playback signal assertion."},
+                "expect_min_volume": {"type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Optional minimum speaker volume percent [0..100] assertion."},
+                "expect_max_volume": {"type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Optional maximum speaker volume percent [0..100] assertion."},
+                "expect_device_contains": {"type": "string", "default": "", "description": "Optional case-insensitive substring assertion on active default playback device name."},
             },
         },
     ]
@@ -2772,6 +2791,7 @@ class VeriPanePluginRuntime:
                 "read_active_menu",
                 "read_window_state",
                 "read_clipboard_meta",
+                "read_audio_state",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2851,6 +2871,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_window_state_spec(raw, index=idx))
                     elif kind_s == "read_clipboard_meta":
                         parsed_actions.append(parse_read_clipboard_meta_spec(raw, index=idx))
+                    elif kind_s == "read_audio_state":
+                        parsed_actions.append(parse_read_audio_state_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -3080,6 +3102,7 @@ class VeriPanePluginRuntime:
                         ReadActiveMenuSpec,
                         ReadWindowStateSpec,
                         ReadClipboardMetaSpec,
+                        ReadAudioStateSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -3146,8 +3169,16 @@ class VeriPanePluginRuntime:
             ReadActiveMenuSpec,
             ReadWindowStateSpec,
             ReadClipboardMetaSpec,
+            ReadAudioStateSpec,
             ReadWindowListSpec,
             ReadMonitorsSpec,
+            FillFormSpec,
+            MenuBarSpec,
+            InvokeControlSpec,
+            FocusControlSpec,
+            SetValueSpec,
+            ScrollControlSpec,
+            SelectListItemSpec,
             ContextMenuSpec,
             SetSliderSpec,
             SelectTabSpec,
@@ -4966,6 +4997,52 @@ class VeriPanePluginRuntime:
                     top_error_code = cm_out.error_code
                     top_reason = cm_out.reason
                     if cm_out.blocked_by_emergency_stop or cm_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadAudioStateSpec):
+                dispatched_count += 1
+                au_out = await execute_read_audio_state(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_au: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": au_out.ok,
+                    "executed": au_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": au_out.blocked_by_emergency_stop,
+                    "tier": au_out.tier,
+                    "rule_id": au_out.rule_id,
+                    "message": au_out.reason,
+                    "audio_state_result": au_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_audio_state_{au_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_au)
+                if not au_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if au_out.status == "denied" else "read_audio_state"
+                    failed_tier = au_out.tier
+                    failed_rule_id = au_out.rule_id
+                    top_status = au_out.status
+                    top_error_code = au_out.error_code
+                    top_reason = au_out.reason
+                    if au_out.blocked_by_emergency_stop or au_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -7065,8 +7142,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 47 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 48 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
