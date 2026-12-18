@@ -611,9 +611,32 @@ class _PersistentGdiCapturer:
 def compute_sampled_diff_ratio(
     prev_rgb: np.ndarray, curr_rgb: np.ndarray, stride: int = 8, channel_tol: int = 6
 ) -> float:
-    """Fast vectorized pure-uint8 pixel-change ratio for static-screen silence (zero int16 copies)."""
+    """Fast vectorized pure-uint8/uint32 pixel-change ratio for static-screen silence (zero int16 copies)."""
     if prev_rgb.shape != curr_rgb.shape or curr_rgb.size == 0:
         return 1.0
+    if (
+        prev_rgb.ndim == 3
+        and prev_rgb.shape[2] == 4
+        and prev_rgb.flags.c_contiguous
+        and curr_rgb.flags.c_contiguous
+    ):
+        h, w, _ = prev_rgb.shape
+        pu = prev_rgb.view(np.uint32).reshape(h, w)[::stride, ::stride]
+        cu = curr_rgb.view(np.uint32).reshape(h, w)[::stride, ::stride]
+        neq = pu != cu
+        neq_cnt = int(np.count_nonzero(neq))
+        if neq_cnt == 0:
+            return 0.0
+        total = max(1, pu.size)
+        if neq_cnt < (total // 3):
+            pv = prev_rgb[::stride, ::stride, :3][neq]
+            cv = curr_rgb[::stride, ::stride, :3][neq]
+            diff = (
+                ((np.maximum(pv[:, 0], cv[:, 0]) - np.minimum(pv[:, 0], cv[:, 0])) > channel_tol)
+                | ((np.maximum(pv[:, 1], cv[:, 1]) - np.minimum(pv[:, 1], cv[:, 1])) > channel_tol)
+                | ((np.maximum(pv[:, 2], cv[:, 2]) - np.minimum(pv[:, 2], cv[:, 2])) > channel_tol)
+            )
+            return float(np.count_nonzero(diff) / total)
     p_sub = prev_rgb[::stride, ::stride, :3]
     c_sub = curr_rgb[::stride, ::stride, :3]
     if np.array_equal(p_sub, c_sub):
@@ -643,27 +666,36 @@ def encode_highres_crop_png(
     box_norm: tuple[int, int, int, int],
 ) -> tuple[tuple[int, int, int, int], str]:
     raw_img = cached.image
-    if cached.is_bgra and isinstance(raw_img, np.ndarray) and raw_img.ndim == 3 and raw_img.shape[2] >= 3:
-        arr = np.ascontiguousarray(raw_img[:, :, [2, 1, 0]])
+    if isinstance(raw_img, np.ndarray) and raw_img.ndim == 3 and raw_img.shape[2] >= 3:
+        ih, iw, _ = raw_img.shape
+        x1, y1, x2, y2 = norm_box_to_monitor_local_px(box_norm, monitor)
+        sx_scale = iw / max(1, monitor.width)
+        sy_scale = ih / max(1, monitor.height)
+        sx1 = min(int(round(x1 * sx_scale)), max(0, iw - 1))
+        sy1 = min(int(round(y1 * sy_scale)), max(0, ih - 1))
+        sx2 = max(sx1 + 1, min(int(round(x2 * sx_scale)), iw))
+        sy2 = max(sy1 + 1, min(int(round(y2 * sy_scale)), ih))
+        # Crop FIRST before BGRA->RGB swizzle (eliminates full-frame copy!)
+        roi = raw_img[sy1:sy2, sx1:sx2, :]
+        cropped = np.ascontiguousarray(roi[:, :, 2::-1]) if cached.is_bgra else np.ascontiguousarray(roi[:, :, :3])
     else:
         arr = as_rgb_array(raw_img)
-    ih, iw, _ = arr.shape
-    x1, y1, x2, y2 = norm_box_to_monitor_local_px(box_norm, monitor)
-    # If cached image is scaled down relative to monitor, remap coordinates proportionally
-    sx_scale = iw / max(1, monitor.width)
-    sy_scale = ih / max(1, monitor.height)
-    sx1 = min(int(round(x1 * sx_scale)), max(0, iw - 1))
-    sy1 = min(int(round(y1 * sy_scale)), max(0, ih - 1))
-    sx2 = max(sx1 + 1, min(int(round(x2 * sx_scale)), iw))
-    sy2 = max(sy1 + 1, min(int(round(y2 * sy_scale)), ih))
-    cropped = arr[sy1:sy2, sx1:sx2, :]
+        ih, iw, _ = arr.shape
+        x1, y1, x2, y2 = norm_box_to_monitor_local_px(box_norm, monitor)
+        sx_scale = iw / max(1, monitor.width)
+        sy_scale = ih / max(1, monitor.height)
+        sx1 = min(int(round(x1 * sx_scale)), max(0, iw - 1))
+        sy1 = min(int(round(y1 * sy_scale)), max(0, ih - 1))
+        sx2 = max(sx1 + 1, min(int(round(x2 * sx_scale)), iw))
+        sy2 = max(sy1 + 1, min(int(round(y2 * sy_scale)), ih))
+        cropped = arr[sy1:sy2, sx1:sx2, :]
     png = encode_png_rgb(cropped)
     phys_box = (monitor.left + x1, monitor.top + y1, monitor.left + x2, monitor.top + y2)
     return (phys_box, base64.b64encode(png).decode("ascii"))
 
 
 def capture_monitor_gdi(monitor: MonitorInfo) -> np.ndarray:
-    """Captures physical monitor pixels directly via Win32 BitBlt + GetDIBits (pure ctypes + numpy)."""
+    """Captures physical monitor pixels directly via Win32 BitBlt + zero-copy GetDIBits (pure ctypes + numpy)."""
     w = max(1, monitor.width)
     h = max(1, monitor.height)
     if not IS_WINDOWS or user32 is None or gdi32 is None:
@@ -694,13 +726,15 @@ def capture_monitor_gdi(monitor: MonitorInfo) -> np.ndarray:
         bmi.bmiHeader.biBitCount = 32
         bmi.bmiHeader.biCompression = BI_RGB
 
-        raw = ctypes.create_string_buffer(w * h * 4)
-        lines = gdi32.GetDIBits(hdc_mem, hbm, 0, h, raw, ctypes.byref(bmi), DIB_RGB_COLORS)
+        # Write straight into pre-allocated contiguous NumPy BGRA buffer (eliminates 29.5 MB of temp copies!)
+        bgra = np.empty((h, w, 4), dtype=np.uint8)
+        lines = gdi32.GetDIBits(
+            hdc_mem, hbm, 0, h, ctypes.c_void_p(bgra.ctypes.data), ctypes.byref(bmi), DIB_RGB_COLORS
+        )
         if lines == 0:
             raise RuntimeError(f"GetDIBits failed (err={ctypes.get_last_error()})")
 
-        bgra = np.frombuffer(raw.raw, dtype=np.uint8).reshape((h, w, 4))
-        return np.ascontiguousarray(bgra[:, :, [2, 1, 0]])
+        return np.ascontiguousarray(bgra[:, :, 2::-1])
     finally:
         if hdc_mem and old_obj:
             gdi32.SelectObject(hdc_mem, old_obj)

@@ -32,6 +32,11 @@ from veripane_brain.clipboard_ops import (
 )
 from veripane_brain.config import BrainConfig
 from veripane_brain.fast_path import CrossAppOrchestrator, parse_calculator_display_number
+from veripane_brain.file_dialog import (
+    FileDialogSpec,
+    execute_file_dialog,
+    parse_file_dialog_spec,
+)
 from veripane_brain.gatekeeper import DANGER_CATEGORY_LABELS, GateVerdict, PreActionGatekeeper
 from veripane_brain.ipc_client import CoreIpcClient
 from veripane_brain.local_consent import (
@@ -508,6 +513,19 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "max_chars": {"type": "integer", "minimum": 1, "maximum": 65536, "default": 8000},
                 "timeout_ms": {"type": "integer", "minimum": 50, "maximum": 5000, "default": 600},
                 "restore_clipboard": {"type": "boolean", "default": False, "description": "When op='copy_selection', restore prior clipboard text after extracting selection."},
+            },
+        },
+        {
+            "title": "FileDialogAction",
+            "type": "object",
+            "required": ["kind", "path", "mode"],
+            "properties": {
+                "kind": {"const": "file_dialog"},
+                "path": {"type": "string", "minLength": 1, "description": "Target local file path to open or save via active Windows #32770 file dialog."},
+                "mode": {"type": "string", "enum": ["open", "save"], "description": "Dialog operation mode ('open' or 'save')."},
+                "overwrite": {"type": "boolean", "default": False, "description": "Allow overwriting an existing file on mode='save' (still requires Tier-2 local confirmation)."},
+                "timeout_ms": {"type": "integer", "minimum": 500, "maximum": 15000, "default": 4000},
+                "verify_file": {"type": "boolean", "default": True, "description": "Verify the saved file exists on disk after dialog closes (mode='save')."},
             },
         },
     ]
@@ -2117,6 +2135,7 @@ class VeriPanePluginRuntime:
             | FocusWindowSpec
             | WindowArrangeSpec
             | ClipboardOpsSpec
+            | FileDialogSpec
             | LaunchAppSpec
             | CloseWindowSpec
             | ClickTextSpec
@@ -2136,6 +2155,7 @@ class VeriPanePluginRuntime:
                 "focus_window",
                 "window_arrange",
                 "clipboard_ops",
+                "file_dialog",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2159,6 +2179,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_window_arrange_spec(raw, index=idx))
                     elif kind_s == "clipboard_ops":
                         parsed_actions.append(parse_clipboard_ops_spec(raw, index=idx))
+                    elif kind_s == "file_dialog":
+                        parsed_actions.append(parse_file_dialog_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -2392,6 +2414,7 @@ class VeriPanePluginRuntime:
             FocusWindowSpec,
             WindowArrangeSpec,
             ClipboardOpsSpec,
+            FileDialogSpec,
             LaunchAppSpec,
             CloseWindowSpec,
             ClickTextSpec,
@@ -2990,6 +3013,82 @@ class VeriPanePluginRuntime:
                         blocked_count += 1
                     break
                 executed_count += 1
+                continue
+
+            if isinstance(act, FileDialogSpec):
+                dispatched_count += 1
+                fd_out = await execute_file_dialog(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_fd: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": fd_out.ok,
+                    "executed": fd_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": fd_out.blocked_by_emergency_stop,
+                    "tier": fd_out.tier,
+                    "rule_id": fd_out.rule_id,
+                    "message": fd_out.reason,
+                    "file_dialog_result": fd_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"file_dialog_{fd_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                if fd_out.status == "confirmation_required":
+                    approved_fd, fd_meta = await self._maybe_confirm_danger_action(
+                        danger_category=fd_out.danger_category or "delete_format",
+                        reason=fd_out.reason,
+                        action_summary=f"file_dialog(mode={act.mode!r}, path={fd_out.resolved_path!r})",
+                        foreground_app="file_dialog",
+                    )
+                    confirmation_required = True
+                    confirmation_status = str(
+                        fd_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                    )
+                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                    confirmation_countdown_ms = fd_out.countdown_ms
+                    step_rec_fd["danger_category"] = fd_out.danger_category
+                    step_rec_fd["confirmation_required"] = True
+                    step_rec_fd["confirmation_status"] = confirmation_status
+                    step_rec_fd["confirmation_id"] = confirmation_id
+                    step_rec_fd["countdown_ms"] = confirmation_countdown_ms
+                    if "dialog_shown" in fd_meta:
+                        step_rec_fd["dialog_shown"] = fd_meta["dialog_shown"]
+                    if not approved_fd and fd_meta.get("reason"):
+                        step_rec_fd["message"] = fd_meta["reason"]
+                        fd_out.reason = fd_meta["reason"]
+                results.append(step_rec_fd)
+                if not fd_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if fd_out.status in ("denied", "confirmation_required")
+                        else "file_dialog"
+                    )
+                    failed_tier = fd_out.tier
+                    failed_rule_id = fd_out.rule_id
+                    top_status = fd_out.status
+                    top_error_code = fd_out.error_code
+                    top_reason = fd_out.reason
+                    if fd_out.blocked_by_emergency_stop or fd_out.status in ("denied", "confirmation_required"):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                uia = None
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -4636,8 +4735,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 15 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 16 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
