@@ -45,8 +45,8 @@ Most computer-use agents either lock you to macOS and a \$100+/mo subscription, 
 
 - **Millisecond Windows Core**: Pure-`ctypes` DirectX 11 **DXGI Desktop Duplication** (`d3d11.dll` + `dxgi.dll`, **10.37 ms p50** strictly dirty-frame `3440×1440 → 1280×536` JPEG), **4.37 ms** `SendInput` clicks, and **17.72 ms/step** (~56 steps/s) full local control loops — plus a companion ~1.2 MB native Rust engine in `core/` (CI-verified on `windows-latest`).
 - **Offline SAC-Safe Voice & Natural-Language Planning**: Pure `numpy` + `onnxruntime` **SenseVoiceSmall int8 ONNX** offline STT (`41–197 ms`/utterance, zero `ctranslate2` unsigned binaries) paired with a general NL intent/spoken-math planner (**25/25 = 100.0%** across colloquial, omitted, inverted, filler-heavy & spoken Chinese math phrasings), **2.94–4.21 s** voice-to-3-app E2E, and **42.5–45.2 ms** mid-execution voice-stop trigger.
-- **Zero-Coordinate `click_text`, Hybrid `UIA + Offline Windows OCR` SoM, Window Control & Conditional `wait_until`**: Single-batch **`click_text`** resolves live COM UIA first (`28.2 ms`) and auto-falls back to native-resolution **Parallel Dual-Polarity `Windows.Media.Ocr`** (`64.7 ms` full dual-polarity p50, zero API keys, reads colored CTA buttons on zero-UIA Canvas/Game/Store/PDF apps while keeping Tier-2/3 gating active!) — plus `2.97×–5.66×` faster zero-swizzle BGRA **`PostActionVerifier`** (`11.7 ms` Paint verify, `7.3 ms` flood-leak guard), zero-swap BGRA **Set-of-Mark (`6.21 ms`)**, multi-monitor **`open_windows`** + **`focus_window`**, and deterministic **`wait_until`**.
-- **4-Tier Authorization & Hardware Override**: Independent `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks detect physical mouse movement, double-`Esc`, and single-press **`F8`** backup hotkey via `LLMHF_INJECTED` / `LLKHF_INJECTED` (`4.18 ms` local halt, `0.15 ms` F8 trip, auto-releasing held modifiers). Remote `safety_reset` is permanently rejected; only the host user can re-arm via the desktop HUD pill (`WDA_EXCLUDEFROMCAPTURE` + Tier-3 blacklisted).
+- **Zero-Coordinate `click_text` + `type_into`, Hybrid `UIA + Offline Windows OCR` SoM, Window Control & `veripane run` CLI**: Single-batch **`click_text`** (`28.2 ms`) and **`type_into`** (`35.2 ms`, direct Edit/ComboBox or label-adjacent Edit pairing + OCR fallback) let agents click and fill any unseen Windows UI with zero coordinates and zero extra `screen_observe` calls — backed by Hybrid Shallow-First COM UIA (**2.36× faster** on virtualized lists: `msinfo32.exe` `67.1 → 28.4 ms` p50), native-resolution **Parallel Dual-Polarity `Windows.Media.Ocr`** (`64.7 ms` dual-polarity p50), `2.97×–5.66×` faster zero-swizzle BGRA **`PostActionVerifier`** (`11.7 ms` Paint verify, `7.3 ms` flood-leak guard), zero-swap BGRA **Set-of-Mark (`6.21 ms`)**, multi-monitor **`open_windows`** + **`focus_window`**, deterministic **`wait_until`**, and declarative **`veripane run <playbook.json>`** CLI (safe Dry-Run by default).
+- **4-Tier Authorization & Hardware Override**: Independent `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks detect physical mouse movement, double-`Esc`, and single-press **`F8`** backup hotkey via `LLMHF_INJECTED` / `LLKHF_INJECTED` (`4.18 ms` local halt, `0.15 ms` F8 trip, auto-releasing held modifiers). Remote `safety_reset` is permanently rejected; only the host user can re-arm via the non-focus-stealing desktop HUD pill (`WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` + Tier-3 blacklisted).
 - **100% Windows Smart App Control Resilient**: Runs using **only Microsoft-signed Windows system DLLs** (`d3d11.dll`, `dxgi.dll`, `gdiplus.dll`, `gdi32.dll`, `user32.dll`, `ole32.dll`, `UIAutomationCore.dll`, `winmm.dll`) — zero unsigned `.exe` or `.pyd` dependencies required.
 
 ---
@@ -72,6 +72,9 @@ Read skills/veripane-computer-use/SKILL.md, run `veripane.cmd doctor --json`, an
 
 # 3. Run real local latency benchmarks on your machine
 .\veripane.cmd bench --json
+
+# 4. Run a declarative JSON action playbook (safe Dry-Run by default; pass --live for real input)
+.\veripane.cmd run .\playbook.json --json
 ```
 
 <details>

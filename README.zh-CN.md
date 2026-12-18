@@ -45,8 +45,8 @@
 
 - **毫秒级 Windows 底层引擎**：纯 `ctypes` 直调 DirectX 11 **DXGI Desktop Duplication**（`d3d11.dll` + `dxgi.dll`，3440×1440 带鱼屏严格 100% 脏帧截屏+JPEG 仅 **10.37 ms p50**）、**4.37 ms** `SendInput` 点击、**17.72 ms/步**（~56 步/秒）完整本地控制环；同时保留 `core/` 目录 ~1.2 MB 原生 Rust 引擎（GitHub Actions `windows-latest` CI 验证）。
 - **SAC 免疫离线语音 + 任意自然语言规划**：纯 `numpy` + `onnxruntime` 运行 **SenseVoiceSmall int8 ONNX** 离线语音识别（单句 **41–197 ms**，无未签名 `ctranslate2`），配合通用自然语言与中文口语算术规划器（25 种口语/省略/倒装/填充词说法实测 **25/25 = 100.0%**）、离线语音三件套端到端 **2.94–4.21 秒**、执行中喊停 **42.5–45.2 ms** 触发急停。
-- **零坐标 `click_text` 语义点击 + 混合 `UIA + 并行双极性 OCR` SoM + 窗口切换 + 条件等待**：单批次 **`click_text`** 优先走单次 IPC COM UIA（`28.2 ms`），未命中自动兜底原生分辨率**并行双极性 `Windows.Media.Ocr`**（`64.7 ms` 双通道 p50、零 API Key、SAC 免疫，无需先传大图算坐标即可精准点击任意 UIA 或零 UIA Canvas/游戏/商店/PDF 文字按钮，且照常执行 Tier-2/3 拦截）+ 提速 `2.97×–5.66×` 的零重排 BGRA **`PostActionVerifier`**（`11.7 ms` 动作后核验、`7.3 ms` 防漏填预测）+ 多屏 **`open_windows` / `focus_window`** + **`wait_until`**。
-- **四级安全授权与硬件急停**：独立线程挂载 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 钩子，通过 `LLMHF_INJECTED` / `LLKHF_INJECTED` 精准区分人手介入与 AI 注入，支持物理鼠标移动、双击 `Esc` 与单按 **`F8`** 备用急停（`4.18 ms` 本机熔断、`0.15 ms` F8 触发，自动释放修饰键）；远程 `safety_reset` 永久拒绝，仅本机用户可通过桌面悬浮条确认复位。
+- **零坐标 `click_text` / `type_into` 语义操控 + 混合浅层优先 COM UIA + 并行双极性 OCR + `veripane run` 剧本引擎**：单批次 **`click_text`**（`28.2 ms`）与 **`type_into`**（`35.2 ms`，支持直连 `Edit/ComboBox`、标签邻近输入框自动配对与 OCR 兜底）让外部 AI 零坐标完成点击与表单填写，同时严格过四级安全闸门；底层混合浅层优先 COM UIA 对虚拟化列表提速 **2.36×**（`msinfo32.exe` `67.1 → 28.4 ms` p50），叠加原生分辨率**并行双极性 `Windows.Media.Ocr`**（`64.7 ms`）、提速 `2.97×–5.66×` 的零重排 BGRA **`PostActionVerifier`**（`11.7 ms`）、多屏 **`open_windows` / `focus_window`**、**`wait_until`**，以及默认安全 Dry-Run 的 **`veripane run <playbook.json>`** CLI。
+- **四级安全授权与硬件急停**：独立线程挂载 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 钩子，通过 `LLMHF_INJECTED` / `LLKHF_INJECTED` 精准区分人手介入与 AI 注入，支持物理鼠标移动、双击 `Esc` 与单按 **`F8`** 备用急停（`4.18 ms` 本机熔断、`0.15 ms` F8 触发，自动释放修饰键）；远程 `safety_reset` 永久拒绝，仅本机用户可通过不抢前台焦点的桌面悬浮条确认复位（`WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` + Tier-3 黑名单）。
 - **原生免疫 Windows 智能应用控制（SAC）**：全链路只调用微软签名系统 DLL（`d3d11.dll`、`dxgi.dll`、`gdiplus.dll`、`gdi32.dll`、`user32.dll`、`ole32.dll`、`UIAutomationCore.dll`、`winmm.dll`），**无需关闭智能应用控制**，不依赖未签名 `.pyd` 或 `.exe`。
 
 ---
@@ -72,6 +72,9 @@
 
 # 3. 在本机跑一遍真实性能基准测试
 .\veripane.cmd bench --json
+
+# 4. 运行声明式 JSON 动作剧本（默认安全 Dry-Run；加 --live 执行真实键鼠注入）
+.\veripane.cmd run .\playbook.json --json
 ```
 
 <details>

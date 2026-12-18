@@ -45,14 +45,18 @@ from veripane_brain.protocol import (
     ClickAction,
     DragAction,
     ForegroundWindowInfo,
+    HotkeyAction,
     OverlayState,
     TypeTextAction,
 )
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.text_grounding import (
     ClickTextSpec,
+    TypeIntoSpec,
     parse_click_text_spec,
+    parse_type_into_spec,
     resolve_click_text_target,
+    resolve_type_into_target,
 )
 from veripane_brain.verifier import (
     ActionExpectation,
@@ -201,6 +205,23 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "kind": {"const": "type_text"},
                 "text": {"type": "string"},
                 "submit": {"type": "boolean", "default": False},
+            },
+        },
+        {
+            "title": "TypeIntoAction",
+            "type": "object",
+            "required": ["kind", "target", "text"],
+            "properties": {
+                "kind": {"const": "type_into"},
+                "target": {"type": "string", "minLength": 1, "description": "Visible input field name or adjacent label text."},
+                "text": {"type": "string", "description": "Text to enter into the resolved input control."},
+                "clear_first": {"type": "boolean", "default": True, "description": "Select-all + Backspace existing text before typing."},
+                "submit": {"type": "boolean", "default": False, "description": "Press Enter after typing."},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 2000},
+                "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
             },
         },
         {
@@ -1207,17 +1228,25 @@ class VeriPanePluginRuntime:
                 "results": [],
             }
 
-        parsed_actions: list[Action | WaitUntilSpec | FocusWindowSpec | ClickTextSpec] = []
+        parsed_actions: list[Action | WaitUntilSpec | FocusWindowSpec | ClickTextSpec | TypeIntoSpec] = []
         resolved_som_meta: list[SomElement | None] = []
         for idx, raw in enumerate(actions):
-            if isinstance(raw, dict) and raw.get("kind") in ("wait_until", "focus_window", "click_text"):
+            if isinstance(raw, dict) and raw.get("kind") in (
+                "wait_until",
+                "focus_window",
+                "click_text",
+                "type_into",
+            ):
                 try:
-                    if raw.get("kind") == "wait_until":
+                    kind_s = raw.get("kind")
+                    if kind_s == "wait_until":
                         parsed_actions.append(parse_wait_until_spec(raw, index=idx))
-                    elif raw.get("kind") == "focus_window":
+                    elif kind_s == "focus_window":
                         parsed_actions.append(parse_focus_window_spec(raw, index=idx))
-                    else:
+                    elif kind_s == "click_text":
                         parsed_actions.append(parse_click_text_spec(raw, index=idx))
+                    else:
+                        parsed_actions.append(parse_type_into_spec(raw, index=idx))
                     resolved_som_meta.append(None)
                 except ValueError as exc:
                     reason = str(exc)
@@ -1386,9 +1415,15 @@ class VeriPanePluginRuntime:
                 }
 
         ipc = await self.ensure_connected()
-        uia = await ipc.request_uia(max_elements=60)
+        # Optimization: defer initial COM UIA snapshot when step 1 is a self-grounding action
+        # (focus_window / click_text / type_into) and no Set-of-Mark element_id needs HWND validation!
+        first_act = parsed_actions[0]
+        need_initial_uia = any(m is not None for m in resolved_som_meta) or not isinstance(
+            first_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
+        )
+        uia: Any = await ipc.request_uia(max_elements=60) if need_initial_uia else None
         # Guard: if any action used a Set-of-Mark element_id, ensure foreground window hasn't switched!
-        if any(m is not None for m in resolved_som_meta) and self._last_som_hwnd:
+        if any(m is not None for m in resolved_som_meta) and self._last_som_hwnd and uia is not None:
             cur_hwnd = int(uia.foreground.hwnd) if uia.foreground else 0
             if cur_hwnd and cur_hwnd != self._last_som_hwnd:
                 ms = round((time.perf_counter() - t0) * 1000, 1)
@@ -1451,7 +1486,9 @@ class VeriPanePluginRuntime:
             checked_count += 1
             if isinstance(act, WaitUntilSpec):
                 dispatched_count += 1
-                fg_hwnd_wait = int(uia.foreground.hwnd) if uia.foreground else 0
+                if uia is None and act.condition == "ocr_text":
+                    uia = await ipc.request_uia(max_elements=0)
+                fg_hwnd_wait = int(uia.foreground.hwnd) if (uia is not None and uia.foreground) else 0
                 mon_wait = ipc.hello.monitor if ipc.hello else None
 
                 def _run_wait_ocr(b64: str) -> Any:
@@ -1505,9 +1542,12 @@ class VeriPanePluginRuntime:
                     break
                 executed_count += 1
                 # Refresh UIA so any subsequent action in the batch is gated against the latest window!
+                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
                 if wait_outcome.last_uia is not None and act.condition == "uia_text":
                     uia = wait_outcome.last_uia
-                elif idx + 1 < len(parsed_actions):
+                elif next_act is not None and not isinstance(
+                    next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
+                ):
                     uia = await ipc.request_uia(max_elements=60)
                 continue
 
@@ -1564,7 +1604,234 @@ class VeriPanePluginRuntime:
                         blocked_count += 1
                     break
                 executed_count += 1
-                if idx + 1 < len(parsed_actions):
+                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                if next_act is not None and not isinstance(
+                    next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
+                ):
+                    uia = await ipc.request_uia(max_elements=60)
+                else:
+                    uia = None
+                continue
+
+            if isinstance(act, TypeIntoSpec):
+                def _type_into_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                ground_t = await resolve_type_into_target(
+                    act,
+                    ipc=ipc,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_type_into_ocr,
+                )
+                if ground_t.last_uia is not None:
+                    uia = ground_t.last_uia
+                if not ground_t.matched:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "text_grounding"
+                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                    top_reason = ground_t.reason
+                    if ground_t.blocked_by_emergency_stop:
+                        blocked_count += 1
+                        top_status = "blocked_by_emergency_stop"
+                        top_error_code = "emergency_stop_active"
+                    else:
+                        top_status = "target_text_not_found"
+                        top_error_code = "type_into_target_not_found"
+                    results.append(
+                        {
+                            "step": idx + 1,
+                            "action": raw,
+                            "ok": False,
+                            "executed": False,
+                            "blocked_by_emergency_stop": ground_t.blocked_by_emergency_stop,
+                            "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                            "message": ground_t.reason,
+                            "grounding": {
+                                "matched": False,
+                                "elapsed_ms": ground_t.elapsed_ms,
+                                "polls": ground_t.polls,
+                                "match_count": ground_t.match_count,
+                            },
+                            "verification": {
+                                "applicable": False,
+                                "ok": None,
+                                "status": "skipped",
+                                "skip_reason": top_error_code,
+                                "deviation_kind": "",
+                                "metrics": {},
+                            },
+                        }
+                    )
+                    break
+
+                click_sub = ClickAction(
+                    x=ground_t.center_norm[0],
+                    y=ground_t.center_norm[1],
+                    button="left",
+                    clicks=1,
+                )
+                type_sub = TypeTextAction(text=act.text)
+                eff_target_t = " ".join(
+                    part for part in (target_text, act.target, ground_t.label_text, ground_t.name) if part
+                )
+                fg_now = uia.foreground if uia is not None else None
+                els_now = uia.elements if uia is not None else []
+
+                # Audit BOTH focus click and text payload through 4-tier Gatekeeper BEFORE any OS event!
+                dec_click = self.gatekeeper.evaluate(
+                    action=click_sub,
+                    foreground=fg_now,
+                    target_text=eff_target_t,
+                    session_id=session_id,
+                    screen_uia=els_now,
+                )
+                dec_type = (
+                    self.gatekeeper.evaluate(
+                        action=type_sub,
+                        foreground=fg_now,
+                        target_text=eff_target_t,
+                        session_id=session_id,
+                        screen_uia=els_now,
+                    )
+                    if dec_click.verdict == GateVerdict.ALLOW
+                    else dec_click
+                )
+                decision_t = dec_click if dec_click.verdict != GateVerdict.ALLOW else dec_type
+                if decision_t.verdict != GateVerdict.ALLOW:
+                    all_ok = False
+                    blocked_count += 1
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper"
+                    failed_tier = decision_t.tier.value
+                    failed_rule_id = decision_t.rule_id
+                    top_reason = decision_t.reason
+                    step_entry_t: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": False,
+                        "executed": False,
+                        "verdict": decision_t.verdict.value,
+                        "tier": decision_t.tier.value,
+                        "rule_id": decision_t.rule_id,
+                        "message": decision_t.reason,
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"gatekeeper_{decision_t.verdict.value}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    if decision_t.verdict == GateVerdict.REQUIRE_CONFIRMATION:
+                        top_status = "confirmation_required"
+                        top_error_code = "tier2_confirmation_required"
+                        confirmation_required = True
+                        confirmation_status = "confirmation_required_not_prompted"
+                        confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                        confirmation_countdown_ms = decision_t.countdown_ms
+                        step_entry_t["confirmation_required"] = True
+                        step_entry_t["confirmation_status"] = confirmation_status
+                        step_entry_t["confirmation_id"] = confirmation_id
+                        step_entry_t["countdown_ms"] = confirmation_countdown_ms
+                    else:
+                        top_status = "denied"
+                        top_error_code = decision_t.rule_id or "gatekeeper_denied"
+                    results.append(step_entry_t)
+                    break
+
+                dispatched_count += 1
+                exec_sub = await ipc.execute_action(click_sub)
+                if exec_sub.ok and not exec_sub.blocked_by_emergency_stop and act.clear_first and is_live:
+                    await asyncio.sleep(0.04)
+                    if self._current_emergency_stop() or ipc.emergency_stop:
+                        exec_sub = type(exec_sub)(
+                            ok=False,
+                            dry_run=not is_live,
+                            blocked_by_emergency_stop=True,
+                            message="Aborted type_into before clear: EMERGENCY_STOP active",
+                        )
+                    else:
+                        exec_sub = await ipc.execute_action(HotkeyAction(keys=["ctrl", "a"]))
+                        if exec_sub.ok and not exec_sub.blocked_by_emergency_stop:
+                            exec_sub = await ipc.execute_action(HotkeyAction(keys=["backspace"]))
+                if exec_sub.ok and not exec_sub.blocked_by_emergency_stop and act.text:
+                    if is_live:
+                        await asyncio.sleep(0.03)
+                    exec_sub = await ipc.execute_action(type_sub)
+                if exec_sub.ok and not exec_sub.blocked_by_emergency_stop and act.submit:
+                    if is_live:
+                        await asyncio.sleep(0.02)
+                    if self._current_emergency_stop() or ipc.emergency_stop:
+                        exec_sub = type(exec_sub)(
+                            ok=False,
+                            dry_run=not is_live,
+                            blocked_by_emergency_stop=True,
+                            message="Aborted type_into before submit: EMERGENCY_STOP active",
+                        )
+                    else:
+                        exec_sub = await ipc.execute_action(HotkeyAction(keys=["enter"]))
+
+                actually_exec_t = bool(exec_sub.ok and not exec_sub.blocked_by_emergency_stop)
+                if actually_exec_t:
+                    executed_count += 1
+                elif exec_sub.blocked_by_emergency_stop:
+                    blocked_count += 1
+
+                step_rec_t: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": exec_sub.ok,
+                    "executed": actually_exec_t,
+                    "dry_run": exec_sub.dry_run,
+                    "blocked_by_emergency_stop": exec_sub.blocked_by_emergency_stop,
+                    "tier": decision_t.tier.value,
+                    "message": exec_sub.message,
+                    "resolved_target": {
+                        "source": ground_t.source,
+                        "strategy": ground_t.strategy,
+                        "name": ground_t.name,
+                        "label_text": ground_t.label_text,
+                        "control_type": ground_t.control_type,
+                        "bbox_norm": list(ground_t.bbox_norm),
+                        "center_norm": list(ground_t.center_norm),
+                        "grounding_ms": ground_t.elapsed_ms,
+                        "polls": ground_t.polls,
+                        "clear_first": act.clear_first,
+                        "submit": act.submit,
+                    },
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": "type_into_input_completed" if exec_sub.ok else "execution_failed",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_t)
+                if not exec_sub.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "execution"
+                    failed_tier = decision_t.tier.value
+                    top_reason = exec_sub.message
+                    if exec_sub.blocked_by_emergency_stop:
+                        top_status = "blocked_by_emergency_stop"
+                        top_error_code = "emergency_stop_active"
+                    else:
+                        top_status = "execution_failed"
+                        top_error_code = "core_execution_failed"
+                    break
+                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                if next_act is not None and not isinstance(
+                    next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
+                ):
                     uia = await ipc.request_uia(max_elements=60)
                 continue
 
@@ -1642,6 +1909,8 @@ class VeriPanePluginRuntime:
                     clicks=act.clicks,
                 )
 
+            if uia is None:
+                uia = await ipc.request_uia(max_elements=60)
             effective_target_text = (
                 target_text
                 or (resolved_text_meta["name"] if resolved_text_meta is not None else "")
@@ -2459,8 +2728,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (click/click_text/drag/type_text/hotkey/scroll/wait/wait_until/focus_window). "
-                    "Supports zero-coordinate `click_text` (hybrid COM UIA + Windows OCR), SoM `element_id` clicks, conditional "
+                    "Non-empty list of normalized [0,1000] actions (click/click_text/type_into/drag/type_text/hotkey/scroll/wait/wait_until/focus_window). "
+                    "Supports zero-coordinate `click_text` & `type_into` (hybrid COM UIA + Windows OCR), SoM `element_id` clicks, conditional "
                     "`wait_until` polling, and gatekeeper-protected `focus_window` switching. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

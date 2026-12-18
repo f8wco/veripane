@@ -17,6 +17,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import subprocess
 import sys
 from typing import Any, Awaitable, Callable
 
@@ -53,6 +54,15 @@ cfg = json.loads(sys.argv[1])
 win_sid = _get_session_id()
 cmd_q = queue.Queue()
 
+_prev_fg_hwnd = 0
+if sys.platform == "win32":
+    try:
+        _u32_init = ctypes.windll.user32
+        _u32_init.GetForegroundWindow.restype = ctypes.c_void_p
+        _prev_fg_hwnd = int(_u32_init.GetForegroundWindow() or 0)
+    except Exception:
+        _prev_fg_hwnd = 0
+
 def _stdin_reader():
     for raw in sys.stdin:
         raw = raw.strip()
@@ -67,16 +77,19 @@ def _stdin_reader():
 threading.Thread(target=_stdin_reader, daemon=True).start()
 
 root = tk.Tk()
+# Hide immediately BEFORE first paint so we can apply WS_EX_NOACTIVATE + WDA_EXCLUDEFROMCAPTURE
+# and reveal via SW_SHOWNOACTIVATE without EVER stealing foreground focus from the active app!
+root.withdraw()
 root.title(cfg["window_title"])
 root.resizable(False, False)
-root.attributes("-topmost", True)
 root.configure(bg="#151C28")
 
-# Exclude from capture if possible? NO — keep visible to user; Tier-3 title blacklist protects it from AI clicks!
 w, h = 290, 46
 sw = root.winfo_screenwidth()
 sh = root.winfo_screenheight()
-root.geometry(f"{w}x{h}+{max(0, sw - w - 18)}+{max(0, sh - h - 68)}")
+pos_x = max(0, sw - w - 18)
+pos_y = max(0, sh - h - 68)
+root.geometry(f"{w}x{h}+{pos_x}+{pos_y}")
 
 state = {"emergency_stop": False, "pending_approvals": 0, "active_sessions": 0}
 
@@ -149,25 +162,92 @@ def _poll_commands():
 # Prevent accidental close from killing the reset pill; minimize instead.
 root.protocol("WM_DELETE_WINDOW", root.iconify)
 
-def _notify_ready():
+def _reveal_without_focus():
     excluded = False
+    noactivate_applied = False
+    visible = False
     try:
         root.update_idletasks()
-        # Exclude HUD from screen capture (WDA_EXCLUDEFROMCAPTURE = 0x11) and avoid stealing focus (WS_EX_NOACTIVATE)
         if sys.platform == "win32":
             user32 = ctypes.windll.user32
+            user32.GetParent.argtypes = [ctypes.c_void_p]
+            user32.GetParent.restype = ctypes.c_void_p
+            user32.GetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            user32.GetWindowLongW.restype = ctypes.c_long
+            user32.SetWindowLongW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_long]
+            user32.SetWindowLongW.restype = ctypes.c_long
+            user32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            user32.ShowWindow.restype = ctypes.c_int
+            user32.SetWindowPos.argtypes = [
+                ctypes.c_void_p,
+                ctypes.c_void_p,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.c_uint,
+            ]
+            user32.SetWindowPos.restype = ctypes.c_int
+            user32.SetWindowDisplayAffinity.argtypes = [ctypes.c_void_p, ctypes.c_uint]
+            user32.SetWindowDisplayAffinity.restype = ctypes.c_int
+            user32.IsWindowVisible.argtypes = [ctypes.c_void_p]
+            user32.IsWindowVisible.restype = ctypes.c_int
+            user32.GetForegroundWindow.restype = ctypes.c_void_p
+            user32.SetForegroundWindow.argtypes = [ctypes.c_void_p]
+            user32.SetForegroundWindow.restype = ctypes.c_int
+            user32.IsWindow.argtypes = [ctypes.c_void_p]
+            user32.IsWindow.restype = ctypes.c_int
+
             hwnd = user32.GetParent(root.winfo_id()) or root.winfo_id()
-            excluded = bool(user32.SetWindowDisplayAffinity(hwnd, 0x00000011))
             GWL_EXSTYLE = -20
+            WS_EX_TOPMOST = 0x00000008
+            WS_EX_TOOLWINDOW = 0x00000080
             WS_EX_NOACTIVATE = 0x08000000
-            ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
-            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE)
-        visible = bool(root.winfo_viewable()) and (win_sid != 0)
+            SW_SHOWNOACTIVATE = 4
+            HWND_TOPMOST = ctypes.c_void_p(-1 & 0xFFFFFFFFFFFFFFFF)
+            SWP_NOMOVE = 0x0002
+            SWP_NOSIZE = 0x0001
+            SWP_NOACTIVATE = 0x0010
+            SWP_SHOWWINDOW = 0x0040
+            SWP_FRAMECHANGED = 0x0020
+
+            ex = int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE))
+            user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW)
+            noactivate_applied = bool(int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE)) & WS_EX_NOACTIVATE)
+            excluded = bool(user32.SetWindowDisplayAffinity(hwnd, 0x00000011))
+            # Reveal topmost WITHOUT activating or stealing keyboard/foreground focus!
+            user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
+            user32.SetWindowPos(
+                hwnd,
+                HWND_TOPMOST,
+                pos_x,
+                pos_y,
+                w,
+                h,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
+            )
+            # If Tk's UpdateWrapper momentarily activated the wrapper HWND during update_idletasks(),
+            # immediately return foreground focus to the user's previous window!
+            cur_fg = int(user32.GetForegroundWindow() or 0)
+            if _prev_fg_hwnd and cur_fg == int(hwnd) and user32.IsWindow(_prev_fg_hwnd):
+                user32.SetForegroundWindow(_prev_fg_hwnd)
+            visible = bool(user32.IsWindowVisible(hwnd)) and (win_sid != 0)
+        else:
+            root.deiconify()
+            visible = bool(root.winfo_viewable()) and (win_sid != 0)
     except Exception:
         visible = False
-    _emit({"event": "ready", "windows_session_id": win_sid, "visible": visible, "excluded_from_capture": excluded})
+    _emit(
+        {
+            "event": "ready",
+            "windows_session_id": win_sid,
+            "visible": visible,
+            "excluded_from_capture": excluded,
+            "noactivate": noactivate_applied,
+        }
+    )
 
-root.after(120, _notify_ready)
+root.after(20, _reveal_without_focus)
 root.after(150, _poll_commands)
 root.mainloop()
 """
@@ -190,6 +270,7 @@ class LocalDesktopResetHud:
         self._reader_task: asyncio.Task[None] | None = None
         self._visible: bool = False
         self._excluded_from_capture: bool = False
+        self._noactivate: bool = False
         self._windows_session_id: int | None = get_current_windows_session_id()
         self._last_state: dict[str, Any] = {
             "emergency_stop": False,
@@ -208,6 +289,7 @@ class LocalDesktopResetHud:
             "running": self.running,
             "visible": self._visible and self.running,
             "excluded_from_capture": self._excluded_from_capture and self.running,
+            "noactivate": self._noactivate and self.running,
             "windows_session_id": self._windows_session_id,
             "window_title": HUD_WINDOW_TITLE,
         }
@@ -224,14 +306,19 @@ class LocalDesktopResetHud:
             return
         try:
             payload = {"window_title": HUD_WINDOW_TITLE}
+            spawn_kwargs: dict[str, Any] = {
+                "stdin": asyncio.subprocess.PIPE,
+                "stdout": asyncio.subprocess.PIPE,
+                "stderr": asyncio.subprocess.PIPE,
+            }
+            if sys.platform == "win32":
+                spawn_kwargs["creationflags"] = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
             self._proc = await asyncio.create_subprocess_exec(
                 sys.executable,
                 "-c",
                 _TK_HUD_SCRIPT,
                 json.dumps(payload, ensure_ascii=False),
-                stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE,
-                stderr=asyncio.subprocess.PIPE,
+                **spawn_kwargs,
             )
             self._reader_task = asyncio.create_task(self._read_events())
             logger.info("LocalDesktopResetHud spawned (pid=%s, session=%s)", self._proc.pid, self._windows_session_id)
@@ -295,6 +382,7 @@ class LocalDesktopResetHud:
                 if kind == "ready":
                     self._visible = bool(ev.get("visible", False))
                     self._excluded_from_capture = bool(ev.get("excluded_from_capture", False))
+                    self._noactivate = bool(ev.get("noactivate", False))
                     if ev.get("windows_session_id") is not None:
                         self._windows_session_id = ev.get("windows_session_id")
                     await self.update_state(**self._last_state)

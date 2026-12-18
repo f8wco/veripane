@@ -6,11 +6,14 @@ Subcommands:
   - `setup [--target claude-code|codex|cursor|antigravity|all] [--transport stdio|streamable-http] [--live] [--portable] [--json]`:
     Prints ready-to-paste, non-destructive MCP configuration snippets with resolved executable paths.
   - `bench [--json] [--micro-only] [--output FILE]`: Runs reproducible Windows latency benchmarks.
+  - `run <playbook.json|-> [--live] [--session-id ID] [--no-verify] [--json]`:
+    Runs a declarative JSON action batch through the full 4-tier Gatekeeper & Verifier (defaults to safe Dry-Run!).
 """
 
 from __future__ import annotations
 
 import argparse
+import asyncio
 import json
 import os
 import socket
@@ -352,6 +355,89 @@ def generate_mcp_configs(
     }
 
 
+def load_playbook_payload(source: str) -> dict[str, Any]:
+    """Loads a JSON action playbook from a file path or '-' (stdin)."""
+    src = str(source or "").strip()
+    if not src:
+        raise ValueError("Playbook path cannot be empty (pass a JSON file path or '-' for stdin)")
+    if src == "-":
+        raw_text = sys.stdin.read()
+        default_name = "<stdin>"
+    else:
+        p = Path(src)
+        if not p.is_file():
+            raise FileNotFoundError(f"Playbook file not found: {p}")
+        raw_text = p.read_text(encoding="utf-8-sig")
+        default_name = p.name
+
+    try:
+        parsed = json.loads(raw_text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid playbook JSON ({default_name}): {exc}") from exc
+
+    if isinstance(parsed, list):
+        return {
+            "name": default_name,
+            "actions": parsed,
+            "expect": None,
+            "target_text": "",
+            "verify_after": True,
+        }
+    if isinstance(parsed, dict):
+        actions = parsed.get("actions")
+        if not isinstance(actions, list):
+            raise ValueError(f"Playbook object ({default_name}) must contain an 'actions' list")
+        return {
+            "name": str(parsed.get("name") or default_name),
+            "actions": actions,
+            "expect": parsed.get("expect"),
+            "target_text": str(parsed.get("target_text") or ""),
+            "verify_after": bool(parsed.get("verify_after", True)),
+        }
+    raise ValueError(f"Playbook ({default_name}) must be a JSON object or action list")
+
+
+async def run_playbook_async(
+    playbook: dict[str, Any],
+    *,
+    live: bool = False,
+    session_id: str = "",
+    verify_after: bool | None = None,
+) -> dict[str, Any]:
+    """Executes a declarative JSON action playbook through VeriPanePluginRuntime."""
+    if str(ROOT / "core_py") not in sys.path:
+        sys.path.insert(0, str(ROOT / "core_py"))
+
+    from veripane_brain.config import BrainConfig
+    from veripane_brain.mcp_server import VeriPanePluginRuntime
+
+    eff_verify = bool(playbook.get("verify_after", True)) if verify_after is None else bool(verify_after)
+    rt = VeriPanePluginRuntime(
+        config=BrainConfig(),
+        embedded_core=True,
+        core_live=bool(live),
+        enable_hooks=bool(live),
+        enable_overlay=bool(live),
+        enable_hud=False,
+    )
+    try:
+        res = await rt.tool_desktop_perform_actions(
+            actions=list(playbook["actions"]),
+            session_id=session_id,
+            target_text=str(playbook.get("target_text") or ""),
+            verify_after=eff_verify,
+            expect=playbook.get("expect"),
+        )
+    finally:
+        await rt.shutdown()
+    return {
+        "playbook": str(playbook.get("name") or ""),
+        "mode": "live" if live else "dry_run",
+        "version": get_build_version(),
+        **res,
+    }
+
+
 def _print_setup_human(cfgs: dict[str, Any], target: str) -> None:
     print(f"# VeriPane MCP Configuration (transport={cfgs['transport']})")
     if cfgs.get("start_daemon_command"):
@@ -417,6 +503,24 @@ def main(argv: list[str] | None = None) -> int:
     p_bench.add_argument("--output", default=None)
     p_bench.add_argument("-n", "--runs", type=int, default=20)
 
+    p_run = sub.add_parser(
+        "run",
+        help="Execute a declarative JSON action playbook (safe Dry-Run by default; pass --live for real input)",
+    )
+    p_run.add_argument("playbook", help="Path to playbook JSON file (or '-' to read JSON from stdin)")
+    p_run.add_argument(
+        "--live",
+        action="store_true",
+        help="Enable real Win32 SendInput execution (default: safe Dry-Run)",
+    )
+    p_run.add_argument("--session-id", default="", help="Optional Tier-1 session ID for guarded apps")
+    p_run.add_argument(
+        "--no-verify",
+        action="store_true",
+        help="Disable post-action visual verification on clicks/drags",
+    )
+    p_run.add_argument("--json", action="store_true", help="Output structured JSON report")
+
     p_mcp = sub.add_parser("mcp", help="Launch VeriPane MCP server (forwards remaining args)")
     p_mcp.add_argument("mcp_args", nargs=argparse.REMAINDER)
 
@@ -457,6 +561,45 @@ def main(argv: list[str] | None = None) -> int:
         if args.output:
             b_args.extend(["--output", args.output])
         return bench_main(b_args)
+
+    if args.cmd == "run":
+        try:
+            pb = load_playbook_payload(args.playbook)
+            rep = asyncio.run(
+                run_playbook_async(
+                    pb,
+                    live=bool(args.live),
+                    session_id=str(args.session_id or ""),
+                    verify_after=False if args.no_verify else None,
+                )
+            )
+        except Exception as exc:
+            err_rep = {
+                "ok": False,
+                "status": "invalid_playbook",
+                "error_code": "playbook_load_error",
+                "mode": "live" if args.live else "dry_run",
+                "version": get_build_version(),
+                "reason": str(exc),
+            }
+            if args.json:
+                print(json.dumps(err_rep, ensure_ascii=False, indent=2))
+            else:
+                print(f"VeriPane Run [FAIL]: {exc}", file=sys.stderr)
+            return 1
+
+        if args.json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+        else:
+            mark = "PASS" if rep.get("ok") else "FAIL"
+            print(
+                f"VeriPane Run [{mark}] ({rep['playbook']}, mode={rep['mode']}, "
+                f"{rep.get('executed_count', 0)}/{rep.get('requested_count', 0)} steps, "
+                f"{rep.get('duration_ms', 0)} ms)"
+            )
+            if rep.get("reason"):
+                print(f"  reason: {rep['reason']}")
+        return 0 if rep.get("ok") else 1
 
     if args.cmd == "mcp":
         from veripane_brain.mcp_server import main as mcp_main
