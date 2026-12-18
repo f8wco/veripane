@@ -1052,6 +1052,14 @@ class _COM_GUID(ctypes.Structure):
     ]
 
 
+_UIA_PATTERN_VALUE = 10002
+_UIA_PATTERN_TOGGLE = 10015
+_IID_VALUE_PATTERN = _COM_GUID(
+    0xA94CD8B1,
+    0x0844,
+    0x4CD6,
+    (ctypes.c_ubyte * 8)(0x9D, 0x2D, 0x64, 0x05, 0x37, 0xAB, 0x39, 0xE9),
+)
 _IID_RANGE_VALUE_PATTERN = _COM_GUID(
     0x59213F4F,
     0x7346,
@@ -1070,7 +1078,15 @@ _IID_SELECTION_ITEM_PATTERN = _COM_GUID(
     0x421A,
     (ctypes.c_ubyte * 8)(0x91, 0x94, 0x38, 0x02, 0x1F, 0x35, 0x78, 0xEA),
 )
+_IID_TOGGLE_PATTERN = _COM_GUID(
+    0x94CF8058,
+    0x9B8D,
+    0x4AB9,
+    (ctypes.c_ubyte * 8)(0x8B, 0xFD, 0x4C, 0xD0, 0xA3, 0x3C, 0x8C, 0x70),
+)
 _EXPAND_STATE_NAMES = {0: "collapsed", 1: "expanded", 2: "partially_expanded", 3: "leaf"}
+_TOGGLE_STATE_NAMES = {0: "off", 1: "on", 2: "indeterminate"}
+_CONTROL_TYPE_ID_BY_LOWER = {v.lower(): k for k, v in _UIA_CONTROL_TYPES.items()}
 
 
 def navigate_com_uia_tree(
@@ -1708,6 +1724,262 @@ def set_com_uia_slider_value(
         }
     except Exception as exc:
         logger.debug("set_com_uia_slider_value failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
+def inspect_com_uia_control_state(
+    hwnd: int,
+    monitor: MonitorInfo,
+    *,
+    target: str = "",
+    control_type: str = "",
+    automation_id: str = "",
+    match_mode: str = "contains",
+    compiled_regex: Any = None,
+    index: int = 0,
+    max_scan: int = 240,
+) -> dict[str, Any] | None:
+    """Inspects live state of a single Windows UIA control across all 5 native COM UIA patterns.
+
+    Pure-`ctypes`, zero-`comtypes`, zero-screenshot read-only inspector querying:
+    - Core properties (`ControlType`, `Name`, `AutomationId`, `IsEnabled`, `IsOffscreen`, `BoundingRectangle`)
+    - `ValuePattern` (`10002`): `value`, `is_read_only` (skipped for `PasswordBox` controls)
+    - `RangeValuePattern` (`10003`): `range_value`, `range_min`, `range_max`, `is_read_only`
+    - `ExpandCollapsePattern` (`10005`): `expand_state`
+    - `SelectionItemPattern` (`10010`): `is_selected`
+    - `TogglePattern` (`10015`): `toggle_state`
+    """
+    if not IS_WINDOWS or int(hwnd) <= 0 or oleaut32 is None or monitor is None:
+        return None
+    ctx = _get_thread_uia()
+    if not ctx.ready or ctx._fn_elem_from_hwnd_cache is None:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p, limit: int = 300) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:limit]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    def _match_str(cand: str, needle: str) -> bool:
+        if not needle:
+            return True
+        c = cand.strip()
+        if not c:
+            return False
+        if match_mode == "regex":
+            return bool(compiled_regex is not None and compiled_regex.search(c))
+        if match_mode == "exact":
+            return c.lower() == needle.lower()
+        return needle.lower() in c.lower()
+
+    try:
+        root = ctypes.c_void_p()
+        if (
+            ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(root)) < 0
+            or not root.value
+        ):
+            return None
+        ctx._bind_elem_fns(root)
+        to_release.append(root)
+
+        fn_find_all = _bind_vfn(
+            root, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        )
+
+        cond_use = ctx.cond
+        ct_filter = control_type.strip().lower()
+        if ct_filter:
+            ct_id = _CONTROL_TYPE_ID_BY_LOWER.get(ct_filter)
+            if ct_id is None:
+                return None
+            fn_cpc = _bind_vfn(ctx.uia, 23, ctypes.c_long, [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)])
+            var = _COM_VARIANT()
+            var.vt = 3  # VT_I4
+            var.lVal = ct_id
+            cond_ct = ctypes.c_void_p()
+            if fn_cpc(ctx.uia, _UIA_PROP_CONTROL_TYPE, var, ctypes.byref(cond_ct)) < 0 or not cond_ct.value:
+                return None
+            to_release.append(cond_ct)
+            cond_use = cond_ct
+
+        arr = ctypes.c_void_p()
+        if fn_find_all(root, _TREE_SCOPE_DESCENDANTS, cond_use, ctypes.byref(arr)) < 0 or not arr.value:
+            return None
+        to_release.append(arr)
+
+        fn_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+        fn_get = _bind_vfn(arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+        ln = ctypes.c_int(0)
+        if fn_len(arr, ctypes.byref(ln)) < 0 or ln.value <= 0:
+            return None
+
+        matches: list[tuple[ctypes.c_void_p, str, str, str]] = []
+        scan_lim = min(int(ln.value), max_scan)
+        aid_filter = automation_id.strip()
+        tgt_filter = target.strip()
+
+        for i in range(scan_lim):
+            el = ctypes.c_void_p()
+            if fn_get(arr, i, ctypes.byref(el)) < 0 or not el.value:
+                continue
+            to_release.append(el)
+            fn_ct = _bind_vfn(el, _VT_ELEM_CURRENT_CONTROL_TYPE, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+            fn_nm = _bind_vfn(el, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            fn_aid = _bind_vfn(el, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            ct_v = ctypes.c_int(0)
+            fn_ct(el, ctypes.byref(ct_v))
+            ct_name = _UIA_CONTROL_TYPES.get(int(ct_v.value), "Unknown")
+            nm = _read_cur_bstr(fn_nm, el, 200)
+            aid = _read_cur_bstr(fn_aid, el, 120)
+
+            if aid_filter and not _match_str(aid, aid_filter):
+                continue
+            if tgt_filter and not (_match_str(nm, tgt_filter) or _match_str(aid, tgt_filter)):
+                continue
+            matches.append((el, nm, aid, ct_name))
+
+        if not matches or index >= len(matches):
+            return None
+
+        el, nm, aid, ct_name = matches[index]
+        fn_en = _bind_vfn(el, _VT_ELEM_CURRENT_IS_ENABLED, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_off = _bind_vfn(el, _VT_ELEM_CURRENT_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_rc = _bind_vfn(el, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)])
+        fn_get_pat = _bind_vfn(
+            el, 14, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        )
+
+        en_v = wintypes.BOOL(1)
+        off_v = wintypes.BOOL(0)
+        rc = RECT()
+        fn_en(el, ctypes.byref(en_v))
+        fn_off(el, ctypes.byref(off_v))
+        has_rc = fn_rc(el, ctypes.byref(rc)) >= 0 and (rc.right > rc.left) and (rc.bottom > rc.top)
+        if has_rc:
+            x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
+            x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
+            bbox_norm = [x1n, y1n, x2n, y2n]
+            center_norm = [(x1n + x2n) // 2, (y1n + y2n) // 2]
+        else:
+            bbox_norm = [0, 0, 0, 0]
+            center_norm = [0, 0]
+
+        supported_patterns: list[str] = []
+        value_str: str | None = None
+        is_read_only: bool | None = None
+        range_value: float | None = None
+        range_min: float | None = None
+        range_max: float | None = None
+        expand_state: str | None = None
+        is_selected: bool | None = None
+        toggle_state: str | None = None
+
+        is_pwd_ctl = ct_name.lower() == "passwordbox" or (
+            "pass" in aid.lower() and ("password" in aid.lower() or "passwd" in aid.lower())
+        )
+
+        # 1. ValuePattern (10002) — never read password inputs!
+        vp = ctypes.c_void_p()
+        if (
+            not is_pwd_ctl
+            and fn_get_pat(el, _UIA_PATTERN_VALUE, ctypes.byref(_IID_VALUE_PATTERN), ctypes.byref(vp)) >= 0
+            and vp.value
+        ):
+            to_release.append(vp)
+            supported_patterns.append("ValuePattern")
+            fn_v_val = _bind_vfn(vp, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            fn_v_ro = _bind_vfn(vp, 5, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+            value_str = _read_cur_bstr(fn_v_val, vp, 400)
+            ro_b = wintypes.BOOL(0)
+            if fn_v_ro(vp, ctypes.byref(ro_b)) >= 0:
+                is_read_only = bool(ro_b.value)
+
+        # 2. RangeValuePattern (10003)
+        rp = ctypes.c_void_p()
+        if fn_get_pat(el, _UIA_PATTERN_RANGE_VALUE, ctypes.byref(_IID_RANGE_VALUE_PATTERN), ctypes.byref(rp)) >= 0 and rp.value:
+            to_release.append(rp)
+            supported_patterns.append("RangeValuePattern")
+            fn_r_val = _bind_vfn(rp, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+            fn_r_ro = _bind_vfn(rp, 5, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+            fn_r_max = _bind_vfn(rp, 6, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+            fn_r_min = _bind_vfn(rp, 7, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+            dv = ctypes.c_double(0.0)
+            dmin = ctypes.c_double(0.0)
+            dmax = ctypes.c_double(0.0)
+            ro_b2 = wintypes.BOOL(0)
+            if fn_r_val(rp, ctypes.byref(dv)) >= 0:
+                range_value = round(float(dv.value), 4)
+            if fn_r_min(rp, ctypes.byref(dmin)) >= 0:
+                range_min = round(float(dmin.value), 4)
+            if fn_r_max(rp, ctypes.byref(dmax)) >= 0:
+                range_max = round(float(dmax.value), 4)
+            if is_read_only is None and fn_r_ro(rp, ctypes.byref(ro_b2)) >= 0:
+                is_read_only = bool(ro_b2.value)
+
+        # 3. ExpandCollapsePattern (10005)
+        ep = ctypes.c_void_p()
+        if fn_get_pat(el, _UIA_PATTERN_EXPAND_COLLAPSE, ctypes.byref(_IID_EXPAND_COLLAPSE_PATTERN), ctypes.byref(ep)) >= 0 and ep.value:
+            to_release.append(ep)
+            supported_patterns.append("ExpandCollapsePattern")
+            fn_ec = _bind_vfn(ep, 5, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+            st_i = ctypes.c_int(-1)
+            if fn_ec(ep, ctypes.byref(st_i)) >= 0:
+                expand_state = _EXPAND_STATE_NAMES.get(int(st_i.value), "unknown")
+
+        # 4. SelectionItemPattern (10010)
+        sp = ctypes.c_void_p()
+        if fn_get_pat(el, _UIA_PATTERN_SELECTION_ITEM, ctypes.byref(_IID_SELECTION_ITEM_PATTERN), ctypes.byref(sp)) >= 0 and sp.value:
+            to_release.append(sp)
+            supported_patterns.append("SelectionItemPattern")
+            fn_sel = _bind_vfn(sp, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+            sel_b = wintypes.BOOL(0)
+            if fn_sel(sp, ctypes.byref(sel_b)) >= 0:
+                is_selected = bool(sel_b.value)
+
+        # 5. TogglePattern (10015)
+        tp = ctypes.c_void_p()
+        if fn_get_pat(el, _UIA_PATTERN_TOGGLE, ctypes.byref(_IID_TOGGLE_PATTERN), ctypes.byref(tp)) >= 0 and tp.value:
+            to_release.append(tp)
+            supported_patterns.append("TogglePattern")
+            fn_tg = _bind_vfn(tp, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+            tg_i = ctypes.c_int(-1)
+            if fn_tg(tp, ctypes.byref(tg_i)) >= 0:
+                toggle_state = _TOGGLE_STATE_NAMES.get(int(tg_i.value), "unknown")
+
+        return {
+            "found": True,
+            "source_used": "com_uia_patterns",
+            "matched_count": len(matches),
+            "name": nm,
+            "control_type": ct_name,
+            "automation_id": aid,
+            "bbox_norm": bbox_norm,
+            "center_norm": center_norm,
+            "is_enabled": bool(en_v.value),
+            "is_offscreen": bool(off_v.value),
+            "is_read_only": is_read_only,
+            "value": value_str,
+            "toggle_state": toggle_state,
+            "is_selected": is_selected,
+            "expand_state": expand_state,
+            "range_value": range_value,
+            "range_min": range_min,
+            "range_max": range_max,
+            "supported_patterns": supported_patterns,
+            "password_control_detected": is_pwd_ctl,
+        }
+    except Exception as exc:
+        logger.debug("inspect_com_uia_control_state failed cleanly: %s", exc)
         return None
     finally:
         for p in reversed(to_release):

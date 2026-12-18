@@ -87,6 +87,11 @@ from veripane_brain.menu_bar import (
     execute_invoke_menu_bar,
     parse_menu_bar_spec,
 )
+from veripane_brain.control_state import (
+    ReadControlStateSpec,
+    execute_read_control_state,
+    parse_read_control_state_spec,
+)
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.table_reader import (
     ReadTableSpec,
@@ -646,6 +651,27 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 10000, "default": 2000},
                 "submenu_delay_ms": {"type": "integer", "minimum": 50, "maximum": 1500, "default": 220},
                 "dismiss_on_miss": {"type": "boolean", "default": True},
+            },
+        },
+        {
+            "title": "ReadControlStateAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_control_state"},
+                "target": {"type": "string", "description": "Control name or AutomationId to inspect (at least one of target/control_type/automation_id required)."},
+                "control_type": {"type": "string", "description": "Optional UIA ControlType filter (e.g. Slider, TreeItem, CheckBox, TabItem, Button, Edit)."},
+                "automation_id": {"type": "string", "description": "Optional AutomationId filter."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "require_match": {"type": "boolean", "default": True},
+                "expect_enabled": {"type": "boolean"},
+                "expect_toggle": {"type": "string", "enum": ["on", "off", "indeterminate"]},
+                "expect_selected": {"type": "boolean"},
+                "expect_expand_state": {"type": "string", "enum": ["collapsed", "expanded", "partially_expanded", "leaf"]},
+                "expect_value_contains": {"type": "string"},
+                "expect_range_min": {"type": "number"},
+                "expect_range_max": {"type": "number"},
             },
         },
     ]
@@ -2287,6 +2313,7 @@ class VeriPanePluginRuntime:
                 "select_tab",
                 "expand_tree",
                 "invoke_menu_bar",
+                "read_control_state",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2324,6 +2351,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_expand_tree_spec(raw, index=idx))
                     elif kind_s == "invoke_menu_bar":
                         parsed_actions.append(parse_menu_bar_spec(raw, index=idx))
+                    elif kind_s == "read_control_state":
+                        parsed_actions.append(parse_read_control_state_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -2513,7 +2542,10 @@ class VeriPanePluginRuntime:
 
         batch_has_writes = any(
             not (
-                isinstance(a, (WaitUntilSpec, AssertScreenSpec, ReadTextSpec, ReadTableSpec))
+                isinstance(
+                    a,
+                    (WaitUntilSpec, AssertScreenSpec, ReadTextSpec, ReadTableSpec, ReadControlStateSpec),
+                )
                 or (isinstance(a, ClipboardOpsSpec) and a.op == "read")
             )
             for a in parsed_actions
@@ -3596,6 +3628,54 @@ class VeriPanePluginRuntime:
                     break
                 executed_count += 1
                 uia = None
+                continue
+
+            if isinstance(act, ReadControlStateSpec):
+                dispatched_count += 1
+                cs_out = await execute_read_control_state(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                if cs_out.last_uia is not None:
+                    uia = cs_out.last_uia
+                step_rec_cs: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": cs_out.ok,
+                    "executed": cs_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": cs_out.blocked_by_emergency_stop,
+                    "tier": cs_out.tier,
+                    "rule_id": cs_out.rule_id,
+                    "message": cs_out.reason,
+                    "control_state_result": cs_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_control_state_{cs_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_cs)
+                if not cs_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if cs_out.status == "denied" else "read_control_state"
+                    failed_tier = cs_out.tier
+                    failed_rule_id = cs_out.rule_id
+                    top_status = cs_out.status
+                    top_error_code = cs_out.error_code
+                    top_reason = cs_out.reason
+                    if cs_out.blocked_by_emergency_stop or cs_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -5242,8 +5322,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 22 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 23 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
