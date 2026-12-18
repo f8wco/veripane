@@ -77,6 +77,11 @@ from veripane_brain.tab_control import (
     execute_select_tab,
     parse_select_tab_spec,
 )
+from veripane_brain.tree_control import (
+    ExpandTreeSpec,
+    execute_expand_tree,
+    parse_expand_tree_spec,
+)
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.table_reader import (
     ReadTableSpec,
@@ -604,6 +609,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "target": {"type": "string", "default": "", "description": "Tab title or automation_id to switch to (optional if index is given)."},
                 "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0, "description": "Zero-based tab index (or match occurrence index when target is provided)."},
                 "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+            },
+        },
+        {
+            "title": "ExpandTreeAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "expand_tree"},
+                "target": {"type": "string", "description": "Single TreeItem label to expand/collapse/select (mutually exclusive with path)."},
+                "path": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 6, "description": "Multi-level TreeItem path (expands parent nodes automatically, then applies state to leaf)."},
+                "state": {"type": "string", "enum": ["expand", "collapse", "select"], "default": "expand"},
+                "select_target": {"type": "boolean", "default": False, "description": "Also select the target node after expanding/collapsing."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "step_delay_ms": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 80},
             },
         },
     ]
@@ -2218,6 +2238,7 @@ class VeriPanePluginRuntime:
             | ContextMenuSpec
             | SetSliderSpec
             | SelectTabSpec
+            | ExpandTreeSpec
             | LaunchAppSpec
             | CloseWindowSpec
             | ClickTextSpec
@@ -2242,6 +2263,7 @@ class VeriPanePluginRuntime:
                 "context_menu",
                 "set_slider",
                 "select_tab",
+                "expand_tree",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2275,6 +2297,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_set_slider_spec(raw, index=idx))
                     elif kind_s == "select_tab":
                         parsed_actions.append(parse_select_tab_spec(raw, index=idx))
+                    elif kind_s == "expand_tree":
+                        parsed_actions.append(parse_expand_tree_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -2513,6 +2537,7 @@ class VeriPanePluginRuntime:
             ContextMenuSpec,
             SetSliderSpec,
             SelectTabSpec,
+            ExpandTreeSpec,
             LaunchAppSpec,
             CloseWindowSpec,
             ClickTextSpec,
@@ -3416,6 +3441,64 @@ class VeriPanePluginRuntime:
                     top_error_code = tb_out.error_code
                     top_reason = tb_out.reason
                     if tb_out.blocked_by_emergency_stop or tb_out.status in (
+                        "denied",
+                        "confirmation_required",
+                    ):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                uia = None
+                continue
+
+            if isinstance(act, ExpandTreeSpec):
+                dispatched_count += 1
+                tr_out = await execute_expand_tree(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                if tr_out.last_uia is not None:
+                    uia = tr_out.last_uia
+                step_rec_tr: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": tr_out.ok,
+                    "executed": tr_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": tr_out.blocked_by_emergency_stop,
+                    "tier": tr_out.tier,
+                    "rule_id": tr_out.rule_id,
+                    "message": tr_out.reason,
+                    "tree_result": tr_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"expand_tree_{tr_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_tr)
+                if not tr_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if tr_out.status in ("denied", "confirmation_required")
+                        else "expand_tree"
+                    )
+                    failed_tier = tr_out.tier
+                    failed_rule_id = tr_out.rule_id
+                    top_status = tr_out.status
+                    top_error_code = tr_out.error_code
+                    top_reason = tr_out.reason
+                    if tr_out.blocked_by_emergency_stop or tr_out.status in (
                         "denied",
                         "confirmation_required",
                     ):
@@ -5069,8 +5152,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 20 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 21 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

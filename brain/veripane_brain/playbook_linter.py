@@ -27,6 +27,7 @@ from veripane_brain.protocol import ACTION_ADAPTER, ClickAction, ForegroundWindo
 from veripane_brain.slider_control import parse_set_slider_spec
 from veripane_brain.tab_control import parse_select_tab_spec
 from veripane_brain.table_reader import parse_read_table_spec
+from veripane_brain.tree_control import parse_expand_tree_spec
 from veripane_brain.text_grounding import (
     parse_click_text_spec,
     parse_drag_text_spec,
@@ -59,6 +60,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "context_menu": parse_context_menu_spec,
     "set_slider": parse_set_slider_spec,
     "select_tab": parse_select_tab_spec,
+    "expand_tree": parse_expand_tree_spec,
     "scroll_until": parse_scroll_until_spec,
     "click_text": parse_click_text_spec,
     "hover_text": parse_hover_text_spec,

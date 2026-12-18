@@ -210,7 +210,14 @@ class OcrResult:
 
 def normalize_ocr_text(text: str) -> str:
     """Normalizes WinRT OCR spacing (collapses inter-CJK gaps, preserves Latin word spaces)."""
-    s = _MULTI_SPACE_RX.sub(" ", (text or "").strip())
+    s = (text or "").strip()
+    if not s:
+        return ""
+    if " " not in s and "\t" not in s and "\n" not in s and "\r" not in s:
+        return s
+    if s.isascii():
+        return " ".join(s.split()) if ("  " in s or "\t" in s or "\n" in s or "\r" in s) else s
+    s = _MULTI_SPACE_RX.sub(" ", s)
     # Run twice for consecutive CJK pairs separated by single spaces
     s = _CJK_SPACE_RX.sub("", s)
     s = _CJK_SPACE_RX.sub("", s)
@@ -240,52 +247,105 @@ def cluster_ocr_lines_to_boxes(
     if norm_w <= 0 or norm_h <= 0:
         return []
 
+    scale_x = 1000.0 / norm_w
+    scale_y = 1000.0 / norm_h
     boxes: list[OcrBox] = []
+    norm_fn = normalize_ocr_text
+
+    def _emit_cluster(gx1: int, gy1: int, gx2: int, gy2: int, parts: list[str]) -> bool:
+        if not parts or (gx2 - gx1) < 4 or (gy2 - gy1) < 6:
+            return False
+        raw_joined = parts[0] if len(parts) == 1 else " ".join(parts)
+        clean_text = norm_fn(raw_joined)
+        if not clean_text:
+            return False
+        px1 = off_x + gx1
+        py1 = off_y + gy1
+        px2 = off_x + gx2
+        py2 = off_y + gy2
+        nx1 = int(round(px1 * scale_x))
+        if nx1 < 0:
+            nx1 = 0
+        elif nx1 > 1000:
+            nx1 = 1000
+        ny1 = int(round(py1 * scale_y))
+        if ny1 < 0:
+            ny1 = 0
+        elif ny1 > 1000:
+            ny1 = 1000
+        nx2 = int(round(px2 * scale_x))
+        if nx2 < nx1 + 1:
+            nx2 = nx1 + 1
+        if nx2 > 1000:
+            nx2 = 1000
+        ny2 = int(round(py2 * scale_y))
+        if ny2 < ny1 + 1:
+            ny2 = ny1 + 1
+        if ny2 > 1000:
+            ny2 = 1000
+        boxes.append(
+            OcrBox(
+                text=clean_text,
+                raw_text=raw_joined,
+                bbox_norm=(nx1, ny1, nx2, ny2),
+                bbox_px=(px1, py1, px2, py2),
+            )
+        )
+        return len(boxes) >= max_boxes
+
     for ln in lines:
-        words = ln.get("words") or []
+        words = ln.get("words")
         if not words:
             continue
-        # Ensure left-to-right order
-        words_sorted = sorted(words, key=lambda w: int(w.get("x", 0)))
-        clusters: list[list[dict[str, Any]]] = [[words_sorted[0]]]
-        for w in words_sorted[1:]:
-            prev = clusters[-1][-1]
-            prev_r = int(prev.get("x", 0)) + max(1, int(prev.get("w", 1)))
-            cur_x = int(w.get("x", 0))
-            avg_h = max(10.0, (int(prev.get("h", 12)) + int(w.get("h", 12))) / 2.0)
-            gap = cur_x - prev_r
-            # Separate adjacent buttons/columns when horizontal gap is wide (> 1.8x glyph height)
-            if gap > max(22.0, avg_h * 1.8):
-                clusters.append([w])
-            else:
-                clusters[-1].append(w)
+        # Unpack each word dict once into flat tuples; skip sort when already left-to-right!
+        unpacked: list[tuple[int, int, int, int, int, str]] = []
+        prev_x_chk = -1000000
+        need_sort = False
+        for w in words:
+            wx = int(w.get("x", 0))
+            wy = int(w.get("y", 0))
+            ww = int(w.get("w", 1))
+            wh = int(w.get("h", 12))
+            wt = str(w.get("t", "")).strip()
+            if wx < prev_x_chk:
+                need_sort = True
+            prev_x_chk = wx
+            unpacked.append((wx, wy, wx + (ww if ww > 1 else 1), wy + (wh if wh > 1 else 1), wh, wt))
+        if need_sort:
+            unpacked.sort(key=lambda item: item[0])
 
-        for grp in clusters:
-            raw_joined = " ".join(str(w.get("t", "")).strip() for w in grp if str(w.get("t", "")).strip())
-            clean_text = normalize_ocr_text(raw_joined)
-            if not clean_text:
-                continue
-            x1 = min(int(w.get("x", 0)) for w in grp)
-            y1 = min(int(w.get("y", 0)) for w in grp)
-            x2 = max(int(w.get("x", 0)) + max(1, int(w.get("w", 1))) for w in grp)
-            y2 = max(int(w.get("y", 0)) + max(1, int(w.get("h", 1))) for w in grp)
-            if (x2 - x1) < 4 or (y2 - y1) < 6:
-                continue
-            px1, py1, px2, py2 = off_x + x1, off_y + y1, off_x + x2, off_y + y2
-            nx1 = max(0, min(1000, int(round(px1 * 1000.0 / norm_w))))
-            ny1 = max(0, min(1000, int(round(py1 * 1000.0 / norm_h))))
-            nx2 = max(nx1 + 1, min(1000, int(round(px2 * 1000.0 / norm_w))))
-            ny2 = max(ny1 + 1, min(1000, int(round(py2 * 1000.0 / norm_h))))
-            boxes.append(
-                OcrBox(
-                    text=clean_text,
-                    raw_text=raw_joined,
-                    bbox_norm=(nx1, ny1, nx2, ny2),
-                    bbox_px=(px1, py1, px2, py2),
-                )
-            )
-            if len(boxes) >= max_boxes:
-                return boxes
+        gx1, gy1, gx2, gy2, prev_h, t0 = unpacked[0]
+        prev_r = gx2
+        parts: list[str] = [t0] if t0 else []
+
+        for wx, wy, wx2, wy2, wh, wt in unpacked[1:]:
+            avg_h = (prev_h + wh) * 0.5
+            if avg_h < 10.0:
+                avg_h = 10.0
+            thresh = avg_h * 1.8
+            if thresh < 22.0:
+                thresh = 22.0
+            if (wx - prev_r) > thresh:
+                if _emit_cluster(gx1, gy1, gx2, gy2, parts):
+                    return boxes
+                gx1, gy1, gx2, gy2 = wx, wy, wx2, wy2
+                parts = [wt] if wt else []
+            else:
+                if wx < gx1:
+                    gx1 = wx
+                if wy < gy1:
+                    gy1 = wy
+                if wx2 > gx2:
+                    gx2 = wx2
+                if wy2 > gy2:
+                    gy2 = wy2
+                if wt:
+                    parts.append(wt)
+            prev_r = wx2
+            prev_h = wh
+
+        if _emit_cluster(gx1, gy1, gx2, gy2, parts):
+            return boxes
     return boxes
 
 
@@ -541,23 +601,46 @@ def _merge_ocr_passes(
 ) -> list[OcrBox]:
     """Merges Pass-1 (normal) and Pass-2 (light-on-dark CTA) OCR boxes without duplicates or halos."""
     merged = list(primary)
+    if not secondary or len(merged) >= max_boxes:
+        return merged
     ox, oy = offset_px
+    # O(1) vertical-band spatial index (32-unit bands covering y1-4..y2+4) replaces O(N*M) scan!
+    bands: dict[int, list[tuple[int, int, int, int]]] = {}
+
+    def _index_box(bn: tuple[int, int, int, int]) -> None:
+        bx1, by1, bx2, by2 = bn[0] - 4, bn[1] - 4, bn[2] + 4, bn[3] + 4
+        entry = (bx1, by1, bx2, by2)
+        for band in range(by1 >> 5, (by2 >> 5) + 1):
+            lst = bands.get(band)
+            if lst is None:
+                bands[band] = [entry]
+            else:
+                lst.append(entry)
+
+    for m in merged:
+        _index_box(m.bbox_norm)
+
     for b in secondary:
         if len(merged) >= max_boxes:
             break
-        cx = (b.bbox_norm[0] + b.bbox_norm[2]) // 2
-        cy = (b.bbox_norm[1] + b.bbox_norm[3]) // 2
-        overlaps = any(
-            (m.bbox_norm[0] - 4) <= cx <= (m.bbox_norm[2] + 4)
-            and (m.bbox_norm[1] - 4) <= cy <= (m.bbox_norm[3] + 4)
-            for m in merged
-        )
+        bn = b.bbox_norm
+        cx = (bn[0] + bn[2]) >> 1
+        cy = (bn[1] + bn[3]) >> 1
+        overlaps = False
+        cand_list = bands.get(cy >> 5)
+        if cand_list is not None:
+            for bx1, by1, bx2, by2 in cand_list:
+                if bx1 <= cx <= bx2 and by1 <= cy <= by2:
+                    overlaps = True
+                    break
         if overlaps:
             continue
-        local_px = (b.bbox_px[0] - ox, b.bbox_px[1] - oy, b.bbox_px[2] - ox, b.bbox_px[3] - oy)
+        bp = b.bbox_px
+        local_px = (bp[0] - ox, bp[1] - oy, bp[2] - ox, bp[3] - oy)
         if not _box_is_on_dark_or_colored_bg(img, local_px, is_bgra=is_bgra):
             continue
         merged.append(b)
+        _index_box(bn)
     return merged
 
 

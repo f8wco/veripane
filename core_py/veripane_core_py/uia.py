@@ -3,6 +3,7 @@ from __future__ import annotations
 import ctypes
 import logging
 import threading
+import time
 from collections import deque
 from ctypes import wintypes
 
@@ -1037,6 +1038,7 @@ _POPUP_MENU_CLASSES = frozenset(
 
 
 _UIA_PATTERN_RANGE_VALUE = 10003
+_UIA_PATTERN_EXPAND_COLLAPSE = 10005
 _UIA_PATTERN_SELECTION_ITEM = 10010
 _UIA_PROP_CONTROL_TYPE = 30003
 
@@ -1056,12 +1058,274 @@ _IID_RANGE_VALUE_PATTERN = _COM_GUID(
     0x49E5,
     (ctypes.c_ubyte * 8)(0xB1, 0x20, 0x80, 0x55, 0x59, 0x87, 0xA1, 0x48),
 )
+_IID_EXPAND_COLLAPSE_PATTERN = _COM_GUID(
+    0x619BE086,
+    0x1F4E,
+    0x4EE4,
+    (ctypes.c_ubyte * 8)(0xBA, 0xFA, 0x21, 0x01, 0x28, 0x73, 0x87, 0x30),
+)
 _IID_SELECTION_ITEM_PATTERN = _COM_GUID(
     0xA8EFA66A,
     0x0FDA,
     0x421A,
     (ctypes.c_ubyte * 8)(0x91, 0x94, 0x38, 0x02, 0x1F, 0x35, 0x78, 0xEA),
 )
+_EXPAND_STATE_NAMES = {0: "collapsed", 1: "expanded", 2: "partially_expanded", 3: "leaf"}
+
+
+def navigate_com_uia_tree(
+    hwnd: int,
+    *,
+    path: tuple[str, ...],
+    state: str = "expand",
+    select_target: bool = False,
+    match_mode: str = "contains",
+    compiled_regexes: tuple[Any, ...] = (),
+    index: int = 0,
+    step_delay_ms: int = 80,
+    dry_run: bool = False,
+) -> dict[str, Any] | None:
+    """Expands, collapses, or selects hierarchical Windows TreeItems via COM UIA patterns.
+
+    Uses `IUIAutomationExpandCollapsePattern` (`10005`) for parent & target expansion/collapse
+    and `IUIAutomationSelectionItemPattern` (`10010`) for zero-coordinate selection across
+    File Explorer, `msinfo32.exe`, Device Manager, MMC, and IDE project trees.
+    """
+    if not IS_WINDOWS or int(hwnd) <= 0 or not path or oleaut32 is None:
+        return None
+    ctx = _get_thread_uia()
+    if not ctx.ready or ctx._fn_elem_from_hwnd_cache is None:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:200]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    def _match_str(cand: str, needle: str, rx: Any) -> bool:
+        c = cand.strip()
+        if not c:
+            return False
+        if match_mode == "regex":
+            return bool(rx is not None and rx.search(c))
+        if match_mode == "exact":
+            return c.lower() == needle.lower()
+        return needle.lower() in c.lower()
+
+    try:
+        root = ctypes.c_void_p()
+        if ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(root)) < 0 or not root.value:
+            return None
+        ctx._bind_elem_fns(root)
+        to_release.append(root)
+
+        fn_find_all = _bind_vfn(root, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)])
+        fn_cpc = _bind_vfn(ctx.uia, 23, ctypes.c_long, [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)])
+
+        var = _COM_VARIANT()
+        var.vt = 3  # VT_I4
+        var.lVal = 50024  # UIA_TreeItemControlTypeId
+        cond = ctypes.c_void_p()
+        if fn_cpc(ctx.uia, _UIA_PROP_CONTROL_TYPE, var, ctypes.byref(cond)) < 0 or not cond.value:
+            return None
+        to_release.append(cond)
+
+        traversed: list[str] = []
+        last_visible_count = 0
+
+        for seg_idx, seg_label in enumerate(path):
+            is_leaf_step = seg_idx == len(path) - 1
+            seg_rx = compiled_regexes[seg_idx] if seg_idx < len(compiled_regexes) else None
+
+            arr = ctypes.c_void_p()
+            if fn_find_all(root, _TREE_SCOPE_DESCENDANTS, cond, ctypes.byref(arr)) < 0 or not arr.value:
+                return None
+            to_release.append(arr)
+
+            fn_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+            fn_get = _bind_vfn(arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+            ln = ctypes.c_int(0)
+            if fn_len(arr, ctypes.byref(ln)) < 0 or ln.value <= 0:
+                return None
+
+            last_visible_count = min(int(ln.value), 200)
+            matches: list[tuple[ctypes.c_void_p, str]] = []
+            for i in range(last_visible_count):
+                el = ctypes.c_void_p()
+                if fn_get(arr, i, ctypes.byref(el)) < 0 or not el.value:
+                    continue
+                to_release.append(el)
+                fn_nm = _bind_vfn(el, 23, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+                fn_aid = _bind_vfn(el, 29, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+                nm = _read_cur_bstr(fn_nm, el)
+                aid = _read_cur_bstr(fn_aid, el)
+                if _match_str(nm, seg_label, seg_rx) or _match_str(aid, seg_label, seg_rx):
+                    matches.append((el, nm or aid))
+
+            pick_i = index if is_leaf_step else 0
+            if not matches or pick_i >= len(matches):
+                if dry_run and seg_idx > 0:
+                    # In dry-run, children of unexpanded parents won't exist yet
+                    return {
+                        "ok": True,
+                        "status": "dry_run",
+                        "method": "com_uia_tree",
+                        "traversed_path": traversed + list(path[seg_idx:]),
+                        "target_name": path[-1],
+                        "before_state": "collapsed",
+                        "after_state": state,
+                        "selected": bool(select_target or state == "select"),
+                        "changed": False,
+                        "visible_node_count": last_visible_count,
+                    }
+                return {
+                    "ok": False,
+                    "status": "node_not_found",
+                    "method": "com_uia_tree",
+                    "traversed_path": traversed,
+                    "target_name": seg_label,
+                    "missing_segment": seg_label,
+                    "visible_node_count": last_visible_count,
+                    "changed": False,
+                }
+
+            el, nm = matches[pick_i]
+            traversed.append(nm)
+            fn_get_pat = _bind_vfn(
+                el, 14, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_GUID), ctypes.POINTER(ctypes.c_void_p)]
+            )
+
+            # Query ExpandCollapsePattern when available
+            ep = ctypes.c_void_p()
+            fn_get_pat(el, _UIA_PATTERN_EXPAND_COLLAPSE, ctypes.byref(_IID_EXPAND_COLLAPSE_PATTERN), ctypes.byref(ep))
+            if ep.value:
+                to_release.append(ep)
+
+            before_ec = "unknown"
+            after_ec = "unknown"
+            if ep.value:
+                fn_exp = _bind_vfn(ep, 3, ctypes.c_long, [])
+                fn_col = _bind_vfn(ep, 4, ctypes.c_long, [])
+                fn_ec_st = _bind_vfn(ep, 5, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+                st_v = ctypes.c_int(-1)
+                if fn_ec_st(ep, ctypes.byref(st_v)) >= 0:
+                    before_ec = _EXPAND_STATE_NAMES.get(int(st_v.value), "unknown")
+                    after_ec = before_ec
+
+            if not is_leaf_step:
+                # Intermediate parent: expand if collapsed so child nodes appear!
+                if ep.value and before_ec in ("collapsed", "partially_expanded") and not dry_run:
+                    fn_exp(ep)
+                    if step_delay_ms > 0:
+                        time.sleep(step_delay_ms / 1000.0)
+                continue
+
+            # Final target node action: expand | collapse | select
+            changed = False
+            selected_after: bool | None = None
+
+            if dry_run:
+                return {
+                    "ok": True,
+                    "status": "dry_run",
+                    "method": "com_uia_tree",
+                    "traversed_path": traversed,
+                    "target_name": nm,
+                    "before_state": before_ec,
+                    "after_state": before_ec,
+                    "selected": None,
+                    "changed": False,
+                    "visible_node_count": last_visible_count,
+                }
+
+            if state == "expand":
+                if ep.value and before_ec == "expanded":
+                    status_out = "already_in_state"
+                elif ep.value and before_ec == "leaf":
+                    status_out = "leaf_node"
+                elif ep.value:
+                    if fn_exp(ep) >= 0:
+                        changed = True
+                        if step_delay_ms > 0:
+                            time.sleep(step_delay_ms / 1000.0)
+                        st_v2 = ctypes.c_int(-1)
+                        if fn_ec_st(ep, ctypes.byref(st_v2)) >= 0:
+                            after_ec = _EXPAND_STATE_NAMES.get(int(st_v2.value), "expanded")
+                        status_out = "expanded"
+                    else:
+                        return None
+                else:
+                    return None
+            elif state == "collapse":
+                if ep.value and before_ec == "collapsed":
+                    status_out = "already_in_state"
+                elif ep.value and before_ec == "leaf":
+                    status_out = "leaf_node"
+                elif ep.value:
+                    if fn_col(ep) >= 0:
+                        changed = True
+                        st_v2 = ctypes.c_int(-1)
+                        if fn_ec_st(ep, ctypes.byref(st_v2)) >= 0:
+                            after_ec = _EXPAND_STATE_NAMES.get(int(st_v2.value), "collapsed")
+                        status_out = "collapsed"
+                    else:
+                        return None
+                else:
+                    return None
+            else:
+                status_out = "selected"
+
+            if state == "select" or select_target:
+                sp = ctypes.c_void_p()
+                fn_get_pat(
+                    el, _UIA_PATTERN_SELECTION_ITEM, ctypes.byref(_IID_SELECTION_ITEM_PATTERN), ctypes.byref(sp)
+                )
+                if sp.value:
+                    to_release.append(sp)
+                    fn_sel = _bind_vfn(sp, 3, ctypes.c_long, [])
+                    fn_is_sel = _bind_vfn(sp, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+                    b0 = wintypes.BOOL(0)
+                    fn_is_sel(sp, ctypes.byref(b0))
+                    if state == "select" and bool(b0.value):
+                        selected_after = True
+                        status_out = "already_in_state"
+                    else:
+                        if fn_sel(sp) >= 0:
+                            changed = True
+                            b1 = wintypes.BOOL(0)
+                            fn_is_sel(sp, ctypes.byref(b1))
+                            selected_after = bool(b1.value) or True
+                            if state == "select":
+                                status_out = "selected"
+                elif state == "select":
+                    return None
+
+            return {
+                "ok": True,
+                "status": status_out,
+                "method": "com_uia_tree",
+                "traversed_path": traversed,
+                "target_name": nm,
+                "before_state": before_ec,
+                "after_state": after_ec,
+                "selected": selected_after,
+                "changed": changed,
+                "visible_node_count": last_visible_count,
+            }
+        return None
+    except Exception as exc:
+        logger.debug("navigate_com_uia_tree failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
 
 
 def select_com_uia_tab_item(
