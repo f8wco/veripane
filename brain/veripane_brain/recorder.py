@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import re
 import sys
 import threading
 import time
@@ -67,7 +68,14 @@ _CHROME_NAMES_LOW = frozenset(
         "应用程序",
     }
 )
+_ALL_INTERACTIVE_REC_TYPES = _SEMANTIC_CLICK_TYPES | _INPUT_TYPES | _TOGGLE_TYPES
 _PASSWORD_FIELD_HINTS = ("password", "passwd", "passphrase", "密码", "口令", "pin", "cvv", "cvc", "验证码")
+_PASSWORD_FIELD_RE = re.compile(
+    "|".join(re.escape(tok) for tok in _PASSWORD_FIELD_HINTS),
+    re.IGNORECASE,
+)
+_DUMMY_CLICK = ClickAction(x=500, y=500)
+_DEFAULT_RECORDER_GK = PreActionGatekeeper(SafetyConfig())
 
 
 @dataclass(frozen=True)
@@ -120,16 +128,22 @@ def _is_password_element(el: UiaElementInfo | None) -> bool:
         return False
     if el.control_type == "PasswordBox":
         return True
-    blob = f"{el.name} {el.automation_id}".lower()
-    return any(tok in blob for tok in _PASSWORD_FIELD_HINTS)
+    nm = el.name
+    if nm and _PASSWORD_FIELD_RE.search(nm) is not None:
+        return True
+    aid = el.automation_id
+    if aid and _PASSWORD_FIELD_RE.search(aid) is not None:
+        return True
+    return False
 
 
 def _is_tier3_event(ev: RecordedRawEvent, gatekeeper: PreActionGatekeeper) -> bool:
     if _is_password_element(ev.target_element):
         return True
-    if ev.foreground is None:
+    fg = ev.foreground
+    if fg is None:
         return False
-    dec = gatekeeper.evaluate(action=ClickAction(x=500, y=500), foreground=ev.foreground, session_id="")
+    dec = gatekeeper.evaluate(action=_DUMMY_CLICK, foreground=fg, session_id="")
     return dec.tier == AuthTier.TIER_3_NEVER_TOUCH
 
 
@@ -140,20 +154,41 @@ def find_enclosing_uia_element(
 ) -> UiaElementInfo | None:
     """Returns the smallest enabled UIA element whose bbox_norm contains `(x_norm, y_norm)`."""
     best: UiaElementInfo | None = None
-    best_score: tuple[int, int] = (9, 10**9)
+    best_rank = 9
+    best_area = 10**9
+    interactive_types = _ALL_INTERACTIVE_REC_TYPES
     for el in elements:
         if not el.is_enabled:
             continue
-        x1, y1, x2, y2 = el.bbox_norm
-        if x1 <= x_norm <= x2 and y1 <= y_norm <= y2:
-            area = max(1, (x2 - x1) * (y2 - y1))
-            has_name = bool((el.name or "").strip() or (el.automation_id or "").strip())
-            is_interactive = el.control_type in (_SEMANTIC_CLICK_TYPES | _INPUT_TYPES | _TOGGLE_TYPES)
-            rank = 0 if (is_interactive and has_name) else (1 if is_interactive else (2 if has_name else 3))
-            sc = (rank, area)
-            if sc < best_score:
-                best_score = sc
-                best = el
+        bbox = el.bbox_norm
+        x1 = bbox[0]
+        if x_norm < x1:
+            continue
+        x2 = bbox[2]
+        if x_norm > x2:
+            continue
+        y1 = bbox[1]
+        if y_norm < y1:
+            continue
+        y2 = bbox[3]
+        if y_norm > y2:
+            continue
+        is_interactive = el.control_type in interactive_types
+        if not is_interactive and best_rank < 2:
+            continue
+        nm = el.name
+        aid = el.automation_id
+        has_name = bool((nm and nm.strip()) or (aid and aid.strip()))
+        rank = (0 if has_name else 1) if is_interactive else (2 if has_name else 3)
+        if rank > best_rank:
+            continue
+        area = (x2 - x1) * (y2 - y1)
+        if area < 1:
+            area = 1
+        if rank < best_rank or area < best_area:
+            best_rank = rank
+            best_area = area
+            best = el
     return best
 
 
@@ -165,17 +200,22 @@ def compile_events_to_playbook(
     description: str = "",
 ) -> CompiledPlaybookResult:
     """Compiles raw desktop events into a zero-coordinate, privacy-redacted VeriPane Playbook JSON."""
-    gk = gatekeeper or PreActionGatekeeper(SafetyConfig())
+    gk = gatekeeper if gatekeeper is not None else _DEFAULT_RECORDER_GK
     actions: list[dict[str, Any]] = []
     playbook_vars: dict[str, str] = {}
 
     redacted_count = 0
     semantic_upgrades = 0
     secret_count = 0
-    last_proc = ""
+    last_proc_low = ""
+    last_proc_raw = ""
     last_click_meta: dict[str, Any] | None = None
     pending_input_target: str | None = None
     pending_text_chars: list[str] = []
+
+    # Per-compile value-keyed caches (100% deterministic parity & immune to object mutation)
+    fg_tier3_cache: dict[tuple[int, int, str, str], bool] = {}
+    pwd_el_cache: dict[tuple[str, str, str], bool] = {}
 
     def _sanitize_typed_text(raw_text: str) -> str:
         nonlocal secret_count
@@ -216,49 +256,73 @@ def compile_events_to_playbook(
             actions.append({"kind": "type_text", "text": safe_text, "submit": submit})
 
     def _emit_focus_if_changed(fg: ForegroundWindowInfo | None) -> None:
-        nonlocal last_proc
-        if fg is None or not (fg.process_name or "").strip():
+        nonlocal last_proc_low, last_proc_raw, pending_input_target
+        if fg is None:
             return
-        proc = fg.process_name.strip()
-        if proc.lower() != last_proc.lower():
+        raw_p = fg.process_name
+        if not raw_p or raw_p == last_proc_raw:
+            return
+        proc = raw_p.strip()
+        if not proc:
+            return
+        proc_low = proc.lower()
+        if proc_low != last_proc_low:
             _flush_typed(submit=False)
             if actions and actions[-1].get("_recording_edit_placeholder"):
                 actions[-1].pop("_recording_edit_placeholder", None)
-            pending_input_target_reset()
+            pending_input_target = None
             actions.append({"kind": "focus_window", "process_name": proc})
-            last_proc = proc
-
-    def pending_input_target_reset() -> None:
-        nonlocal pending_input_target
-        pending_input_target = None
+            last_proc_low = proc_low
+        last_proc_raw = raw_p
 
     for ev in events:
         # Strict Tier-3 Privacy Shield: NEVER record events from password managers / banking / UAC / PasswordBox!
-        if _is_tier3_event(ev, gk):
+        el = ev.target_element
+        is_t3 = False
+        if el is not None:
+            el_key = (el.control_type, el.name, el.automation_id)
+            cached_pwd = pwd_el_cache.get(el_key)
+            if cached_pwd is None:
+                cached_pwd = _is_password_element(el)
+                pwd_el_cache[el_key] = cached_pwd
+            if cached_pwd:
+                is_t3 = True
+        fg = ev.foreground
+        if not is_t3 and fg is not None:
+            fg_key = (fg.hwnd, fg.pid, fg.process_name, fg.window_title)
+            cached_fg = fg_tier3_cache.get(fg_key)
+            if cached_fg is None:
+                dec = gk.evaluate(action=_DUMMY_CLICK, foreground=fg, session_id="")
+                cached_fg = dec.tier == AuthTier.TIER_3_NEVER_TOUCH
+                fg_tier3_cache[fg_key] = cached_fg
+            is_t3 = cached_fg
+        if is_t3:
             _flush_typed(submit=False)
             pending_input_target = None
             redacted_count += 1
             continue
 
-        _emit_focus_if_changed(ev.foreground)
+        if fg is not None and fg.process_name != last_proc_raw:
+            _emit_focus_if_changed(fg)
 
-        if ev.kind == "key_char":
+        ev_kind = ev.kind
+        if ev_kind == "key_char":
             if ev.char:
                 pending_text_chars.append(ev.char)
             continue
 
-        if ev.kind == "key_backspace":
+        if ev_kind == "key_backspace":
             if pending_text_chars:
                 pending_text_chars.pop()
             else:
                 actions.append({"kind": "hotkey", "keys": ["backspace"]})
             continue
 
-        if ev.kind == "key_enter":
+        if ev_kind == "key_enter":
             _flush_typed(submit=True)
             continue
 
-        if ev.kind == "hotkey":
+        if ev_kind == "hotkey":
             _flush_typed(submit=False)
             if actions and actions[-1].get("_recording_edit_placeholder"):
                 actions[-1].pop("_recording_edit_placeholder", None)
@@ -268,7 +332,7 @@ def compile_events_to_playbook(
                 actions.append({"kind": "hotkey", "keys": keys})
             continue
 
-        if ev.kind == "scroll":
+        if ev_kind == "scroll":
             _flush_typed(submit=False)
             if actions and actions[-1].get("_recording_edit_placeholder"):
                 actions[-1].pop("_recording_edit_placeholder", None)
@@ -296,7 +360,7 @@ def compile_events_to_playbook(
                 last_click_meta = {"kind": "scroll", "ts": ev.timestamp_ms}
             continue
 
-        if ev.kind == "click":
+        if ev_kind == "click":
             _flush_typed(submit=False)
             if actions and actions[-1].get("_recording_edit_placeholder"):
                 actions[-1].pop("_recording_edit_placeholder", None)

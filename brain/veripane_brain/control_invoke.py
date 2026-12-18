@@ -34,7 +34,7 @@ from typing import Any, Callable
 from veripane_brain.auth import AuthTier
 from veripane_brain.clipboard_ops import contains_sensitive_secret
 from veripane_brain.gatekeeper import GateDecision, GateVerdict, PreActionGatekeeper
-from veripane_brain.protocol import ClickAction, TypeTextAction, UiaElementInfo
+from veripane_brain.protocol import ClickAction, ScrollAction, TypeTextAction, UiaElementInfo
 from veripane_brain.text_grounding import VALID_MATCH_MODES
 
 
@@ -1333,6 +1333,434 @@ async def execute_set_value(
         cursor_moved=False,
         clipboard_touched=False,
         error_code="" if ok_native else (st or "set_failed"),
+        reason=str(native_res.get("reason") or ""),
+        elapsed_ms=_ms(),
+        last_uia=uia,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 30th Zero-Coordinate Primitive: `scroll_control` (Zero-Cursor COM UIA ScrollPattern & ScrollItemPattern)
+# ---------------------------------------------------------------------------
+
+VALID_SCROLL_CONTROL_DIRECTIONS = frozenset({"down", "up", "right", "left"})
+VALID_SCROLL_CONTROL_AMOUNTS = frozenset({"small", "large"})
+
+
+@dataclass(frozen=True)
+class ScrollControlSpec:
+    target: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    index: int = 0
+    scroll_into_view: bool = False
+    vertical_percent: float | None = None
+    horizontal_percent: float | None = None
+    direction: str = ""  # "" | "down" | "up" | "right" | "left"
+    amount: str = "large"  # "small" | "large"
+    count: int = 1
+    skip_if_unchanged: bool = True
+    post_delay_ms: int = 0
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class ScrollControlOutcome:
+    ok: bool
+    status: str  # "scrolled" | "scrolled_into_view" | "already_at_position" | "already_in_view" | "dry_run" | "not_found" | "control_disabled" | "not_scrollable" | "pattern_unsupported" | "scroll_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
+    method: str = "com_uia_scroll_pattern"
+    matched_name: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    bbox_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    before_vertical_percent: float | None = None
+    after_vertical_percent: float | None = None
+    before_horizontal_percent: float | None = None
+    after_horizontal_percent: float | None = None
+    before_offscreen: bool | None = None
+    after_offscreen: bool | None = None
+    vertically_scrollable: bool | None = None
+    horizontally_scrollable: bool | None = None
+    changed: bool = False
+    cursor_moved: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    danger_category: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "method": self.method,
+            "matched_name": self.matched_name,
+            "control_type": self.control_type,
+            "automation_id": self.automation_id,
+            "bbox_norm": self.bbox_norm,
+            "before_vertical_percent": self.before_vertical_percent,
+            "after_vertical_percent": self.after_vertical_percent,
+            "before_horizontal_percent": self.before_horizontal_percent,
+            "after_horizontal_percent": self.after_horizontal_percent,
+            "before_offscreen": self.before_offscreen,
+            "after_offscreen": self.after_offscreen,
+            "vertically_scrollable": self.vertically_scrollable,
+            "horizontally_scrollable": self.horizontally_scrollable,
+            "changed": self.changed,
+            "cursor_moved": self.cursor_moved,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_scroll_control_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollControlSpec:
+    """Strictly validates a `scroll_control` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "target",
+        "control_type",
+        "automation_id",
+        "match_mode",
+        "index",
+        "scroll_into_view",
+        "vertical_percent",
+        "horizontal_percent",
+        "direction",
+        "amount",
+        "count",
+        "skip_if_unchanged",
+        "post_delay_ms",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _str_field(name: str) -> str:
+        v = raw.get(name, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
+        return v.strip()
+
+    target = _str_field("target")
+    control_type = _str_field("control_type")
+    automation_id = _str_field("automation_id")
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+        )
+
+    idx_val = raw.get("index", 0)
+    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
+        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
+
+    siv = raw.get("scroll_into_view", False)
+    if not isinstance(siv, bool):
+        raise ValueError(f"Validation failed at '{prefix}.scroll_into_view': boolean required")
+
+    def _pct_field(name: str) -> float | None:
+        v = raw.get(name, None)
+        if v is None:
+            return None
+        if isinstance(v, bool) or not isinstance(v, (int, float)):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': number in [0, 100] required")
+        fv = float(v)
+        if not (0.0 <= fv <= 100.0):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': must be between 0 and 100")
+        return round(fv, 2)
+
+    vp = _pct_field("vertical_percent")
+    hp = _pct_field("horizontal_percent")
+
+    direction_raw = raw.get("direction", "")
+    if direction_raw is None:
+        direction = ""
+    elif isinstance(direction_raw, str):
+        direction = direction_raw.strip().lower()
+    else:
+        raise ValueError(f"Validation failed at '{prefix}.direction': string required")
+    if direction and direction not in VALID_SCROLL_CONTROL_DIRECTIONS:
+        raise ValueError(
+            f"Validation failed at '{prefix}.direction': must be one of {sorted(VALID_SCROLL_CONTROL_DIRECTIONS)}"
+        )
+
+    amount = raw.get("amount", "large")
+    if not isinstance(amount, str) or amount.strip().lower() not in VALID_SCROLL_CONTROL_AMOUNTS:
+        raise ValueError(
+            f"Validation failed at '{prefix}.amount': must be one of {sorted(VALID_SCROLL_CONTROL_AMOUNTS)}"
+        )
+    amount = amount.strip().lower()
+
+    count = raw.get("count", 1)
+    if not isinstance(count, int) or isinstance(count, bool) or count < 1 or count > 50:
+        raise ValueError(f"Validation failed at '{prefix}.count': integer in [1, 50] required")
+
+    skip_u = raw.get("skip_if_unchanged", True)
+    if not isinstance(skip_u, bool):
+        raise ValueError(f"Validation failed at '{prefix}.skip_if_unchanged': boolean required")
+
+    post_delay = raw.get("post_delay_ms", 0)
+    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
+        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
+
+    # Mode coherence checks
+    has_pct = (vp is not None) or (hp is not None)
+    if siv:
+        if has_pct or direction:
+            raise ValueError(
+                f"Validation failed at '{prefix}': 'scroll_into_view=true' cannot be combined with 'vertical_percent'/'horizontal_percent'/'direction'"
+            )
+        if not target and not control_type and not automation_id:
+            raise ValueError(
+                f"Validation failed at '{prefix}': 'scroll_into_view=true' requires at least one of 'target', 'control_type', or 'automation_id'"
+            )
+    else:
+        if has_pct and direction:
+            raise ValueError(
+                f"Validation failed at '{prefix}': specify either 'vertical_percent'/'horizontal_percent' OR 'direction', not both"
+            )
+        if not has_pct and not direction:
+            raise ValueError(
+                f"Validation failed at '{prefix}': specify 'scroll_into_view=true', 'vertical_percent'/'horizontal_percent', or 'direction'"
+            )
+
+    compiled_rx: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        pattern_src = target or automation_id
+        if pattern_src:
+            try:
+                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+
+    return ScrollControlSpec(
+        target=target,
+        control_type=control_type,
+        automation_id=automation_id,
+        match_mode=match_mode,
+        index=int(idx_val),
+        scroll_into_view=siv,
+        vertical_percent=vp,
+        horizontal_percent=hp,
+        direction=direction,
+        amount=amount,
+        count=int(count),
+        skip_if_unchanged=skip_u,
+        post_delay_ms=int(post_delay),
+        compiled_regex=compiled_rx,
+    )
+
+
+def _default_native_scroll_control(
+    hwnd: int,
+    monitor: Any,
+    spec: ScrollControlSpec,
+    *,
+    dry_run: bool,
+    pre_scroll_check: Callable[[dict[str, Any]], tuple[bool, str]],
+) -> dict[str, Any] | None:
+    if hwnd <= 0:
+        return None
+    try:
+        from veripane_core_py.uia import scroll_com_uia_control
+
+        return scroll_com_uia_control(
+            hwnd,
+            monitor,
+            target=spec.target,
+            control_type=spec.control_type,
+            automation_id=spec.automation_id,
+            match_mode=spec.match_mode,
+            compiled_regex=spec.compiled_regex,
+            index=spec.index,
+            scroll_into_view=spec.scroll_into_view,
+            vertical_percent=spec.vertical_percent,
+            horizontal_percent=spec.horizontal_percent,
+            direction=spec.direction,
+            amount=spec.amount,
+            count=spec.count,
+            skip_if_unchanged=spec.skip_if_unchanged,
+            dry_run=dry_run,
+            pre_scroll_check=pre_scroll_check,
+        )
+    except Exception:
+        return None
+
+
+def _scroll_ctl_decision_to_outcome(
+    dec: GateDecision,
+    *,
+    elapsed_ms: float,
+    last_uia: Any = None,
+    meta: dict[str, Any] | None = None,
+) -> ScrollControlOutcome:
+    is_confirm = dec.verdict == GateVerdict.REQUIRE_CONFIRMATION
+    m = meta or {}
+    return ScrollControlOutcome(
+        ok=False,
+        status="confirmation_required" if is_confirm else "denied",
+        matched_name=str(m.get("matched_name") or ""),
+        control_type=str(m.get("control_type") or ""),
+        automation_id=str(m.get("automation_id") or ""),
+        bbox_norm=list(m.get("bbox_norm") or [0, 0, 0, 0]),
+        error_code="confirmation_required" if is_confirm else "denied",
+        tier=dec.tier.value,
+        rule_id=dec.rule_id,
+        danger_category=dec.danger_category,
+        reason=dec.reason,
+        elapsed_ms=elapsed_ms,
+        last_uia=last_uia,
+    )
+
+
+async def execute_scroll_control(
+    spec: ScrollControlSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    native_scroll_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> ScrollControlOutcome:
+    """Scrolls a UIA container or brings an item into view via COM UIA patterns with zero cursor movement."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ScrollControlOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP before scroll_control.",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia = await ipc.request_uia(max_elements=80)
+    fg = uia.foreground if uia is not None else None
+    mon = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # 1. Pre-audit foreground + selector via Gatekeeper (Tier-3 password/bank/UAC hard deny + One-Time Auth)
+    pre_label = " ".join(p for p in (spec.target, spec.automation_id) if p).strip()
+    pre_dec = gatekeeper.evaluate(
+        action=ScrollAction(x=500, y=500, delta_y=-120),
+        foreground=fg,
+        screen_uia=uia.elements if uia is not None else None,
+        target_text=pre_label,
+        session_id=session_id,
+    )
+    if pre_dec.verdict != GateVerdict.ALLOW:
+        return _scroll_ctl_decision_to_outcome(pre_dec, elapsed_ms=_ms(), last_uia=uia)
+
+    blocked_decision: dict[str, Any] = {}
+
+    def _post_match_audit(meta: dict[str, Any]) -> tuple[bool, str]:
+        if is_emergency_stopped():
+            blocked_decision["estop"] = True
+            return (False, "Blocked by EMERGENCY_STOP right before COM UIA Scroll.")
+        matched_name = str(meta.get("matched_name") or "")
+        matched_aid = str(meta.get("automation_id") or "")
+        matched_ct = str(meta.get("control_type") or "")
+        bbox = list(meta.get("bbox_norm") or [0, 0, 0, 0])
+        real_label = " ".join(p for p in (matched_name, matched_aid) if p).strip()
+        synth_el = UiaElementInfo(
+            name=matched_name,
+            control_type=matched_ct or "List",
+            automation_id=matched_aid,
+            bbox_norm=(bbox[0], bbox[1], bbox[2], bbox[3]) if len(bbox) == 4 else (0, 0, 0, 0),
+            bbox_px=(0, 0, 0, 0),
+            is_enabled=bool(meta.get("is_enabled", True)),
+        )
+        post_dec = gatekeeper.evaluate(
+            action=ScrollAction(x=500, y=500, delta_y=-120),
+            foreground=fg,
+            matched_uia=synth_el,
+            screen_uia=uia.elements if uia is not None else None,
+            target_text=real_label,
+            session_id=session_id,
+        )
+        if post_dec.verdict != GateVerdict.ALLOW:
+            blocked_decision["decision"] = post_dec
+            blocked_decision["meta"] = meta
+            return (False, post_dec.reason)
+        return (True, "")
+
+    hwnd = int(fg.hwnd) if fg is not None and int(fg.hwnd) > 0 else 0
+    scroller = native_scroll_fn or _default_native_scroll_control
+    native_res = await asyncio.to_thread(
+        scroller,
+        hwnd,
+        mon,
+        spec,
+        dry_run=not is_live,
+        pre_scroll_check=_post_match_audit,
+    )
+
+    if blocked_decision.get("estop"):
+        return ScrollControlOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP right before COM UIA Scroll.",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+            last_uia=uia,
+        )
+    if "decision" in blocked_decision:
+        return _scroll_ctl_decision_to_outcome(
+            blocked_decision["decision"],
+            elapsed_ms=_ms(),
+            last_uia=uia,
+            meta=blocked_decision.get("meta"),
+        )
+
+    if native_res is None:
+        return ScrollControlOutcome(
+            ok=False,
+            status="not_found",
+            method="com_uia_scroll_item_pattern" if spec.scroll_into_view else "com_uia_scroll_pattern",
+            error_code="control_not_found",
+            reason=f"No UIA scrollable control matched target={spec.target!r}, control_type={spec.control_type!r}, automation_id={spec.automation_id!r}.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    ok_native = bool(native_res.get("ok"))
+    st = str(native_res.get("status") or ("scrolled" if ok_native else "scroll_failed"))
+    if ok_native and is_live and spec.post_delay_ms > 0:
+        await asyncio.sleep(spec.post_delay_ms / 1000.0)
+
+    return ScrollControlOutcome(
+        ok=ok_native,
+        status=st,
+        method=str(native_res.get("method") or ("com_uia_scroll_item_pattern" if spec.scroll_into_view else "com_uia_scroll_pattern")),
+        matched_name=str(native_res.get("matched_name") or ""),
+        control_type=str(native_res.get("control_type") or ""),
+        automation_id=str(native_res.get("automation_id") or ""),
+        bbox_norm=list(native_res.get("bbox_norm") or [0, 0, 0, 0]),
+        before_vertical_percent=native_res.get("before_vertical_percent"),
+        after_vertical_percent=native_res.get("after_vertical_percent"),
+        before_horizontal_percent=native_res.get("before_horizontal_percent"),
+        after_horizontal_percent=native_res.get("after_horizontal_percent"),
+        before_offscreen=native_res.get("before_offscreen"),
+        after_offscreen=native_res.get("after_offscreen"),
+        vertically_scrollable=native_res.get("vertically_scrollable"),
+        horizontally_scrollable=native_res.get("horizontally_scrollable"),
+        changed=bool(native_res.get("changed", False)),
+        cursor_moved=False,
+        error_code="" if ok_native else st,
         reason=str(native_res.get("reason") or ""),
         elapsed_ms=_ms(),
         last_uia=uia,

@@ -100,12 +100,15 @@ from veripane_brain.form_filler import (
 from veripane_brain.control_invoke import (
     FocusControlSpec,
     InvokeControlSpec,
+    ScrollControlSpec,
     SetValueSpec,
     execute_focus_control,
     execute_invoke_control,
+    execute_scroll_control,
     execute_set_value,
     parse_focus_control_spec,
     parse_invoke_control_spec,
+    parse_scroll_control_spec,
     parse_set_value_spec,
 )
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
@@ -797,6 +800,27 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
                 "verify_value": {"type": "boolean", "default": True, "description": "Verify ValuePattern.CurrentValue matches written string immediately after SetValue()."},
                 "skip_if_unchanged": {"type": "boolean", "default": True, "description": "Idempotent fast-path: return already_at_value with 0 writes when CurrentValue already equals value."},
+                "post_delay_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 0},
+            },
+        },
+        {
+            "title": "ScrollControlAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "scroll_control"},
+                "target": {"type": "string", "default": "", "description": "Optional scrollable container or target item label/AutomationId."},
+                "control_type": {"type": "string", "default": "", "description": "Optional UIA control type filter (List, Tree, DataGrid, Document, Pane, ListItem, TreeItem, etc.)."},
+                "automation_id": {"type": "string", "default": "", "description": "Optional UIA AutomationId filter."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "scroll_into_view": {"type": "boolean", "default": False, "description": "Use COM UIA ScrollItemPattern.ScrollIntoView() to bring a specific (including offscreen) item into view with zero cursor movement."},
+                "vertical_percent": {"type": "number", "minimum": 0, "maximum": 100, "description": "Exact vertical scroll percentage [0..100] via COM UIA ScrollPattern.SetScrollPercent()."},
+                "horizontal_percent": {"type": "number", "minimum": 0, "maximum": 100, "description": "Exact horizontal scroll percentage [0..100] via COM UIA ScrollPattern.SetScrollPercent()."},
+                "direction": {"type": "string", "enum": ["down", "up", "right", "left"], "description": "Directional step scroll via COM UIA ScrollPattern.Scroll()."},
+                "amount": {"type": "string", "enum": ["small", "large"], "default": "large", "description": "Step increment size (large = page, small = line)."},
+                "count": {"type": "integer", "minimum": 1, "maximum": 50, "default": 1, "description": "Number of directional scroll steps."},
+                "skip_if_unchanged": {"type": "boolean", "default": True, "description": "Idempotent fast-path: skip when already at requested percent (within 0.5%) or already in view."},
                 "post_delay_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 0},
             },
         },
@@ -2446,6 +2470,7 @@ class VeriPanePluginRuntime:
                 "invoke_control",
                 "focus_control",
                 "set_value",
+                "scroll_control",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2497,6 +2522,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_focus_control_spec(raw, index=idx))
                     elif kind_s == "set_value":
                         parsed_actions.append(parse_set_value_spec(raw, index=idx))
+                    elif kind_s == "scroll_control":
+                        parsed_actions.append(parse_scroll_control_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -4162,6 +4189,65 @@ class VeriPanePluginRuntime:
                 uia = None
                 continue
 
+            if isinstance(act, ScrollControlSpec):
+                dispatched_count += 1
+                sc_out = await execute_scroll_control(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                if sc_out.last_uia is not None:
+                    uia = sc_out.last_uia
+                step_rec_sc: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": sc_out.ok,
+                    "executed": sc_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": sc_out.blocked_by_emergency_stop,
+                    "tier": sc_out.tier,
+                    "rule_id": sc_out.rule_id,
+                    "danger_category": sc_out.danger_category,
+                    "message": sc_out.reason,
+                    "scroll_control_result": sc_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"scroll_control_{sc_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_sc)
+                if not sc_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if sc_out.status in ("denied", "confirmation_required")
+                        else "scroll_control"
+                    )
+                    failed_tier = sc_out.tier
+                    failed_rule_id = sc_out.rule_id
+                    top_status = sc_out.status
+                    top_error_code = sc_out.error_code
+                    top_reason = sc_out.reason
+                    if sc_out.blocked_by_emergency_stop or sc_out.status in (
+                        "denied",
+                        "confirmation_required",
+                    ):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                uia = None
+                continue
+
             if isinstance(act, ScrollUntilSpec):
                 dispatched_count += 1
 
@@ -5806,8 +5892,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 29 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 30 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

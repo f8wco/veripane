@@ -1059,7 +1059,9 @@ class _COM_GUID(ctypes.Structure):
 
 _UIA_PATTERN_INVOKE = 10000
 _UIA_PATTERN_VALUE = 10002
+_UIA_PATTERN_SCROLL = 10004
 _UIA_PATTERN_TOGGLE = 10015
+_UIA_PATTERN_SCROLL_ITEM = 10017
 _IID_INVOKE_PATTERN = _COM_GUID(
     0xFB377FBE,
     0x8EA6,
@@ -1077,6 +1079,12 @@ _IID_RANGE_VALUE_PATTERN = _COM_GUID(
     0x7346,
     0x49E5,
     (ctypes.c_ubyte * 8)(0xB1, 0x20, 0x80, 0x55, 0x59, 0x87, 0xA1, 0x48),
+)
+_IID_SCROLL_PATTERN = _COM_GUID(
+    0x88F4D42A,
+    0xE881,
+    0x459D,
+    (ctypes.c_ubyte * 8)(0xA7, 0x7C, 0x73, 0xBB, 0xBB, 0x7E, 0x02, 0xDC),
 )
 _IID_EXPAND_COLLAPSE_PATTERN = _COM_GUID(
     0x619BE086,
@@ -1096,6 +1104,20 @@ _IID_TOGGLE_PATTERN = _COM_GUID(
     0x4AB9,
     (ctypes.c_ubyte * 8)(0x8B, 0xFD, 0x4C, 0xD0, 0xA3, 0x3C, 0x8C, 0x70),
 )
+_IID_SCROLL_ITEM_PATTERN = _COM_GUID(
+    0xB488300F,
+    0xD015,
+    0x4F19,
+    (ctypes.c_ubyte * 8)(0x9C, 0x29, 0xBB, 0x59, 0x5E, 0x36, 0x45, 0xEF),
+)
+_SCROLL_AMOUNT_LARGE_DEC = 0
+_SCROLL_AMOUNT_SMALL_DEC = 1
+_SCROLL_AMOUNT_NO_AMOUNT = 2
+_SCROLL_AMOUNT_LARGE_INC = 3
+_SCROLL_AMOUNT_SMALL_INC = 4
+_SCROLL_NO_SCROLL_PERCENT = -1.0
+_SCROLLABLE_CONTROL_TYPES = frozenset({"List", "Tree", "DataGrid", "Table", "Document", "Pane", "Edit", "ComboBox"})
+_SCROLL_ITEM_CONTROL_TYPES = frozenset({"ListItem", "TreeItem", "DataItem", "TabItem", "MenuItem", "Group"})
 _EXPAND_STATE_NAMES = {0: "collapsed", 1: "expanded", 2: "partially_expanded", 3: "leaf"}
 _TOGGLE_STATE_NAMES = {0: "off", 1: "on", 2: "indeterminate"}
 _CONTROL_TYPE_ID_BY_LOWER = {v.lower(): k for k, v in _UIA_CONTROL_TYPES.items()}
@@ -2913,6 +2935,528 @@ def set_com_uia_control_value(
         }
     except Exception as exc:
         logger.debug("set_com_uia_control_value failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
+def scroll_com_uia_control(
+    hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    target: str = "",
+    control_type: str = "",
+    automation_id: str = "",
+    match_mode: str = "contains",
+    compiled_regex: Any = None,
+    index: int = 0,
+    scroll_into_view: bool = False,
+    vertical_percent: float | None = None,
+    horizontal_percent: float | None = None,
+    direction: str = "",
+    amount: str = "large",
+    count: int = 1,
+    skip_if_unchanged: bool = True,
+    dry_run: bool = False,
+    max_scan: int = 300,
+    pre_scroll_check: Any = None,
+) -> dict[str, Any] | None:
+    """Scrolls a native Windows UIA container or brings an item into view with ZERO cursor movement.
+
+    Supports two pure-`ctypes` Microsoft COM UIA patterns:
+    - **Item mode (`scroll_into_view=True`)**: `IUIAutomationScrollItemPattern` (`10017`, slot 3 `ScrollIntoView()`).
+      Brings any matching (including offscreen) `ListItem`/`TreeItem`/`DataItem`/element into its container viewport.
+    - **Container mode (`vertical_percent` / `horizontal_percent` OR `direction` + `amount` + `count`)**:
+      `IUIAutomationScrollPattern` (`10004`, slot 3 `Scroll()`, slot 4 `SetScrollPercent()`, slots 5..10 readback).
+      When no selector is supplied in container mode, automatically targets the primary scrollable container
+      in the foreground window (preferring controls that actively support the requested scroll axis).
+
+    Always calls `pre_scroll_check(meta)` on the REAL matched control BEFORE mutating.
+    """
+    if not IS_WINDOWS or int(hwnd) <= 0 or oleaut32 is None:
+        return None
+    ctx = _get_thread_uia()
+    if not ctx.ready or ctx._fn_elem_from_hwnd_cache is None:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p, limit: int = 240) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:limit]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    def _match_str(cand: str, needle: str) -> tuple[bool, bool]:
+        if not needle:
+            return (True, False)
+        c = cand.strip()
+        if not c:
+            return (False, False)
+        if match_mode == "regex":
+            ok = bool(compiled_regex is not None and compiled_regex.search(c))
+            return (ok, ok and c.lower() == needle.lower())
+        cl = c.lower()
+        nl = needle.lower()
+        if match_mode == "exact":
+            return (cl == nl, cl == nl)
+        return (nl in cl, cl == nl)
+
+    def _read_scroll_state(sp_ptr: ctypes.c_void_p) -> dict[str, Any]:
+        fn_hp = _bind_vfn(sp_ptr, 5, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+        fn_vp = _bind_vfn(sp_ptr, 6, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+        fn_hv = _bind_vfn(sp_ptr, 7, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+        fn_vv = _bind_vfn(sp_ptr, 8, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+        fn_hs = _bind_vfn(sp_ptr, 9, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_vs = _bind_vfn(sp_ptr, 10, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+
+        hp = ctypes.c_double(-1.0)
+        vp = ctypes.c_double(-1.0)
+        hv = ctypes.c_double(100.0)
+        vv = ctypes.c_double(100.0)
+        hs = wintypes.BOOL(0)
+        vs = wintypes.BOOL(0)
+        fn_hp(sp_ptr, ctypes.byref(hp))
+        fn_vp(sp_ptr, ctypes.byref(vp))
+        fn_hv(sp_ptr, ctypes.byref(hv))
+        fn_vv(sp_ptr, ctypes.byref(vv))
+        fn_hs(sp_ptr, ctypes.byref(hs))
+        fn_vs(sp_ptr, ctypes.byref(vs))
+        return {
+            "horizontal_percent": round(float(hp.value), 2) if float(hp.value) >= 0.0 else None,
+            "vertical_percent": round(float(vp.value), 2) if float(vp.value) >= 0.0 else None,
+            "horizontal_view_size": round(float(hv.value), 2),
+            "vertical_view_size": round(float(vv.value), 2),
+            "horizontally_scrollable": bool(hs.value),
+            "vertically_scrollable": bool(vs.value),
+        }
+
+    def _bbox_for(el_ptr: ctypes.c_void_p) -> tuple[list[int], list[int]]:
+        fn_rc = _bind_vfn(el_ptr, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)])
+        rc = RECT()
+        if (
+            monitor is not None
+            and fn_rc(el_ptr, ctypes.byref(rc)) >= 0
+            and (rc.right > rc.left)
+            and (rc.bottom > rc.top)
+        ):
+            x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
+            x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
+            return ([x1n, y1n, x2n, y2n], [(x1n + x2n) // 2, (y1n + y2n) // 2])
+        return ([0, 0, 0, 0], [0, 0])
+
+    try:
+        root = ctypes.c_void_p()
+        if (
+            ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(root)) < 0
+            or not root.value
+        ):
+            return None
+        ctx._bind_elem_fns(root)
+        to_release.append(root)
+
+        fn_find_all = _bind_vfn(
+            root, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        )
+
+        cond_use = ctx.cond
+        ct_filter = control_type.strip().lower()
+        if ct_filter:
+            ct_id = _CONTROL_TYPE_ID_BY_LOWER.get(ct_filter)
+            if ct_id is None:
+                return None
+            fn_cpc = _bind_vfn(ctx.uia, 23, ctypes.c_long, [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)])
+            var = _COM_VARIANT()
+            var.vt = 3  # VT_I4
+            var.lVal = ct_id
+            cond_ct = ctypes.c_void_p()
+            if fn_cpc(ctx.uia, _UIA_PROP_CONTROL_TYPE, var, ctypes.byref(cond_ct)) < 0 or not cond_ct.value:
+                return None
+            to_release.append(cond_ct)
+            cond_use = cond_ct
+
+        arr = ctypes.c_void_p()
+        if fn_find_all(root, _TREE_SCOPE_SUBTREE, cond_use, ctypes.byref(arr)) < 0 or not arr.value:
+            return None
+        to_release.append(arr)
+
+        fn_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+        fn_get = _bind_vfn(arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+        ln = ctypes.c_int(0)
+        if fn_len(arr, ctypes.byref(ln)) < 0 or ln.value <= 0:
+            return None
+
+        scan_lim = min(int(ln.value), max_scan)
+        aid_filter = automation_id.strip()
+        tgt_filter = target.strip()
+        wants_v = (vertical_percent is not None) or (direction in ("up", "down"))
+        wants_h = (horizontal_percent is not None) or (direction in ("left", "right"))
+
+        # Ranked tuple: (rank, el, nm, aid, ct_name, pat_ptr, scroll_state)
+        ranked: list[tuple[tuple[int, int, int, int, int], ctypes.c_void_p, str, str, str, ctypes.c_void_p | None, dict[str, Any] | None]] = []
+
+        for i in range(scan_lim):
+            el = ctypes.c_void_p()
+            if fn_get(arr, i, ctypes.byref(el)) < 0 or not el.value:
+                continue
+            to_release.append(el)
+            fn_ct = _bind_vfn(el, _VT_ELEM_CURRENT_CONTROL_TYPE, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+            fn_nm = _bind_vfn(el, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            fn_aid = _bind_vfn(el, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            ct_v = ctypes.c_int(0)
+            fn_ct(el, ctypes.byref(ct_v))
+            ct_name = _UIA_CONTROL_TYPES.get(int(ct_v.value), "Unknown")
+            nm = _read_cur_bstr(fn_nm, el, 200)
+            aid = _read_cur_bstr(fn_aid, el, 120)
+
+            exact_hit = False
+            if aid_filter:
+                ok_a, ex_a = _match_str(aid, aid_filter)
+                if not ok_a:
+                    continue
+                exact_hit = exact_hit or ex_a
+            if tgt_filter:
+                ok_n, ex_n = _match_str(nm, tgt_filter)
+                ok_a2, ex_a2 = _match_str(aid, tgt_filter)
+                if not (ok_n or ok_a2):
+                    continue
+                exact_hit = exact_hit or ex_n or ex_a2
+
+            fn_get_pat = _bind_vfn(
+                el, 14, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_GUID), ctypes.POINTER(ctypes.c_void_p)]
+            )
+
+            if scroll_into_view:
+                sip = ctypes.c_void_p()
+                has_sip = (
+                    fn_get_pat(el, _UIA_PATTERN_SCROLL_ITEM, ctypes.byref(_IID_SCROLL_ITEM_PATTERN), ctypes.byref(sip)) >= 0
+                    and bool(sip.value)
+                )
+                if has_sip:
+                    to_release.append(sip)
+                rank = (
+                    0 if exact_hit else 1,
+                    0 if has_sip else 1,
+                    0 if ct_name in _SCROLL_ITEM_CONTROL_TYPES else 1,
+                    0,
+                    i,
+                )
+                ranked.append((rank, el, nm, aid, ct_name, sip if has_sip else None, None))
+            else:
+                sp = ctypes.c_void_p()
+                has_sp = (
+                    fn_get_pat(el, _UIA_PATTERN_SCROLL, ctypes.byref(_IID_SCROLL_PATTERN), ctypes.byref(sp)) >= 0
+                    and bool(sp.value)
+                )
+                # When caller gave NO selector at all, skip non-ScrollPattern nodes completely!
+                if not has_sp and not (aid_filter or tgt_filter or ct_filter):
+                    continue
+                sstate: dict[str, Any] | None = None
+                axis_ok = False
+                if has_sp:
+                    to_release.append(sp)
+                    sstate = _read_scroll_state(sp)
+                    axis_ok = (wants_v and sstate["vertically_scrollable"]) or (
+                        wants_h and sstate["horizontally_scrollable"]
+                    )
+                    if not (aid_filter or tgt_filter or ct_filter) and not axis_ok:
+                        # Still keep as lower-priority candidate if user only has a non-scrollable container
+                        pass
+                rank = (
+                    0 if axis_ok else (1 if has_sp else 2),
+                    0 if exact_hit else 1,
+                    0 if ct_name in _SCROLLABLE_CONTROL_TYPES else 1,
+                    0 if (sstate and (sstate["vertically_scrollable"] or sstate["horizontally_scrollable"])) else 1,
+                    i,
+                )
+                ranked.append((rank, el, nm, aid, ct_name, sp if has_sp else None, sstate))
+
+        if not ranked or index >= len(ranked):
+            return None
+
+        ranked.sort(key=lambda item: item[0])
+        _, el, nm, aid, ct_name, pat_ptr, sstate = ranked[index]
+
+        fn_en = _bind_vfn(el, _VT_ELEM_CURRENT_IS_ENABLED, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_off = _bind_vfn(el, _VT_ELEM_CURRENT_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        en_v = wintypes.BOOL(1)
+        off_v = wintypes.BOOL(0)
+        fn_en(el, ctypes.byref(en_v))
+        fn_off(el, ctypes.byref(off_v))
+        is_enabled = bool(en_v.value)
+        before_offscreen = bool(off_v.value)
+        bbox_norm, center_norm = _bbox_for(el)
+
+        # ---- Mode A: IUIAutomationScrollItemPattern::ScrollIntoView() ----
+        if scroll_into_view:
+            meta: dict[str, Any] = {
+                "matched_name": nm,
+                "control_type": ct_name,
+                "automation_id": aid,
+                "is_enabled": is_enabled,
+                "before_offscreen": before_offscreen,
+                "after_offscreen": before_offscreen,
+                "bbox_norm": bbox_norm,
+                "center_norm": center_norm,
+                "matched_count": len(ranked),
+                "before_vertical_percent": None,
+                "after_vertical_percent": None,
+                "before_horizontal_percent": None,
+                "after_horizontal_percent": None,
+                "vertically_scrollable": None,
+                "horizontally_scrollable": None,
+            }
+            if pre_scroll_check is not None:
+                allowed, deny_reason = pre_scroll_check(meta)
+                if not allowed:
+                    return {
+                        **meta,
+                        "ok": False,
+                        "status": "blocked_by_pre_check",
+                        "method": "com_uia_scroll_item_pattern",
+                        "cursor_moved": False,
+                        "changed": False,
+                        "reason": deny_reason or "Blocked by pre-scroll safety audit.",
+                    }
+            if pat_ptr is None or not pat_ptr.value:
+                return {
+                    **meta,
+                    "ok": False,
+                    "status": "pattern_unsupported",
+                    "method": "com_uia_scroll_item_pattern",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "reason": f"Control {nm or aid!r} ({ct_name}) does not expose IUIAutomationScrollItemPattern.",
+                }
+            if skip_if_unchanged and not before_offscreen:
+                return {
+                    **meta,
+                    "ok": True,
+                    "status": "already_in_view",
+                    "method": "com_uia_scroll_item_pattern",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "reason": f"Control {nm or aid!r} ({ct_name}) is already visible on screen (0 scroll calls).",
+                }
+            if dry_run:
+                return {
+                    **meta,
+                    "ok": True,
+                    "status": "dry_run",
+                    "method": "com_uia_scroll_item_pattern",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "reason": f"[DRY-RUN] Would call ScrollIntoView() on {nm or aid!r} ({ct_name}) with zero cursor movement.",
+                }
+            fn_siv = _bind_vfn(pat_ptr, 3, ctypes.c_long, [])
+            hr = fn_siv(pat_ptr)
+            if hr < 0:
+                return {
+                    **meta,
+                    "ok": False,
+                    "status": "scroll_failed",
+                    "method": "com_uia_scroll_item_pattern",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "hresult": int(hr),
+                    "reason": f"ScrollItemPattern::ScrollIntoView() returned HRESULT 0x{hr & 0xFFFFFFFF:08X}.",
+                }
+            off_after = wintypes.BOOL(0)
+            fn_off(el, ctypes.byref(off_after))
+            after_bbox, after_center = _bbox_for(el)
+            meta["after_offscreen"] = bool(off_after.value)
+            meta["bbox_norm"] = after_bbox
+            meta["center_norm"] = after_center
+            return {
+                **meta,
+                "ok": True,
+                "status": "scrolled_into_view",
+                "method": "com_uia_scroll_item_pattern",
+                "cursor_moved": False,
+                "changed": True,
+                "reason": f"Scrolled {nm or aid!r} ({ct_name}) into view via COM UIA ScrollItemPattern (zero cursor movement).",
+            }
+
+        # ---- Mode B: IUIAutomationScrollPattern (SetScrollPercent / Scroll) ----
+        before_vp = sstate["vertical_percent"] if sstate else None
+        before_hp = sstate["horizontal_percent"] if sstate else None
+        v_scroll_ok = bool(sstate["vertically_scrollable"]) if sstate else False
+        h_scroll_ok = bool(sstate["horizontally_scrollable"]) if sstate else False
+        meta = {
+            "matched_name": nm,
+            "control_type": ct_name,
+            "automation_id": aid,
+            "is_enabled": is_enabled,
+            "before_offscreen": before_offscreen,
+            "after_offscreen": before_offscreen,
+            "bbox_norm": bbox_norm,
+            "center_norm": center_norm,
+            "matched_count": len(ranked),
+            "before_vertical_percent": before_vp,
+            "after_vertical_percent": before_vp,
+            "before_horizontal_percent": before_hp,
+            "after_horizontal_percent": before_hp,
+            "vertical_view_size": sstate["vertical_view_size"] if sstate else None,
+            "horizontal_view_size": sstate["horizontal_view_size"] if sstate else None,
+            "vertically_scrollable": v_scroll_ok,
+            "horizontally_scrollable": h_scroll_ok,
+        }
+
+        if pre_scroll_check is not None:
+            allowed, deny_reason = pre_scroll_check(meta)
+            if not allowed:
+                return {
+                    **meta,
+                    "ok": False,
+                    "status": "blocked_by_pre_check",
+                    "method": "com_uia_scroll_pattern",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "reason": deny_reason or "Blocked by pre-scroll safety audit.",
+                }
+
+        if pat_ptr is None or not pat_ptr.value or sstate is None:
+            return {
+                **meta,
+                "ok": False,
+                "status": "pattern_unsupported",
+                "method": "com_uia_scroll_pattern",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"Control {nm or aid!r} ({ct_name}) does not expose IUIAutomationScrollPattern.",
+            }
+
+        if not is_enabled:
+            return {
+                **meta,
+                "ok": False,
+                "status": "control_disabled",
+                "method": "com_uia_scroll_pattern",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"Matched control {nm or aid!r} ({ct_name}) is disabled.",
+            }
+
+        if (wants_v and not v_scroll_ok) or (wants_h and not h_scroll_ok):
+            missing = []
+            if wants_v and not v_scroll_ok:
+                missing.append("vertical")
+            if wants_h and not h_scroll_ok:
+                missing.append("horizontal")
+            return {
+                **meta,
+                "ok": False,
+                "status": "not_scrollable",
+                "method": "com_uia_scroll_pattern",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"Control {nm or aid!r} ({ct_name}) is not scrollable on requested axis: {', '.join(missing)}.",
+            }
+
+        is_percent_mode = (vertical_percent is not None) or (horizontal_percent is not None)
+        if is_percent_mode and skip_if_unchanged:
+            v_same = (vertical_percent is None) or (before_vp is not None and abs(before_vp - float(vertical_percent)) <= 0.5)
+            h_same = (horizontal_percent is None) or (before_hp is not None and abs(before_hp - float(horizontal_percent)) <= 0.5)
+            if v_same and h_same:
+                return {
+                    **meta,
+                    "ok": True,
+                    "status": "already_at_position",
+                    "method": "com_uia_scroll_pattern",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "reason": f"Control {nm or aid!r} ({ct_name}) is already at requested scroll position (v={before_vp}%, h={before_hp}%).",
+                }
+
+        if dry_run:
+            desc = (
+                f"SetScrollPercent(h={horizontal_percent}, v={vertical_percent})"
+                if is_percent_mode
+                else f"Scroll(direction={direction!r}, amount={amount!r}, count={count})"
+            )
+            return {
+                **meta,
+                "ok": True,
+                "status": "dry_run",
+                "method": "com_uia_scroll_pattern",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"[DRY-RUN] Would invoke {desc} on {nm or aid!r} ({ct_name}) with zero cursor movement.",
+            }
+
+        if is_percent_mode:
+            fn_set_pct = _bind_vfn(pat_ptr, 4, ctypes.c_long, [ctypes.c_double, ctypes.c_double])
+            h_arg = float(horizontal_percent) if horizontal_percent is not None else _SCROLL_NO_SCROLL_PERCENT
+            v_arg = float(vertical_percent) if vertical_percent is not None else _SCROLL_NO_SCROLL_PERCENT
+            hr = fn_set_pct(pat_ptr, ctypes.c_double(h_arg), ctypes.c_double(v_arg))
+            if hr < 0:
+                return {
+                    **meta,
+                    "ok": False,
+                    "status": "scroll_failed",
+                    "method": "com_uia_scroll_pattern",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "hresult": int(hr),
+                    "reason": f"ScrollPattern::SetScrollPercent({h_arg}, {v_arg}) returned HRESULT 0x{hr & 0xFFFFFFFF:08X}.",
+                }
+        else:
+            fn_scroll = _bind_vfn(pat_ptr, 3, ctypes.c_long, [ctypes.c_int, ctypes.c_int])
+            is_large = amount == "large"
+            h_enum = _SCROLL_AMOUNT_NO_AMOUNT
+            v_enum = _SCROLL_AMOUNT_NO_AMOUNT
+            if direction == "up":
+                v_enum = _SCROLL_AMOUNT_LARGE_DEC if is_large else _SCROLL_AMOUNT_SMALL_DEC
+            elif direction == "down":
+                v_enum = _SCROLL_AMOUNT_LARGE_INC if is_large else _SCROLL_AMOUNT_SMALL_INC
+            elif direction == "left":
+                h_enum = _SCROLL_AMOUNT_LARGE_DEC if is_large else _SCROLL_AMOUNT_SMALL_DEC
+            elif direction == "right":
+                h_enum = _SCROLL_AMOUNT_LARGE_INC if is_large else _SCROLL_AMOUNT_SMALL_INC
+
+            steps_done = 0
+            for _ in range(max(1, int(count))):
+                hr = fn_scroll(pat_ptr, h_enum, v_enum)
+                if hr < 0:
+                    if steps_done == 0:
+                        return {
+                            **meta,
+                            "ok": False,
+                            "status": "scroll_failed",
+                            "method": "com_uia_scroll_pattern",
+                            "cursor_moved": False,
+                            "changed": False,
+                            "hresult": int(hr),
+                            "reason": f"ScrollPattern::Scroll({h_enum}, {v_enum}) returned HRESULT 0x{hr & 0xFFFFFFFF:08X}.",
+                        }
+                    break
+                steps_done += 1
+
+        after_state = _read_scroll_state(pat_ptr)
+        after_vp = after_state["vertical_percent"]
+        after_hp = after_state["horizontal_percent"]
+        meta["after_vertical_percent"] = after_vp
+        meta["after_horizontal_percent"] = after_hp
+        changed = (after_vp != before_vp) or (after_hp != before_hp)
+        return {
+            **meta,
+            "ok": True,
+            "status": "scrolled",
+            "method": "com_uia_scroll_pattern",
+            "cursor_moved": False,
+            "changed": changed,
+            "reason": (
+                f"Scrolled {nm or aid!r} ({ct_name}) via COM UIA ScrollPattern "
+                f"(v: {before_vp}% -> {after_vp}%, h: {before_hp}% -> {after_hp}%, zero cursor movement)."
+            ),
+        }
+    except Exception as exc:
+        logger.debug("scroll_com_uia_control failed cleanly: %s", exc)
         return None
     finally:
         for p in reversed(to_release):

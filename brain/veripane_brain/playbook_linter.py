@@ -31,6 +31,7 @@ from veripane_brain.table_reader import parse_read_table_spec
 from veripane_brain.control_invoke import (
     parse_focus_control_spec,
     parse_invoke_control_spec,
+    parse_scroll_control_spec,
     parse_set_value_spec,
 )
 from veripane_brain.control_state import parse_read_control_state_spec
@@ -100,6 +101,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "invoke_control": parse_invoke_control_spec,
     "focus_control": parse_focus_control_spec,
     "set_value": parse_set_value_spec,
+    "scroll_control": parse_scroll_control_spec,
     "scroll_until": parse_scroll_until_spec,
     "click_text": parse_click_text_spec,
     "hover_text": parse_hover_text_spec,
