@@ -1,0 +1,459 @@
+"""26th Zero-Coordinate Semantic Primitive: `invoke_control` (Zero-Cursor-Hijack Native COM UIA Invoke).
+
+Invokes any Windows UIA Button, MenuItem, Hyperlink, CheckBox, RadioButton, TabItem, or ListItem
+directly through Windows `IUIAutomationInvokePattern` (`10000`) — with optional fallback to
+`TogglePattern` (`10015`), `SelectionItemPattern` (`10010`), or `ExpandCollapsePattern` (`10005`) —
+WITHOUT moving the physical mouse cursor (`cursor_moved == False`) and WITHOUT needing screenshots!
+
+Why this matters:
+- Works cleanly even when the human user's mouse cursor is parked elsewhere (zero cursor-hijack!).
+- Instant single-IPC invocation (~20–60 ms) on Calculator, Notepad, WinUI 3, Settings, dialogs,
+  Ribbon toolbars, and Electron/Chromium buttons.
+- Optional `fallback_click=True` gracefully degrades to physical `click` if a custom-drawn control
+  doesn't expose any COM invocation pattern.
+
+Safety invariants (NEVER bypassed):
+1. Immediate `EMERGENCY_STOP` check BEFORE locating AND inside the pre-invoke hook!
+2. Pre-audit via `PreActionGatekeeper` on foreground window + requested `target` / `automation_id`
+   (Tier-1 One-Time Auth, Tier-2 5-danger confirmation, Tier-3 password/UAC/bank hard deny).
+3. Mandatory POST-MATCH Gatekeeper re-audit on the REAL matched control's `name` + `automation_id`
+   + `control_type` BEFORE `Invoke()` / `Toggle()` / `Select()` fires — so passing only
+   `automation_id="btnPay"` can NEVER smuggle past a `"确认付款"` / `"永久删除"` confirmation gate!
+4. Disabled controls are refused cleanly (`control_disabled`) with zero invocations.
+5. Dry-Run previews matched control & pattern with zero invocations.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from dataclasses import dataclass, field
+from typing import Any, Callable
+
+from veripane_brain.auth import AuthTier
+from veripane_brain.gatekeeper import GateDecision, GateVerdict, PreActionGatekeeper
+from veripane_brain.protocol import ClickAction, UiaElementInfo
+from veripane_brain.text_grounding import VALID_MATCH_MODES
+
+
+@dataclass(frozen=True)
+class InvokeControlSpec:
+    target: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    index: int = 0
+    allow_pattern_fallback: bool = True
+    fallback_click: bool = False
+    post_delay_ms: int = 0
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class InvokeControlOutcome:
+    ok: bool
+    status: str  # "invoked" | "invoked_via_click" | "dry_run" | "not_found" | "control_disabled" | "pattern_unsupported" | "invoke_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
+    method: str = ""
+    pattern_used: str = ""
+    matched_name: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    bbox_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    cursor_moved: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    danger_category: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "method": self.method,
+            "pattern_used": self.pattern_used,
+            "matched_name": self.matched_name,
+            "control_type": self.control_type,
+            "automation_id": self.automation_id,
+            "bbox_norm": self.bbox_norm,
+            "cursor_moved": self.cursor_moved,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_invoke_control_spec(raw: dict[str, Any], *, index: int = 0) -> InvokeControlSpec:
+    """Strictly validates an `invoke_control` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "target",
+        "control_type",
+        "automation_id",
+        "match_mode",
+        "index",
+        "allow_pattern_fallback",
+        "fallback_click",
+        "post_delay_ms",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _str_field(name: str) -> str:
+        v = raw.get(name, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
+        return v.strip()
+
+    target = _str_field("target")
+    control_type = _str_field("control_type")
+    automation_id = _str_field("automation_id")
+    if not target and not control_type and not automation_id:
+        raise ValueError(
+            f"Validation failed at '{prefix}': specify at least one of 'target', 'control_type', or 'automation_id'"
+        )
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+        )
+
+    idx_val = raw.get("index", 0)
+    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
+        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
+
+    allow_fb = raw.get("allow_pattern_fallback", True)
+    if not isinstance(allow_fb, bool):
+        raise ValueError(f"Validation failed at '{prefix}.allow_pattern_fallback': boolean required")
+
+    fb_click = raw.get("fallback_click", False)
+    if not isinstance(fb_click, bool):
+        raise ValueError(f"Validation failed at '{prefix}.fallback_click': boolean required")
+
+    post_delay = raw.get("post_delay_ms", 0)
+    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
+        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
+
+    compiled_rx: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        pattern_src = target or automation_id
+        if pattern_src:
+            try:
+                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+
+    return InvokeControlSpec(
+        target=target,
+        control_type=control_type,
+        automation_id=automation_id,
+        match_mode=match_mode,
+        index=int(idx_val),
+        allow_pattern_fallback=allow_fb,
+        fallback_click=fb_click,
+        post_delay_ms=int(post_delay),
+        compiled_regex=compiled_rx,
+    )
+
+
+def _default_native_invoke(
+    hwnd: int,
+    monitor: Any,
+    spec: InvokeControlSpec,
+    *,
+    dry_run: bool,
+    pre_invoke_check: Callable[[dict[str, Any]], tuple[bool, str]],
+) -> dict[str, Any] | None:
+    if hwnd <= 0:
+        return None
+    try:
+        from veripane_core_py.uia import invoke_com_uia_control
+
+        return invoke_com_uia_control(
+            hwnd,
+            monitor,
+            target=spec.target,
+            control_type=spec.control_type,
+            automation_id=spec.automation_id,
+            match_mode=spec.match_mode,
+            compiled_regex=spec.compiled_regex,
+            index=spec.index,
+            allow_pattern_fallback=spec.allow_pattern_fallback,
+            dry_run=dry_run,
+            pre_invoke_check=pre_invoke_check,
+        )
+    except Exception:
+        return None
+
+
+def _decision_to_outcome(
+    dec: GateDecision,
+    *,
+    elapsed_ms: float,
+    last_uia: Any = None,
+    meta: dict[str, Any] | None = None,
+) -> InvokeControlOutcome:
+    is_confirm = dec.verdict == GateVerdict.REQUIRE_CONFIRMATION
+    m = meta or {}
+    return InvokeControlOutcome(
+        ok=False,
+        status="confirmation_required" if is_confirm else "denied",
+        method="com_uia_pattern",
+        pattern_used=str(m.get("pattern_used") or ""),
+        matched_name=str(m.get("matched_name") or ""),
+        control_type=str(m.get("control_type") or ""),
+        automation_id=str(m.get("automation_id") or ""),
+        bbox_norm=list(m.get("bbox_norm") or [0, 0, 0, 0]),
+        cursor_moved=False,
+        error_code="confirmation_required" if is_confirm else "denied",
+        tier=dec.tier.value,
+        rule_id=dec.rule_id,
+        danger_category=dec.danger_category,
+        reason=dec.reason,
+        elapsed_ms=elapsed_ms,
+        last_uia=last_uia,
+    )
+
+
+async def execute_invoke_control(
+    spec: InvokeControlSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    native_invoke_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> InvokeControlOutcome:
+    """Executes `invoke_control` with zero-cursor-movement COM UIA patterns and full Gatekeeper audit."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return InvokeControlOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP before invoke_control.",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia = await ipc.request_uia(max_elements=80)
+    fg = uia.foreground if uia is not None else None
+    mon = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # 1. Pre-audit on foreground window + requested selector label (blocks Tier-3 / Tier-2 / missing auth!)
+    pre_label = " ".join(p for p in (spec.target, spec.automation_id) if p).strip()
+    pre_dec = gatekeeper.evaluate(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        screen_uia=uia.elements if uia is not None else None,
+        target_text=pre_label,
+        session_id=session_id,
+    )
+    if pre_dec.verdict != GateVerdict.ALLOW:
+        return _decision_to_outcome(pre_dec, elapsed_ms=_ms(), last_uia=uia)
+
+    # 2. Mandatory post-match safety callback invoked inside COM UIA right BEFORE Invoke()/Toggle()/Select()!
+    blocked_decision: dict[str, Any] = {}
+
+    def _post_match_audit(meta: dict[str, Any]) -> tuple[bool, str]:
+        if is_emergency_stopped():
+            blocked_decision["estop"] = True
+            return (False, "Blocked by EMERGENCY_STOP right before COM UIA invocation.")
+        matched_name = str(meta.get("matched_name") or "")
+        matched_aid = str(meta.get("automation_id") or "")
+        matched_ct = str(meta.get("control_type") or "")
+        bbox = list(meta.get("bbox_norm") or [0, 0, 0, 0])
+        cx, cy = (500, 500)
+        if len(bbox) == 4 and bbox[2] > bbox[0] and bbox[3] > bbox[1]:
+            cx = max(0, min(1000, (int(bbox[0]) + int(bbox[2])) // 2))
+            cy = max(0, min(1000, (int(bbox[1]) + int(bbox[3])) // 2))
+        real_label = " ".join(p for p in (matched_name, matched_aid) if p).strip()
+        synth_el = UiaElementInfo(
+            name=matched_name,
+            control_type=matched_ct or "Button",
+            automation_id=matched_aid,
+            bbox_norm=(bbox[0], bbox[1], bbox[2], bbox[3]) if len(bbox) == 4 else (0, 0, 0, 0),
+            bbox_px=(0, 0, 0, 0),
+            is_enabled=bool(meta.get("is_enabled", True)),
+        )
+        post_dec = gatekeeper.evaluate(
+            action=ClickAction(x=cx, y=cy),
+            foreground=fg,
+            matched_uia=synth_el,
+            screen_uia=uia.elements if uia is not None else None,
+            target_text=real_label,
+            session_id=session_id,
+        )
+        if post_dec.verdict != GateVerdict.ALLOW:
+            blocked_decision["decision"] = post_dec
+            blocked_decision["meta"] = meta
+            return (False, post_dec.reason)
+        return (True, "")
+
+    hwnd = int(fg.hwnd) if fg is not None and int(fg.hwnd) > 0 else 0
+    invoker = native_invoke_fn or _default_native_invoke
+    native_res = await asyncio.to_thread(
+        invoker,
+        hwnd,
+        mon,
+        spec,
+        dry_run=not is_live,
+        pre_invoke_check=_post_match_audit,
+    )
+
+    if blocked_decision.get("estop"):
+        return InvokeControlOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP right before COM UIA invocation.",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+            last_uia=uia,
+        )
+    if "decision" in blocked_decision:
+        return _decision_to_outcome(
+            blocked_decision["decision"],
+            elapsed_ms=_ms(),
+            last_uia=uia,
+            meta=blocked_decision.get("meta"),
+        )
+
+    if native_res is None:
+        return InvokeControlOutcome(
+            ok=False,
+            status="not_found",
+            method="com_uia_pattern",
+            error_code="control_not_found",
+            reason=f"No UIA control matched target={spec.target!r}, control_type={spec.control_type!r}, automation_id={spec.automation_id!r}.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    st = str(native_res.get("status") or "")
+    matched_name = str(native_res.get("matched_name") or "")
+    ct_name = str(native_res.get("control_type") or "")
+    aid = str(native_res.get("automation_id") or "")
+    bbox = list(native_res.get("bbox_norm") or [0, 0, 0, 0])
+    pat = str(native_res.get("pattern_used") or "")
+
+    # Optional physical click fallback ONLY when caller explicitly sets `fallback_click=True`
+    if st == "pattern_unsupported" and spec.fallback_click and len(bbox) == 4 and bbox[2] > bbox[0] and bbox[3] > bbox[1]:
+        cx = max(0, min(1000, (int(bbox[0]) + int(bbox[2])) // 2))
+        cy = max(0, min(1000, (int(bbox[1]) + int(bbox[3])) // 2))
+        ok_aud, why_aud = _post_match_audit(native_res)
+        if not ok_aud:
+            if blocked_decision.get("estop"):
+                return InvokeControlOutcome(
+                    ok=False,
+                    status="blocked_by_emergency_stop",
+                    error_code="emergency_stop_active",
+                    reason=why_aud,
+                    elapsed_ms=_ms(),
+                    blocked_by_emergency_stop=True,
+                    last_uia=uia,
+                )
+            if "decision" in blocked_decision:
+                return _decision_to_outcome(
+                    blocked_decision["decision"],
+                    elapsed_ms=_ms(),
+                    last_uia=uia,
+                    meta=native_res,
+                )
+        if not is_live:
+            return InvokeControlOutcome(
+                ok=True,
+                status="dry_run",
+                method="fallback_click",
+                pattern_used="None",
+                matched_name=matched_name,
+                control_type=ct_name,
+                automation_id=aid,
+                bbox_norm=bbox,
+                cursor_moved=False,
+                reason=f"[DRY-RUN] Would fallback-click {matched_name or aid!r} ({ct_name}) at ({cx}, {cy}).",
+                elapsed_ms=_ms(),
+                last_uia=uia,
+            )
+        click_res = await ipc.execute_action(ClickAction(x=cx, y=cy, button="left", clicks=1))
+        if getattr(click_res, "blocked_by_emergency_stop", False):
+            return InvokeControlOutcome(
+                ok=False,
+                status="blocked_by_emergency_stop",
+                method="fallback_click",
+                matched_name=matched_name,
+                control_type=ct_name,
+                automation_id=aid,
+                bbox_norm=bbox,
+                cursor_moved=True,
+                error_code="emergency_stop_active",
+                reason="Blocked by EMERGENCY_STOP during fallback_click.",
+                elapsed_ms=_ms(),
+                blocked_by_emergency_stop=True,
+                last_uia=uia,
+            )
+        if not getattr(click_res, "ok", False):
+            return InvokeControlOutcome(
+                ok=False,
+                status="invoke_failed",
+                method="fallback_click",
+                matched_name=matched_name,
+                control_type=ct_name,
+                automation_id=aid,
+                bbox_norm=bbox,
+                cursor_moved=True,
+                error_code="fallback_click_failed",
+                reason=str(getattr(click_res, "message", "Fallback click failed")),
+                elapsed_ms=_ms(),
+                last_uia=uia,
+            )
+        if spec.post_delay_ms > 0:
+            await asyncio.sleep(spec.post_delay_ms / 1000.0)
+        return InvokeControlOutcome(
+            ok=True,
+            status="invoked_via_click",
+            method="fallback_click",
+            pattern_used="SendInput",
+            matched_name=matched_name,
+            control_type=ct_name,
+            automation_id=aid,
+            bbox_norm=bbox,
+            cursor_moved=True,
+            reason=f"Control {matched_name or aid!r} lacked InvokePattern; clicked at ({cx}, {cy}).",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    ok_native = bool(native_res.get("ok"))
+    if ok_native and is_live and spec.post_delay_ms > 0:
+        await asyncio.sleep(spec.post_delay_ms / 1000.0)
+
+    return InvokeControlOutcome(
+        ok=ok_native,
+        status=st or ("invoked" if ok_native else "invoke_failed"),
+        method=str(native_res.get("method") or "com_uia_pattern"),
+        pattern_used=pat,
+        matched_name=matched_name,
+        control_type=ct_name,
+        automation_id=aid,
+        bbox_norm=bbox,
+        cursor_moved=bool(native_res.get("cursor_moved", False)),
+        error_code="" if ok_native else (st or "invoke_failed"),
+        reason=str(native_res.get("reason") or ""),
+        elapsed_ms=_ms(),
+        last_uia=uia,
+    )

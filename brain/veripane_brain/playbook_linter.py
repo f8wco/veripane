@@ -27,6 +27,7 @@ from veripane_brain.protocol import ACTION_ADAPTER, ClickAction, ForegroundWindo
 from veripane_brain.slider_control import parse_set_slider_spec
 from veripane_brain.tab_control import parse_select_tab_spec
 from veripane_brain.table_reader import parse_read_table_spec
+from veripane_brain.control_invoke import parse_invoke_control_spec
 from veripane_brain.control_state import parse_read_control_state_spec
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -69,6 +70,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_control_state": parse_read_control_state_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
+    "invoke_control": parse_invoke_control_spec,
     "scroll_until": parse_scroll_until_spec,
     "click_text": parse_click_text_spec,
     "hover_text": parse_hover_text_spec,
@@ -289,6 +291,23 @@ def validate_playbook_payload(
                             "kind": kind,
                             "code": "tier2_dangerous_submit",
                             "message": f"Step {step_no} fill_form submit_button {parsed.submit_button!r} requires local confirmation: {dec.reason}",
+                        }
+                    )
+        elif kind == "invoke_control":
+            lbl = " ".join(p for p in (parsed.target, parsed.automation_id) if p).strip()
+            if lbl:
+                dec = gk.evaluate(
+                    action=ClickAction(x=500, y=500),
+                    foreground=ForegroundWindowInfo(hwnd=0, pid=0, process_name="app.exe", window_title="App"),
+                    target_text=lbl,
+                )
+                if dec.verdict == GateVerdict.REQUIRE_CONFIRMATION:
+                    warnings.append(
+                        {
+                            "step": step_no,
+                            "kind": kind,
+                            "code": "tier2_dangerous_invoke",
+                            "message": f"Step {step_no} invoke_control target {lbl!r} requires local confirmation: {dec.reason}",
                         }
                     )
         elif kind == "hotkey":

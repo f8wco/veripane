@@ -14,38 +14,60 @@ from pathlib import Path
 from typing import Any
 
 
+_STEP_DURATION_KEYS = (
+    "launch_result",
+    "close_result",
+    "focus_result",
+    "assert_result",
+    "wait_result",
+    "scroll_result",
+    "read_result",
+    "toggle_result",
+    "select_result",
+    "arrange_result",
+    "clipboard_result",
+    "file_dialog_result",
+    "table_result",
+    "context_menu_result",
+    "slider_result",
+    "tab_result",
+    "tree_result",
+    "menu_bar_result",
+    "control_state_result",
+    "form_result",
+    "window_list_result",
+    "invoke_result",
+)
+
+# Compact C-accelerated `_json.make_encoder` avoids pure-Python `indent=2` formatting overhead;
+# collapsed `<details><pre class="json-pre">` blocks pretty-print lazily in browser JS on click.
+_FAST_JSON_ENCODE = json.JSONEncoder(ensure_ascii=False, separators=(", ", ": ")).encode
+
+
+def _escape_html_text(text: str) -> str:
+    """Fast XSS-safe escaping for HTML text nodes (`<pre>`, `<td>`, `<div>`; not quoted attributes)."""
+    if "&" in text:
+        text = text.replace("&", "&amp;")
+    if "<" in text:
+        text = text.replace("<", "&lt;")
+    if ">" in text:
+        text = text.replace(">", "&gt;")
+    return text
+
+
 def _extract_step_duration_ms(step: dict[str, Any]) -> float:
-    for key in (
-        "launch_result",
-        "close_result",
-        "focus_result",
-        "assert_result",
-        "wait_result",
-        "scroll_result",
-        "read_result",
-        "toggle_result",
-        "select_result",
-        "arrange_result",
-        "clipboard_result",
-        "file_dialog_result",
-        "table_result",
-        "context_menu_result",
-        "slider_result",
-        "tab_result",
-        "tree_result",
-        "menu_bar_result",
-        "control_state_result",
-        "form_result",
-        "window_list_result",
-    ):
+    for key in _STEP_DURATION_KEYS:
         sub = step.get(key)
-        if isinstance(sub, dict) and isinstance(sub.get("elapsed_ms"), (int, float)):
-            return max(0.0, float(sub["elapsed_ms"]))
+        if isinstance(sub, dict):
+            ems = sub.get("elapsed_ms")
+            if isinstance(ems, (int, float)):
+                return float(ems) if ems > 0 else 0.0
     gt = step.get("resolved_target") or step.get("grounding")
     if isinstance(gt, dict):
         for k in ("grounding_ms", "elapsed_ms"):
-            if isinstance(gt.get(k), (int, float)):
-                return max(0.0, float(gt[k]))
+            val = gt.get(k)
+            if isinstance(val, (int, float)):
+                return float(val) if val > 0 else 0.0
     return 0.0
 
 
@@ -62,18 +84,56 @@ def _step_badge(step: dict[str, Any]) -> tuple[str, str]:
 
 
 def _sanitize_for_trace(obj: Any) -> Any:
-    """Strips huge base64 blobs so HTML trace reports stay compact and fast to open."""
-    if isinstance(obj, dict):
-        out: dict[str, Any] = {}
-        for k, v in obj.items():
-            if k in ("image_base64", "raw_title"):
+    """Strips huge base64 blobs & raw titles using copy-on-write (zero alloc on clean dicts/lists)."""
+    t = type(obj)
+    if t is str:
+        if len(obj) > 2000:
+            return obj[:2000] + f"... [truncated {len(obj) - 2000} chars]"
+        return obj
+    if t is int or t is float or t is bool or obj is None:
+        return obj
+    if t is dict or isinstance(obj, dict):
+        if "image_base64" not in obj and "raw_title" not in obj:
+            out: dict[str, Any] | None = None
+            for k, v in obj.items():
+                vt = type(v)
+                if vt is int or vt is float or vt is bool or v is None:
+                    if out is not None:
+                        out[k] = v
+                    continue
+                if vt is str:
+                    nv: Any = (v[:2000] + f"... [truncated {len(v) - 2000} chars]") if len(v) > 2000 else v
+                else:
+                    nv = _sanitize_for_trace(v)
+                if out is not None:
+                    out[k] = nv
+                elif nv is not v:
+                    out = dict(obj)
+                    out[k] = nv
+            return obj if out is None else out
+        return {
+            k: _sanitize_for_trace(v)
+            for k, v in obj.items()
+            if k != "image_base64" and k != "raw_title"
+        }
+    if t is list or isinstance(obj, list):
+        out_l: list[Any] | None = None
+        for i, x in enumerate(obj):
+            xt = type(x)
+            if xt is int or xt is float or xt is bool or x is None:
+                if out_l is not None:
+                    out_l[i] = x
                 continue
-            out[k] = _sanitize_for_trace(v)
-        return out
-    if isinstance(obj, list):
-        return [_sanitize_for_trace(x) for x in obj]
-    if isinstance(obj, str) and len(obj) > 2000:
-        return obj[:2000] + f"... [truncated {len(obj) - 2000} chars]"
+            if xt is str:
+                nx: Any = (x[:2000] + f"... [truncated {len(x) - 2000} chars]") if len(x) > 2000 else x
+            else:
+                nx = _sanitize_for_trace(x)
+            if out_l is not None:
+                out_l[i] = nx
+            elif nx is not x:
+                out_l = list(obj)
+                out_l[i] = nx
+        return obj if out_l is None else out_l
     return obj
 
 
@@ -99,31 +159,36 @@ def render_trace_html(
     steps: list[dict[str, Any]] = list(result.get("results") or [])
     step_durs = [_extract_step_duration_ms(s) for s in steps]
     bar_scale = max(total_ms, sum(step_durs), 1.0)
+    inv_scale = 100.0 / bar_scale
 
+    _enc = _FAST_JSON_ENCODE
+    _san = _sanitize_for_trace
+    _esc = _escape_html_text
     rows_html: list[str] = []
+    _append = rows_html.append
     for idx, step in enumerate(steps):
         step_no = int(step.get("step") or (idx + 1))
-        act = step.get("action") if isinstance(step.get("action"), dict) else {}
-        kind = str(act.get("kind") or "unknown")
+        act = step.get("action")
+        kind = str(act.get("kind") or "unknown") if isinstance(act, dict) else "unknown"
         badge_txt, badge_cls = _step_badge(step)
         tier = str(step.get("tier") or "")
         msg = str(step.get("message") or "")
         dur = step_durs[idx]
-        pct = min(100.0, max(2.0 if dur > 0 else 0.0, (dur / bar_scale) * 100.0))
-        detail_json = json.dumps(_sanitize_for_trace(step), ensure_ascii=False, indent=2)
-        rows_html.append(
+        pct = min(100.0, max(2.0 if dur > 0 else 0.0, dur * inv_scale))
+        detail_json = _esc(_enc(_san(step)))
+        _append(
             f"""<tr>
   <td class="mono">#{step_no}</td>
-  <td><span class="kind-pill">{html.escape(kind)}</span></td>
-  <td><span class="badge {badge_cls}">{html.escape(badge_txt)}</span></td>
-  <td class="mono">{html.escape(tier)}</td>
+  <td><span class="kind-pill">{_esc(kind)}</span></td>
+  <td><span class="badge {badge_cls}">{_esc(badge_txt)}</span></td>
+  <td class="mono">{_esc(tier)}</td>
   <td class="dur-cell">
     <div class="dur-val mono">{dur:.1f} ms</div>
     <div class="bar-track"><div class="bar-fill {badge_cls}" style="width:{pct:.1f}%"></div></div>
   </td>
   <td>
-    <div class="msg">{html.escape(msg)}</div>
-    <details><summary>Inspect JSON evidence</summary><pre class="json-pre">{html.escape(detail_json)}</pre></details>
+    <div class="msg">{_esc(msg)}</div>
+    <details><summary>Inspect JSON evidence</summary><pre class="json-pre">{detail_json}</pre></details>
   </td>
 </tr>"""
         )
@@ -208,6 +273,16 @@ def render_trace_html(
     </tbody>
   </table>
 </div>
+<script>
+document.addEventListener('toggle', function(ev) {{
+  var d = ev.target;
+  if (!d || d.tagName !== 'DETAILS' || !d.open) return;
+  var pre = d.querySelector('pre.json-pre');
+  if (!pre || pre.dataset.pp) return;
+  try {{ pre.textContent = JSON.stringify(JSON.parse(pre.textContent), null, 2); }} catch (_) {{}}
+  pre.dataset.pp = '1';
+}}, true);
+</script>
 </body>
 </html>
 """

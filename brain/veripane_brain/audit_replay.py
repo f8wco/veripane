@@ -15,7 +15,11 @@ from pathlib import Path
 from typing import Any
 
 from veripane_brain.audit import iter_lines_reverse
-from veripane_brain.trace_report import _sanitize_for_trace
+from veripane_brain.trace_report import (
+    _FAST_JSON_ENCODE,
+    _escape_html_text,
+    _sanitize_for_trace,
+)
 
 
 def load_audit_entries(
@@ -181,35 +185,82 @@ def render_audit_replay_html(
     title: str = "VeriPane Audit Replay Timeline",
 ) -> str:
     """Renders a self-contained zero-CDN offline HTML audit timeline with client-side filters."""
-    summary = summarize_audit_entries(entries)
-    max_ms = max([float(e.get("duration_ms") or 0.0) for e in entries] or [1.0])
+    total = len(entries)
+    ok_count = 0
+    blocked_count = 0
+    estop_count = 0
+    one_time_count = 0
+    danger_confirm_count = 0
+    undo_count = 0
+    max_ms = 1.0
+    durs: list[float] = []
+    _durs_append = durs.append
+
+    for e in entries:
+        ok = bool(e.get("ok"))
+        ev_type = str(e.get("event_type") or "")
+        tool = str(e.get("tool") or "unknown")
+        verdict = str(e.get("verdict") or "")
+        dur = float(e.get("duration_ms") or 0.0)
+        _durs_append(dur)
+        if dur > max_ms:
+            max_ms = dur
+        if ok:
+            ok_count += 1
+        if (not ok) or ("denied" in verdict) or ("blocked" in verdict) or ("confirmation" in verdict):
+            blocked_count += 1
+        if "stop" in verdict or tool == "safety_emergency_stop":
+            estop_count += 1
+        if ev_type == "one_time_auth":
+            one_time_count += 1
+        elif ev_type == "danger_confirm":
+            danger_confirm_count += 1
+        elif ev_type == "undo":
+            undo_count += 1
+
+    inv_max_ms = 100.0 / max_ms
     gen_ts = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
 
+    _enc = _FAST_JSON_ENCODE
+    _san = _sanitize_for_trace
+    _esc = _escape_html_text
+    _classify = _classify_event_group
     rows: list[str] = []
+    _append = rows.append
     for idx, entry in enumerate(entries, 1):
-        grp, btxt, bcls = _classify_event_group(entry)
+        grp, btxt, bcls = _classify(entry)
         ts = str(entry.get("timestamp") or "")
         tool = str(entry.get("tool") or "unknown")
         verdict = str(entry.get("verdict") or "")
         tier = str(entry.get("auth_tier") or "")
-        dur = float(entry.get("duration_ms") or 0.0)
-        pct = min(100.0, max(2.0 if dur > 0 else 0.0, (dur / max(max_ms, 1.0)) * 100.0))
-        sanitized = json.dumps(_sanitize_for_trace(entry), ensure_ascii=False, indent=2)
-        rows.append(
-            f"""<tr data-group="{html.escape(grp)}">
+        dur = durs[idx - 1]
+        pct = min(100.0, max(2.0 if dur > 0 else 0.0, dur * inv_max_ms))
+        sanitized = _esc(_enc(_san(entry)))
+        _append(
+            f"""<tr data-group="{grp}">
   <td class="mono">#{idx}</td>
-  <td class="mono ts">{html.escape(ts)}</td>
-  <td><span class="kind-pill">{html.escape(tool)}</span></td>
-  <td><span class="badge {bcls}">{html.escape(btxt)}</span></td>
-  <td class="mono">{html.escape(verdict)}</td>
-  <td class="mono">{html.escape(tier)}</td>
+  <td class="mono ts">{_esc(ts)}</td>
+  <td><span class="kind-pill">{_esc(tool)}</span></td>
+  <td><span class="badge {bcls}">{_esc(btxt)}</span></td>
+  <td class="mono">{_esc(verdict)}</td>
+  <td class="mono">{_esc(tier)}</td>
   <td class="dur-cell">
     <div class="dur-val mono">{dur:.1f} ms</div>
     <div class="bar-track"><div class="bar-fill {bcls}" style="width:{pct:.1f}%"></div></div>
   </td>
-  <td><details><summary>Inspect JSON</summary><pre class="json-pre">{html.escape(sanitized)}</pre></details></td>
+  <td><details><summary>Inspect JSON</summary><pre class="json-pre">{sanitized}</pre></details></td>
 </tr>"""
         )
+
+    summary = {
+        "total_events": total,
+        "ok_count": ok_count,
+        "blocked_or_failed_count": blocked_count,
+        "estop_count": estop_count,
+        "one_time_auth_events": one_time_count,
+        "danger_confirmation_events": danger_confirm_count,
+        "undo_events": undo_count,
+    }
 
     tbody = "\n".join(rows) if rows else '<tr><td colspan="8" style="text-align:center;color:#94a3b8;padding:24px">No audit entries matched filter.</td></tr>'
     return f"""<!DOCTYPE html>
@@ -293,6 +344,14 @@ function filterRows(grp, btn) {{
     tr.style.display = (grp === 'all' || tr.getAttribute('data-group') === grp) ? '' : 'none';
   }});
 }}
+document.addEventListener('toggle', function(ev) {{
+  var d = ev.target;
+  if (!d || d.tagName !== 'DETAILS' || !d.open) return;
+  var pre = d.querySelector('pre.json-pre');
+  if (!pre || pre.dataset.pp) return;
+  try {{ pre.textContent = JSON.stringify(JSON.parse(pre.textContent), null, 2); }} catch (_) {{}}
+  pre.dataset.pp = '1';
+}}, true);
 </script>
 </body>
 </html>
