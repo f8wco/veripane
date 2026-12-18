@@ -101,41 +101,69 @@ _CALC_ERROR_PATTERNS = (
     "infinity",
     "无穷",
 )
+_CALC_ERROR_RX = re.compile("|".join(re.escape(p) for p in _CALC_ERROR_PATTERNS))
+_CALC_PREFIX_RX = re.compile(r"^(?:display\s+is|显示为|结果是)\s*", re.IGNORECASE)
+_CALC_THOUS_WS_RX = re.compile(r"(?<=\d)[\u202f\u00a0\s](?=\d{3}(?:\b|[^\d]))")
+_CALC_COMMA_GROUP_RX = re.compile(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_CALC_EURO_COMMA_RX = re.compile(r"-?\d+,\d+")
+_CALC_NUM_FULL_RX = re.compile(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?")
+_CALC_NUM_TOKEN_RX = re.compile(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![A-Za-z0-9_])")
 
 
 def parse_calculator_raw_text(raw_text: str) -> tuple[str | None, str]:
     """Parses a Calculator display string strictly, preserving minus & scientific notation and rejecting error states."""
-    raw = (raw_text or "").strip()
+    if not raw_text:
+        return (None, "")
+    raw = raw_text.strip()
     if not raw:
         return (None, "")
 
+    # Fast prefix strip without regex for standard Win10/11 Chinese & English Calculator strings
+    if raw.startswith("显示为"):
+        cleaned = raw[3:].lstrip()
+    elif raw.startswith("Display is"):
+        cleaned = raw[10:].lstrip()
+    elif raw.startswith("结果是"):
+        cleaned = raw[3:].lstrip()
+    elif raw[0] in "dD":
+        cleaned = _CALC_PREFIX_RX.sub("", raw).strip()
+    else:
+        cleaned = raw
+
+    # Ultra-fast pure ASCII integer path (e.g. "显示为 600" -> "600"): cannot match any error pattern!
+    if cleaned.isascii() and cleaned.isdigit():
+        return (cleaned, raw)
+
     low = raw.lower()
-    if any(err in low for err in _CALC_ERROR_PATTERNS):
+    if _CALC_ERROR_RX.search(low) is not None:
         return (None, raw)
 
-    # Strip "Display is " / "显示为 " prefix
-    cleaned = re.sub(r"^(?:display\s+is|显示为|结果是)\s*", "", raw, flags=re.IGNORECASE).strip()
-    # Normalize Unicode minus signs to ASCII '-'
-    cleaned = cleaned.replace("\u2212", "-").replace("−", "-").replace("–", "-")
-    # Strip narrow NBSP / NBSP / space thousands separators between digits (e.g. "1\u202f234")
-    cleaned = re.sub(r"(?<=\d)[\u202f\u00a0\s](?=\d{3}(?:\b|[^\d]))", "", cleaned)
+    # Normalize Unicode minus signs to ASCII '-' only when non-ASCII chars exist
+    if not cleaned.isascii():
+        if "\u2212" in cleaned:
+            cleaned = cleaned.replace("\u2212", "-")
+        if "–" in cleaned:
+            cleaned = cleaned.replace("–", "-")
+        if "\u202f" in cleaned or "\u00a0" in cleaned or " " in cleaned:
+            cleaned = _CALC_THOUS_WS_RX.sub("", cleaned)
+    elif " " in cleaned or "\t" in cleaned:
+        cleaned = _CALC_THOUS_WS_RX.sub("", cleaned)
 
     # Detect locale decimal comma vs thousands grouping comma:
-    # Thousands grouping: -?1,234 or 1,234,567.89 -> remove commas
     if "," in cleaned:
-        if re.fullmatch(r"-?\d{1,3}(?:,\d{3})+(?:\.\d+)?(?:[eE][+-]?\d+)?", cleaned):
+        if _CALC_COMMA_GROUP_RX.fullmatch(cleaned):
             cleaned = cleaned.replace(",", "")
-        elif re.fullmatch(r"-?\d+,\d+", cleaned):
+        elif _CALC_EURO_COMMA_RX.fullmatch(cleaned):
             # Ambiguous European decimal comma (e.g. "1,5") -> refuse silent corruption into "15"!
             return (None, raw)
         else:
             return (None, raw)
 
-    if re.fullmatch(r"-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?", cleaned):
+    if _CALC_NUM_FULL_RX.fullmatch(cleaned):
         return (cleaned, raw)
 
     # Fallback: extract only if there is a clean single numeric token with no error text
-    m = re.search(r"(?<![A-Za-z0-9_])(-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?![A-Za-z0-9_])", cleaned)
+    m = _CALC_NUM_TOKEN_RX.search(cleaned)
     if m and cleaned.strip() == m.group(1):
         return (m.group(1), raw)
     return (None, raw)
@@ -144,15 +172,13 @@ def parse_calculator_raw_text(raw_text: str) -> tuple[str | None, str]:
 def parse_calculator_display_number(uia_elements: list[UiaElementInfo]) -> str:
     """Extracts validated numeric result from Windows 11 Calculator UIA tree."""
     for el in uia_elements:
-        if (
-            el.automation_id == "CalculatorResults"
-            or "display is" in (el.name or "").lower()
-            or "显示为" in (el.name or "")
-        ):
+        if el.automation_id == "CalculatorResults":
             num, _ = parse_calculator_raw_text(el.name or "")
-            if num is not None:
-                return num
-            return ""
+            return num if num is not None else ""
+        nm = el.name
+        if nm and ("显示为" in nm or (("d" in nm or "D" in nm) and "display is" in nm.lower())):
+            num, _ = parse_calculator_raw_text(nm)
+            return num if num is not None else ""
     return ""
 
 
@@ -173,25 +199,45 @@ _EDGE_ERROR_OR_BLANK_TITLES = (
     "404 not found",
     "err_",
 )
+_EDGE_BRAND_RX = re.compile(r"(?:个人\s*-\s*)?microsoft\u200b?\s*edge")
+_EDGE_ERR_RX = re.compile("|".join(re.escape(p) for p in _EDGE_ERROR_OR_BLANK_TITLES))
+_EDGE_QUERY_SPLIT_RX = re.compile(r"[\s\+\-_,，]+")
+_EDGE_SEARCH_MARKER_RX = re.compile(r"bing\.com/search|google\.com/search|- 搜索|- search|百度")
 
 
 def is_edge_search_verified(initial_title: str, final_title: str, query: str) -> bool:
     """Requires genuine search navigation (excludes blank, generic Edge title, and error pages)."""
-    fin = (final_title or "").strip()
-    if not fin or fin == (initial_title or "").strip():
+    if not final_title:
+        return False
+    fin = final_title.strip()
+    if not fin or fin == (initial_title.strip() if initial_title else ""):
         return False
     low = fin.lower()
     # Reject generic empty browser title like "Microsoft Edge" or "个人 - Microsoft Edge"
-    stripped_brand = re.sub(r"(?:个人\s*-\s*)?microsoft\u200b?\s*edge", "", low).strip(" -|")
+    stripped_brand = (_EDGE_BRAND_RX.sub("", low) if "edge" in low else low).strip(" -|")
     if not stripped_brand:
         return False
-    if any(err in low for err in _EDGE_ERROR_OR_BLANK_TITLES):
+    if _EDGE_ERR_RX.search(low) is not None:
         return False
 
-    query_tokens = [t.lower() for t in re.split(r"[\s\+\-_,，]+", query.strip()) if len(t) >= 2]
-    has_query_match = any(tok in low for tok in query_tokens) if query_tokens else (query.strip().lower() in low)
-    has_search_marker = any(m in low for m in ("bing.com/search", "google.com/search", "- 搜索", "- search", "百度"))
-    return has_query_match and (has_search_marker or len(stripped_brand) >= len(query.strip()))
+    q_strip = query.strip()
+    if "+" in q_strip or "-" in q_strip or "_" in q_strip or "," in q_strip or "，" in q_strip:
+        raw_toks = _EDGE_QUERY_SPLIT_RX.split(q_strip)
+    else:
+        raw_toks = q_strip.split()
+    has_long_tok = False
+    has_query_match = False
+    for tok in raw_toks:
+        if len(tok) >= 2:
+            has_long_tok = True
+            if tok.lower() in low:
+                has_query_match = True
+                break
+    if not has_long_tok:
+        has_query_match = q_strip.lower() in low
+    if not has_query_match:
+        return False
+    return (_EDGE_SEARCH_MARKER_RX.search(low) is not None) or (len(stripped_brand) >= len(q_strip))
 
 
 def decompose_cross_app_goal(sentence: str) -> list[SubTaskSpec]:
@@ -199,8 +245,16 @@ def decompose_cross_app_goal(sentence: str) -> list[SubTaskSpec]:
     return parse_natural_goal(sentence)
 
 
+_WIN32_HELPERS_CACHE: dict[str, Any] | None = None
+_WIN32_HELPERS_INIT = False
+
+
 def _win32_helpers():
     """Imports pure-ctypes Win32 window & clipboard helpers from core_py when running on Windows."""
+    global _WIN32_HELPERS_CACHE, _WIN32_HELPERS_INIT
+    if _WIN32_HELPERS_INIT:
+        return _WIN32_HELPERS_CACHE
+    _WIN32_HELPERS_INIT = True
     try:
         from veripane_core_py.dpi import physical_to_norm
         from veripane_core_py.uia import (
@@ -215,7 +269,7 @@ def _win32_helpers():
             write_clipboard_text,
         )
 
-        return {
+        _WIN32_HELPERS_CACHE = {
             "physical_to_norm": physical_to_norm,
             "find_visible_windows": find_visible_windows,
             "focus_window": focus_window,
@@ -227,7 +281,9 @@ def _win32_helpers():
             "read_clipboard_text": read_clipboard_text,
             "write_clipboard_text": write_clipboard_text,
         }
+        return _WIN32_HELPERS_CACHE
     except Exception:
+        _WIN32_HELPERS_CACHE = None
         return None
 
 

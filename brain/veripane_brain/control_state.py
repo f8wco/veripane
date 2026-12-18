@@ -3215,3 +3215,377 @@ async def execute_read_tooltip(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 41st Zero-Coordinate Primitive: `read_scroll_position` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadScrollPositionSpec:
+    target: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    match_mode: str = "contains"
+    index: int = 0
+    require_scrollable: bool = False
+    expect_at_top: bool | None = None
+    expect_at_bottom: bool | None = None
+    expect_min_vertical_percent: float | None = None
+    expect_max_vertical_percent: float | None = None
+
+
+@dataclass
+class ReadScrollPositionOutcome:
+    ok: bool
+    status: str  # "ok" | "not_found" | "not_scrollable" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
+    found: bool = False
+    source: str = "none"
+    target_name: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    bbox_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    vertical_percent: float | None = None
+    horizontal_percent: float | None = None
+    vertical_view_size: float | None = None
+    horizontal_view_size: float | None = None
+    vertically_scrollable: bool = False
+    horizontally_scrollable: bool = False
+    is_at_top: bool = True
+    is_at_bottom: bool = True
+    is_at_left: bool = True
+    is_at_right: bool = True
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "found": self.found,
+            "source": self.source,
+            "target_name": self.target_name,
+            "control_type": self.control_type,
+            "automation_id": self.automation_id,
+            "bbox_norm": self.bbox_norm,
+            "vertical_percent": self.vertical_percent,
+            "horizontal_percent": self.horizontal_percent,
+            "vertical_view_size": self.vertical_view_size,
+            "horizontal_view_size": self.horizontal_view_size,
+            "vertically_scrollable": self.vertically_scrollable,
+            "horizontally_scrollable": self.horizontally_scrollable,
+            "is_at_top": self.is_at_top,
+            "is_at_bottom": self.is_at_bottom,
+            "is_at_left": self.is_at_left,
+            "is_at_right": self.is_at_right,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_scroll_position_spec(raw: dict[str, Any], *, index: int = 0) -> ReadScrollPositionSpec:
+    """Strictly validates a `read_scroll_position` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "target",
+        "control_type",
+        "automation_id",
+        "match_mode",
+        "index",
+        "require_scrollable",
+        "expect_at_top",
+        "expect_at_bottom",
+        "expect_min_vertical_percent",
+        "expect_max_vertical_percent",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _opt_str(key: str) -> str:
+        v = raw.get(key, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{key}': string required")
+        return v.strip()
+
+    target = _opt_str("target")
+    control_type = _opt_str("control_type")
+    automation_id = _opt_str("automation_id")
+
+    mm = raw.get("match_mode", "contains")
+    if not isinstance(mm, str) or mm not in VALID_MATCH_MODES:
+        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}")
+    if mm == "regex" and target:
+        try:
+            re.compile(target, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex: {exc}") from exc
+
+    idx_v = raw.get("index", 0)
+    if not isinstance(idx_v, int) or isinstance(idx_v, bool) or idx_v < 0 or idx_v > 30:
+        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 30] required")
+
+    req_s = raw.get("require_scrollable", False)
+    if not isinstance(req_s, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_scrollable': boolean required")
+
+    def _opt_bool(key: str) -> bool | None:
+        v = raw.get(key)
+        if v is None:
+            return None
+        if not isinstance(v, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{key}': boolean required")
+        return v
+
+    exp_top = _opt_bool("expect_at_top")
+    exp_bot = _opt_bool("expect_at_bottom")
+
+    def _opt_pct(key: str) -> float | None:
+        v = raw.get(key)
+        if v is None:
+            return None
+        if isinstance(v, bool) or not isinstance(v, (int, float)) or not (0.0 <= float(v) <= 100.0):
+            raise ValueError(f"Validation failed at '{prefix}.{key}': number in [0, 100] required")
+        return float(v)
+
+    min_v = _opt_pct("expect_min_vertical_percent")
+    max_v = _opt_pct("expect_max_vertical_percent")
+    if min_v is not None and max_v is not None and min_v > max_v:
+        raise ValueError(
+            f"Validation failed at '{prefix}': expect_min_vertical_percent must be <= expect_max_vertical_percent"
+        )
+
+    return ReadScrollPositionSpec(
+        target=target,
+        control_type=control_type,
+        automation_id=automation_id,
+        match_mode=mm,
+        index=int(idx_v),
+        require_scrollable=req_s,
+        expect_at_top=exp_top,
+        expect_at_bottom=exp_bot,
+        expect_min_vertical_percent=min_v,
+        expect_max_vertical_percent=max_v,
+    )
+
+
+def _default_native_scroll_position(
+    fg_hwnd: int, monitor: Any, spec: ReadScrollPositionSpec
+) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_com_uia_scroll_position
+
+        return read_com_uia_scroll_position(
+            fg_hwnd,
+            monitor,
+            target=spec.target,
+            control_type=spec.control_type,
+            automation_id=spec.automation_id,
+            match_mode=spec.match_mode,
+            index=spec.index,
+        )
+    except Exception:
+        return None
+
+
+async def execute_read_scroll_position(
+    spec: ReadScrollPositionSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_scroll_pos_fn: Callable[[int, Any, ReadScrollPositionSpec], dict[str, Any] | None] | None = None,
+) -> ReadScrollPositionOutcome:
+    """Zero-screenshot COM UIA ScrollPattern + Win32 GetScrollInfo position reader with Tier-3 shield."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadScrollPositionOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_scroll_position: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE touching COM UIA or Win32 child handles!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text=spec.target,
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadScrollPositionOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_scroll_position blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader = native_scroll_pos_fn if native_scroll_pos_fn is not None else _default_native_scroll_position
+    raw = await asyncio.to_thread(reader, fg_hwnd, mon_info, spec)
+    has_assertions = any(
+        x is not None
+        for x in (
+            spec.expect_at_top,
+            spec.expect_at_bottom,
+            spec.expect_min_vertical_percent,
+            spec.expect_max_vertical_percent,
+        )
+    )
+    if not isinstance(raw, dict) or not bool(raw.get("found", False)):
+        elapsed = _ms()
+        need_fail = bool(spec.require_scrollable or has_assertions)
+        return ReadScrollPositionOutcome(
+            ok=not need_fail,
+            status="not_found",
+            found=False,
+            foreground=fg_dict,
+            error_code="scroll_container_not_found" if need_fail else "",
+            reason=f"read_scroll_position: no scrollable container found ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    t_name = str(raw.get("target_name") or "")
+    redacted = False
+    if t_name and contains_sensitive_secret(t_name):
+        t_name = "[REDACTED]"
+        redacted = True
+
+    v_pct = float(raw["vertical_percent"]) if raw.get("vertical_percent") is not None else None
+    h_pct = float(raw["horizontal_percent"]) if raw.get("horizontal_percent") is not None else None
+    v_view = float(raw["vertical_view_size"]) if raw.get("vertical_view_size") is not None else None
+    h_view = float(raw["horizontal_view_size"]) if raw.get("horizontal_view_size") is not None else None
+    v_scroll = bool(raw.get("vertically_scrollable", False))
+    h_scroll = bool(raw.get("horizontally_scrollable", False))
+    is_top = bool(raw.get("is_at_top", (v_pct is None) or (v_pct <= 0.5)))
+    is_bot = bool(raw.get("is_at_bottom", (v_pct is None) or (v_pct >= 99.5)))
+    is_left = bool(raw.get("is_at_left", (h_pct is None) or (h_pct <= 0.5)))
+    is_right = bool(raw.get("is_at_right", (h_pct is None) or (h_pct >= 99.5)))
+    elapsed = _ms()
+
+    common_kw: dict[str, Any] = {
+        "found": True,
+        "source": str(raw.get("source") or "com_uia_scroll_pattern"),
+        "target_name": t_name,
+        "control_type": str(raw.get("control_type") or ""),
+        "automation_id": str(raw.get("automation_id") or ""),
+        "bbox_norm": list(raw.get("bbox_norm") or [0, 0, 0, 0]),
+        "vertical_percent": v_pct,
+        "horizontal_percent": h_pct,
+        "vertical_view_size": v_view,
+        "horizontal_view_size": h_view,
+        "vertically_scrollable": v_scroll,
+        "horizontally_scrollable": h_scroll,
+        "is_at_top": is_top,
+        "is_at_bottom": is_bot,
+        "is_at_left": is_left,
+        "is_at_right": is_right,
+        "foreground": fg_dict,
+        "redacted": redacted,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.require_scrollable and not (v_scroll or h_scroll):
+        return ReadScrollPositionOutcome(
+            ok=False,
+            status="not_scrollable",
+            error_code="scroll_not_scrollable",
+            reason=f"read_scroll_position: container {t_name!r} is not scrollable ({elapsed:.2f} ms)",
+            **common_kw,
+        )
+
+    if spec.expect_at_top is not None and is_top != spec.expect_at_top:
+        return ReadScrollPositionOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="scroll_position_assertion_failed",
+            reason=f"read_scroll_position expected is_at_top={spec.expect_at_top}, got {is_top} (v={v_pct}%, {elapsed:.2f} ms)",
+            **common_kw,
+        )
+
+    if spec.expect_at_bottom is not None and is_bot != spec.expect_at_bottom:
+        return ReadScrollPositionOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="scroll_position_assertion_failed",
+            reason=f"read_scroll_position expected is_at_bottom={spec.expect_at_bottom}, got {is_bot} (v={v_pct}%, {elapsed:.2f} ms)",
+            **common_kw,
+        )
+
+    if spec.expect_min_vertical_percent is not None:
+        if v_pct is None or v_pct < spec.expect_min_vertical_percent:
+            return ReadScrollPositionOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="scroll_position_assertion_failed",
+                reason=(
+                    f"read_scroll_position expected vertical_percent >= {spec.expect_min_vertical_percent}%, "
+                    f"got {v_pct!r} ({elapsed:.2f} ms)"
+                ),
+                **common_kw,
+            )
+
+    if spec.expect_max_vertical_percent is not None:
+        if v_pct is None or v_pct > spec.expect_max_vertical_percent:
+            return ReadScrollPositionOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="scroll_position_assertion_failed",
+                reason=(
+                    f"read_scroll_position expected vertical_percent <= {spec.expect_max_vertical_percent}%, "
+                    f"got {v_pct!r} ({elapsed:.2f} ms)"
+                ),
+                **common_kw,
+            )
+
+    return ReadScrollPositionOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_scroll_position({t_name or common_kw['control_type']!r}): "
+            f"v={v_pct}% (view={v_view}%), h={h_pct}%, top={is_top}, bottom={is_bot} in {elapsed:.2f} ms"
+        ),
+        **common_kw,
+    )

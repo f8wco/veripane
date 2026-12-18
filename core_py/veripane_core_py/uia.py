@@ -4551,6 +4551,356 @@ def read_com_uia_tooltips(
                 _com_release(p)
 
 
+class _SCROLLINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("fMask", wintypes.UINT),
+        ("nMin", ctypes.c_int),
+        ("nMax", ctypes.c_int),
+        ("nPage", wintypes.UINT),
+        ("nPos", ctypes.c_int),
+        ("nTrackPos", ctypes.c_int),
+    ]
+
+
+def _read_win32_scroll_info(fg_hwnd: int, mon: MonitorInfo) -> dict[str, Any] | None:
+    """Fallback native Win32 `GetScrollInfo(SB_VERT/SB_HORZ)` across foreground & visible child editors."""
+    if not IS_WINDOWS or user32 is None or not fg_hwnd:
+        return None
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.GetScrollInfo.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.POINTER(_SCROLLINFO)]
+        u32.GetScrollInfo.restype = wintypes.BOOL
+
+        SB_HORZ = 0
+        SB_VERT = 1
+        SIF_ALL = 0x17
+        candidates: list[int] = [int(fg_hwnd)]
+
+        @WNDENUMPROC
+        def _cb(ch_h, _lp):
+            if len(candidates) >= 40:
+                return False
+            ch = int(ch_h)
+            if u32.IsWindowVisible(ch):
+                candidates.append(ch)
+            return True
+
+        user32.EnumChildWindows(int(fg_hwnd), _cb, 0)
+
+        best: tuple[int, dict[str, Any]] | None = None
+        for h in candidates:
+            si_v = _SCROLLINFO()
+            si_v.cbSize = ctypes.sizeof(_SCROLLINFO)
+            si_v.fMask = SIF_ALL
+            ok_v = bool(u32.GetScrollInfo(h, SB_VERT, ctypes.byref(si_v)))
+            v_span = max(0, (si_v.nMax - si_v.nMin + 1) - int(si_v.nPage)) if ok_v else 0
+            v_scroll = bool(ok_v and si_v.nMax > si_v.nMin and v_span > 0)
+
+            si_h = _SCROLLINFO()
+            si_h.cbSize = ctypes.sizeof(_SCROLLINFO)
+            si_h.fMask = SIF_ALL
+            ok_h = bool(u32.GetScrollInfo(h, SB_HORZ, ctypes.byref(si_h)))
+            h_span = max(0, (si_h.nMax - si_h.nMin + 1) - int(si_h.nPage)) if ok_h else 0
+            h_scroll = bool(ok_h and si_h.nMax > si_h.nMin and h_span > 0)
+
+            if not (v_scroll or h_scroll):
+                continue
+
+            rc = RECT()
+            if not user32.GetWindowRect(h, ctypes.byref(rc)):
+                continue
+            area = max(0, int(rc.right - rc.left)) * max(0, int(rc.bottom - rc.top))
+            if area < 400:
+                continue
+
+            v_pct: float | None = None
+            v_view: float | None = None
+            if v_scroll:
+                v_pct = round(max(0.0, min(100.0, ((si_v.nPos - si_v.nMin) / float(v_span)) * 100.0)), 2)
+                total_v = max(1, si_v.nMax - si_v.nMin + 1)
+                v_view = round(max(0.0, min(100.0, (int(si_v.nPage) / float(total_v)) * 100.0)), 2)
+
+            h_pct: float | None = None
+            h_view: float | None = None
+            if h_scroll:
+                h_pct = round(max(0.0, min(100.0, ((si_h.nPos - si_h.nMin) / float(h_span)) * 100.0)), 2)
+                total_h = max(1, si_h.nMax - si_h.nMin + 1)
+                h_view = round(max(0.0, min(100.0, (int(si_h.nPage) / float(total_h)) * 100.0)), 2)
+
+            x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), mon)
+            x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), mon)
+            rec = {
+                "found": True,
+                "source": "win32_scroll_info",
+                "target_name": _get_window_text(h)[:120],
+                "control_type": _infer_control_type(_get_class_name(h)),
+                "automation_id": _get_class_name(h)[:80],
+                "bbox_norm": [x1n, y1n, x2n, y2n],
+                "vertical_percent": v_pct,
+                "horizontal_percent": h_pct,
+                "vertical_view_size": v_view,
+                "horizontal_view_size": h_view,
+                "vertically_scrollable": v_scroll,
+                "horizontally_scrollable": h_scroll,
+                "is_at_top": (v_pct is None) or (v_pct <= 0.5),
+                "is_at_bottom": (v_pct is None) or (v_pct >= 99.5),
+                "is_at_left": (h_pct is None) or (h_pct <= 0.5),
+                "is_at_right": (h_pct is None) or (h_pct >= 99.5),
+            }
+            if best is None or area > best[0]:
+                best = (area, rec)
+        return best[1] if best is not None else None
+    except Exception:
+        return None
+
+
+def read_com_uia_scroll_position(
+    fg_hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    target: str = "",
+    control_type: str = "",
+    automation_id: str = "",
+    match_mode: str = "contains",
+    index: int = 0,
+) -> dict[str, Any] | None:
+    """Zero-screenshot COM UIA `IUIAutomationScrollPattern` (`10004`) + Win32 `GetScrollInfo` reader.
+
+    Uses targeted `FindAll(IsScrollPatternAvailable == True)` so only scrollable containers are touched
+    (typically ~3-12 ms), returning exact vertical/horizontal scroll percentages, viewport coverage
+    `view_size`, and `is_at_top`/`is_at_bottom`/`is_at_left`/`is_at_right` flags.
+    """
+    if not IS_WINDOWS or user32 is None or not fg_hwnd:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+    try:
+        mon = monitor
+        if mon is None:
+            from veripane_core_py.dpi import get_primary_monitor_info
+
+            mon = get_primary_monitor_info()
+
+        tgt_f = target.strip()
+        ct_f = control_type.strip().lower()
+        aid_f = automation_id.strip()
+        rx = re.compile(tgt_f, re.IGNORECASE) if (match_mode == "regex" and tgt_f) else None
+
+        def _str_match(val: str, needle: str) -> tuple[bool, bool]:
+            if not needle:
+                return (True, False)
+            if not val:
+                return (False, False)
+            if match_mode == "regex" and rx is not None:
+                m = rx.search(val)
+                return (bool(m), bool(m and m.span() == (0, len(val))))
+            vl = val.strip().lower()
+            nl = needle.lower()
+            if match_mode == "exact":
+                return (vl == nl, vl == nl)
+            return (nl in vl, vl == nl)
+
+        ctx = _get_thread_uia()
+        ranked: list[tuple[tuple[int, int, int, int, int], dict[str, Any]]] = []
+
+        if ctx.ready:
+            root = ctypes.c_void_p()
+            if (
+                _vcall(
+                    ctx.uia,
+                    _VT_UIA_ELEMENT_FROM_HANDLE,
+                    ctypes.c_long,
+                    [wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)],
+                    int(fg_hwnd),
+                    ctypes.byref(root),
+                )
+                >= 0
+                and root.value
+            ):
+                to_release.append(root)
+                prop_cond = ctypes.c_void_p()
+                var_b = _COM_VARIANT()
+                var_b.vt = 11  # VT_BOOL
+                var_b.lVal = -1  # VARIANT_TRUE (0xFFFF in low 16 bits)
+                UIA_PROP_IS_SCROLL_AVAIL = 30037
+                if (
+                    _vcall(
+                        ctx.uia,
+                        23,  # CreatePropertyCondition
+                        ctypes.c_long,
+                        [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)],
+                        UIA_PROP_IS_SCROLL_AVAIL,
+                        var_b,
+                        ctypes.byref(prop_cond),
+                    )
+                    >= 0
+                    and prop_cond.value
+                ):
+                    to_release.append(prop_cond)
+                    arr = ctypes.c_void_p()
+                    if (
+                        _vcall(
+                            root,
+                            6,  # FindAll
+                            ctypes.c_long,
+                            [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                            7,  # TreeScope_Subtree (element + descendants)
+                            prop_cond,
+                            ctypes.byref(arr),
+                        )
+                        >= 0
+                        and arr.value
+                    ):
+                        to_release.append(arr)
+                        cnt = ctypes.c_int(0)
+                        if (
+                            _vcall(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(cnt)) >= 0
+                            and cnt.value > 0
+                        ):
+                            for i in range(min(int(cnt.value), 40)):
+                                el = ctypes.c_void_p()
+                                if (
+                                    _vcall(
+                                        arr,
+                                        _VT_ARR_GET_ELEMENT,
+                                        ctypes.c_long,
+                                        [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+                                        i,
+                                        ctypes.byref(el),
+                                    )
+                                    < 0
+                                    or not el.value
+                                ):
+                                    continue
+                                to_release.append(el)
+
+                                off_b = wintypes.BOOL(0)
+                                _vcall(el, _VT_ELEM_CURRENT_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(off_b))
+                                if off_b.value:
+                                    continue
+
+                                ct_v = ctypes.c_int(0)
+                                _vcall(el, _VT_ELEM_CURRENT_CONTROL_TYPE, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(ct_v))
+                                ct_name = _UIA_CONTROL_TYPES.get(int(ct_v.value), "Unknown")
+                                if ct_f and ct_name.lower() != ct_f:
+                                    continue
+
+                                b_nm = ctypes.c_void_p()
+                                nm = ""
+                                if _vcall(el, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(b_nm)) >= 0 and b_nm.value:
+                                    nm = ctypes.wstring_at(b_nm).strip()[:160]
+                                    oleaut32.SysFreeString(b_nm)
+
+                                b_aid = ctypes.c_void_p()
+                                aid = ""
+                                if _vcall(el, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(b_aid)) >= 0 and b_aid.value:
+                                    aid = ctypes.wstring_at(b_aid).strip()[:80]
+                                    oleaut32.SysFreeString(b_aid)
+
+                                exact_hit = False
+                                if aid_f:
+                                    ok_a, ex_a = _str_match(aid, aid_f)
+                                    if not ok_a:
+                                        continue
+                                    exact_hit = exact_hit or ex_a
+                                if tgt_f:
+                                    ok_n, ex_n = _str_match(nm, tgt_f)
+                                    ok_a2, ex_a2 = _str_match(aid, tgt_f)
+                                    if not (ok_n or ok_a2):
+                                        continue
+                                    exact_hit = exact_hit or ex_n or ex_a2
+
+                                rc = RECT()
+                                area = 0
+                                bbox_norm = [0, 0, 0, 0]
+                                if _vcall(el, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)], ctypes.byref(rc)) >= 0:
+                                    w_px = max(0, int(rc.right - rc.left))
+                                    h_px = max(0, int(rc.bottom - rc.top))
+                                    area = w_px * h_px
+                                    if w_px > 0 and h_px > 0:
+                                        x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), mon)
+                                        x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), mon)
+                                        bbox_norm = [x1n, y1n, x2n, y2n]
+
+                                sp = ctypes.c_void_p()
+                                fn_gp = _bind_vfn(
+                                    el,
+                                    _VT_ELEM_GET_CURRENT_PATTERN_AS,
+                                    ctypes.c_long,
+                                    [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                                )
+                                if fn_gp(el, _UIA_PATTERN_SCROLL, ctypes.byref(_IID_SCROLL_PATTERN), ctypes.byref(sp)) < 0 or not sp.value:
+                                    continue
+                                to_release.append(sp)
+
+                                hp = ctypes.c_double(-1.0)
+                                vp = ctypes.c_double(-1.0)
+                                hv = ctypes.c_double(100.0)
+                                vv = ctypes.c_double(100.0)
+                                hs = wintypes.BOOL(0)
+                                vs = wintypes.BOOL(0)
+                                _vcall(sp, 5, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)], ctypes.byref(hp))
+                                _vcall(sp, 6, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)], ctypes.byref(vp))
+                                _vcall(sp, 7, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)], ctypes.byref(hv))
+                                _vcall(sp, 8, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)], ctypes.byref(vv))
+                                _vcall(sp, 9, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(hs))
+                                _vcall(sp, 10, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(vs))
+
+                                v_scroll = bool(vs.value)
+                                h_scroll = bool(hs.value)
+                                v_pct = round(float(vp.value), 2) if (v_scroll and float(vp.value) >= 0.0) else None
+                                h_pct = round(float(hp.value), 2) if (h_scroll and float(hp.value) >= 0.0) else None
+                                v_view = round(max(0.0, min(100.0, float(vv.value))), 2)
+                                h_view = round(max(0.0, min(100.0, float(hv.value))), 2)
+
+                                rec = {
+                                    "found": True,
+                                    "source": "com_uia_scroll_pattern",
+                                    "target_name": nm,
+                                    "control_type": ct_name,
+                                    "automation_id": aid,
+                                    "bbox_norm": bbox_norm,
+                                    "vertical_percent": v_pct,
+                                    "horizontal_percent": h_pct,
+                                    "vertical_view_size": v_view,
+                                    "horizontal_view_size": h_view,
+                                    "vertically_scrollable": v_scroll,
+                                    "horizontally_scrollable": h_scroll,
+                                    "is_at_top": (v_pct is None) or (v_pct <= 0.5),
+                                    "is_at_bottom": (v_pct is None) or (v_pct >= 99.5),
+                                    "is_at_left": (h_pct is None) or (h_pct <= 0.5),
+                                    "is_at_right": (h_pct is None) or (h_pct >= 99.5),
+                                }
+                                # Rank: exact target match -> actively scrollable (vert > horiz > non) -> Document/List/Edit -> largest area
+                                is_doc_pref = 0 if ct_name in ("Document", "Edit", "List", "DataGrid", "Tree", "Pane") else 1
+                                scroll_prio = 0 if v_scroll else (1 if h_scroll else 2)
+                                ranked.append(((0 if exact_hit else 1, scroll_prio, is_doc_pref, -area, i), rec))
+
+        if ranked:
+            ranked.sort(key=lambda item: item[0])
+            if 0 <= index < len(ranked):
+                return ranked[index][1]
+            return {"found": False, "source": "none"}
+
+        # Fallback to native Win32 GetScrollInfo when no target filter was specified
+        if not tgt_f and not aid_f and not ct_f and index == 0:
+            w32_res = _read_win32_scroll_info(int(fg_hwnd), mon)
+            if w32_res is not None:
+                return w32_res
+
+        return {"found": False, "source": "none"}
+    except Exception as exc:
+        logger.debug("read_com_uia_scroll_position failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,
