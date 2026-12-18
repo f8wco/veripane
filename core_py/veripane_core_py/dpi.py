@@ -182,50 +182,132 @@ def query_monitors_detailed() -> list[dict]:
 
 
 def norm_to_physical(x_norm: int, y_norm: int, monitor: MonitorInfo) -> tuple[int, int]:
-    xn = max(0, min(1000, x_norm)) / NORM_MAX
-    yn = max(0, min(1000, y_norm)) / NORM_MAX
-    px_x = monitor.left + int(round(xn * max(0, monitor.width - 1)))
-    px_y = monitor.top + int(round(yn * max(0, monitor.height - 1)))
+    xn = 0 if x_norm < 0 else (1000 if x_norm > 1000 else x_norm)
+    yn = 0 if y_norm < 0 else (1000 if y_norm > 1000 else y_norm)
+    mw = monitor.width - 1
+    mh = monitor.height - 1
+    px_x = monitor.left + (round((xn / 1000.0) * mw) if mw > 0 else 0)
+    px_y = monitor.top + (round((yn / 1000.0) * mh) if mh > 0 else 0)
     return (px_x, px_y)
 
 
 def physical_to_norm(px_x: int, px_y: int, monitor: MonitorInfo) -> tuple[int, int]:
-    rel_x = max(0, min(max(0, monitor.width - 1), px_x - monitor.left))
-    rel_y = max(0, min(max(0, monitor.height - 1), px_y - monitor.top))
-    denom_x = max(1, monitor.width - 1)
-    denom_y = max(1, monitor.height - 1)
-    xn = max(0, min(1000, int(round((rel_x / denom_x) * NORM_MAX))))
-    yn = max(0, min(1000, int(round((rel_y / denom_y) * NORM_MAX))))
+    mw = monitor.width - 1
+    mh = monitor.height - 1
+    if mw > 0:
+        rx = px_x - monitor.left
+        if rx <= 0:
+            xn = 0
+        elif rx >= mw:
+            xn = 1000
+        else:
+            xn = round((rx / mw) * 1000.0)
+            if xn < 0:
+                xn = 0
+            elif xn > 1000:
+                xn = 1000
+    else:
+        xn = 0
+    if mh > 0:
+        ry = px_y - monitor.top
+        if ry <= 0:
+            yn = 0
+        elif ry >= mh:
+            yn = 1000
+        else:
+            yn = round((ry / mh) * 1000.0)
+            if yn < 0:
+                yn = 0
+            elif yn > 1000:
+                yn = 1000
+    else:
+        yn = 0
     return (xn, yn)
 
 
 def physical_to_virtual_absolute(
     px_x: int, px_y: int, vdesk: VirtualDesktopInfo
 ) -> tuple[int, int]:
-    rel_x = max(0, min(max(0, vdesk.width - 1), px_x - vdesk.left))
-    rel_y = max(0, min(max(0, vdesk.height - 1), px_y - vdesk.top))
-    denom_x = max(1, vdesk.width - 1)
-    denom_y = max(1, vdesk.height - 1)
-    abs_x = max(0, min(65535, int(round((rel_x * WIN32_ABS_MAX) / denom_x))))
-    abs_y = max(0, min(65535, int(round((rel_y * WIN32_ABS_MAX) / denom_y))))
+    vw = vdesk.width - 1
+    vh = vdesk.height - 1
+    if vw > 0:
+        rx = px_x - vdesk.left
+        if rx <= 0:
+            abs_x = 0
+        elif rx >= vw:
+            abs_x = 65535
+        else:
+            abs_x = round((rx * 65535.0) / vw)
+            if abs_x < 0:
+                abs_x = 0
+            elif abs_x > 65535:
+                abs_x = 65535
+    else:
+        abs_x = 0
+    if vh > 0:
+        ry = px_y - vdesk.top
+        if ry <= 0:
+            abs_y = 0
+        elif ry >= vh:
+            abs_y = 65535
+        else:
+            abs_y = round((ry * 65535.0) / vh)
+            if abs_y < 0:
+                abs_y = 0
+            elif abs_y > 65535:
+                abs_y = 65535
+    else:
+        abs_y = 0
     return (abs_x, abs_y)
 
 
 def norm_box_to_monitor_local_px(
     box_norm: tuple[int, int, int, int], monitor: MonitorInfo
 ) -> tuple[int, int, int, int]:
-    x1_n = min(box_norm[0], box_norm[2])
-    y1_n = min(box_norm[1], box_norm[3])
-    x2_n = max(box_norm[0], box_norm[2])
-    y2_n = max(box_norm[1], box_norm[3])
-    x1_n, y1_n = max(0, min(1000, x1_n)), max(0, min(1000, y1_n))
-    x2_n, y2_n = max(0, min(1000, x2_n)), max(0, min(1000, y2_n))
+    bx0, by0, bx1, by1 = box_norm
+    if bx0 <= bx1:
+        x1_n, x2_n = bx0, bx1
+    else:
+        x1_n, x2_n = bx1, bx0
+    if by0 <= by1:
+        y1_n, y2_n = by0, by1
+    else:
+        y1_n, y2_n = by1, by0
 
-    w = max(1, monitor.width)
-    h = max(1, monitor.height)
+    if x1_n < 0:
+        x1_n = 0
+    elif x1_n > 1000:
+        x1_n = 1000
+    if y1_n < 0:
+        y1_n = 0
+    elif y1_n > 1000:
+        y1_n = 1000
+    if x2_n < 0:
+        x2_n = 0
+    elif x2_n > 1000:
+        x2_n = 1000
+    if y2_n < 0:
+        y2_n = 0
+    elif y2_n > 1000:
+        y2_n = 1000
 
-    x1 = min(w - 1, int((x1_n / NORM_MAX) * w))
-    y1 = min(h - 1, int((y1_n / NORM_MAX) * h))
-    x2 = max(x1 + 1, min(w, int((x2_n / NORM_MAX) * w + 0.999999)))
-    y2 = max(y1 + 1, min(h, int((y2_n / NORM_MAX) * h + 0.999999)))
+    w = monitor.width if monitor.width > 1 else 1
+    h = monitor.height if monitor.height > 1 else 1
+
+    x1 = int((x1_n / 1000.0) * w)
+    if x1 >= w:
+        x1 = w - 1
+    y1 = int((y1_n / 1000.0) * h)
+    if y1 >= h:
+        y1 = h - 1
+    x2 = int((x2_n / 1000.0) * w + 0.999999)
+    if x2 > w:
+        x2 = w
+    if x2 <= x1:
+        x2 = x1 + 1
+    y2 = int((y2_n / 1000.0) * h + 0.999999)
+    if y2 > h:
+        y2 = h
+    if y2 <= y1:
+        y2 = y1 + 1
     return (x1, y1, x2, y2)

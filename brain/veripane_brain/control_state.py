@@ -1924,3 +1924,286 @@ async def execute_read_caret_position(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 37th Zero-Coordinate Primitive: `read_status_bar`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadStatusBarSpec:
+    include_bottom_strip_fallback: bool = True
+    max_segments: int = 24
+    require_non_empty: bool = False
+    expect_contains: str = ""
+
+
+@dataclass
+class ReadStatusBarOutcome:
+    ok: bool
+    status: str  # "ok" | "not_found" | "empty" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
+    found: bool = False
+    source_used: str = "none"
+    status_bar_name: str = ""
+    automation_id: str = ""
+    bbox_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    segments: list[dict[str, Any]] = field(default_factory=list)
+    texts: list[str] = field(default_factory=list)
+    joined_text: str = ""
+    segment_count: int = 0
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    redacted_segments: int = 0
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "found": self.found,
+            "source_used": self.source_used,
+            "status_bar_name": self.status_bar_name,
+            "automation_id": self.automation_id,
+            "bbox_norm": self.bbox_norm,
+            "segments": self.segments,
+            "texts": self.texts,
+            "joined_text": self.joined_text,
+            "segment_count": self.segment_count,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "redacted_segments": self.redacted_segments,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_status_bar_spec(raw: dict[str, Any], *, index: int = 0) -> ReadStatusBarSpec:
+    """Strictly validates a `read_status_bar` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "include_bottom_strip_fallback",
+        "max_segments",
+        "require_non_empty",
+        "expect_contains",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    inc_fb = raw.get("include_bottom_strip_fallback", True)
+    if not isinstance(inc_fb, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_bottom_strip_fallback': boolean required")
+
+    max_seg = raw.get("max_segments", 24)
+    if not isinstance(max_seg, int) or isinstance(max_seg, bool) or max_seg < 1 or max_seg > 60:
+        raise ValueError(f"Validation failed at '{prefix}.max_segments': integer in [1, 60] required")
+
+    req_ne = raw.get("require_non_empty", False)
+    if not isinstance(req_ne, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_non_empty': boolean required")
+
+    exp = raw.get("expect_contains", "")
+    if exp is None:
+        exp = ""
+    if not isinstance(exp, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_contains': string required")
+
+    return ReadStatusBarSpec(
+        include_bottom_strip_fallback=inc_fb,
+        max_segments=int(max_seg),
+        require_non_empty=req_ne,
+        expect_contains=exp.strip(),
+    )
+
+
+def _default_native_read_status_bar(hwnd: int, monitor: Any, spec: ReadStatusBarSpec) -> dict[str, Any] | None:
+    if hwnd <= 0:
+        return None
+    try:
+        from veripane_core_py.uia import read_com_uia_status_bar
+
+        return read_com_uia_status_bar(
+            hwnd,
+            monitor,
+            include_bottom_strip_fallback=spec.include_bottom_strip_fallback,
+            max_segments=spec.max_segments,
+        )
+    except Exception:
+        return None
+
+
+async def execute_read_status_bar(
+    spec: ReadStatusBarSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_status_bar_fn: Callable[[int, Any, ReadStatusBarSpec], dict[str, Any] | None] | None = None,
+) -> ReadStatusBarOutcome:
+    """Zero-screenshot Windows StatusBar & bottom status-strip reader with Tier-3 privacy shield."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadStatusBarOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_status_bar: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE touching COM UIA!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadStatusBarOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_status_bar blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader = native_status_bar_fn if native_status_bar_fn is not None else _default_native_read_status_bar
+    raw = await asyncio.to_thread(reader, fg_hwnd, mon_info, spec)
+    if raw is None or not bool(raw.get("found", False)):
+        elapsed = _ms()
+        return ReadStatusBarOutcome(
+            ok=False if (spec.require_non_empty or spec.expect_contains) else True,
+            status="not_found",
+            found=False,
+            foreground=fg_dict,
+            error_code="status_bar_not_found" if (spec.require_non_empty or spec.expect_contains) else "",
+            reason=f"read_status_bar: no status bar found in {fg_dict.get('process_name') or 'foreground'} ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    clean_segs: list[dict[str, Any]] = []
+    texts: list[str] = []
+    redacted_cnt = 0
+    for seg in raw.get("segments") or []:
+        d = dict(seg)
+        txt = str(d.get("text") or "").strip()
+        if txt and contains_sensitive_secret(txt):
+            txt = "[REDACTED]"
+            d["text"] = "[REDACTED]"
+            redacted_cnt += 1
+        elif txt:
+            d["text"] = txt
+        if txt:
+            texts.append(txt)
+            clean_segs.append(d)
+
+    sb_name = str(raw.get("status_bar_name") or "")
+    if sb_name and contains_sensitive_secret(sb_name):
+        sb_name = "[REDACTED]"
+        redacted_cnt += 1
+
+    joined = " | ".join(texts)
+    elapsed = _ms()
+
+    if spec.require_non_empty and not texts:
+        return ReadStatusBarOutcome(
+            ok=False,
+            status="empty",
+            found=True,
+            source_used=str(raw.get("source_used") or "none"),
+            status_bar_name=sb_name,
+            automation_id=str(raw.get("automation_id") or ""),
+            bbox_norm=list(raw.get("bbox_norm") or [0, 0, 0, 0]),
+            segments=clean_segs,
+            texts=texts,
+            joined_text=joined,
+            segment_count=0,
+            foreground=fg_dict,
+            redacted=redacted_cnt > 0,
+            redacted_segments=redacted_cnt,
+            error_code="status_bar_empty",
+            reason=f"read_status_bar(require_non_empty=True): status bar had 0 text segments ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    if spec.expect_contains and spec.expect_contains.lower() not in joined.lower():
+        return ReadStatusBarOutcome(
+            ok=False,
+            status="assertion_failed",
+            found=True,
+            source_used=str(raw.get("source_used") or "none"),
+            status_bar_name=sb_name,
+            automation_id=str(raw.get("automation_id") or ""),
+            bbox_norm=list(raw.get("bbox_norm") or [0, 0, 0, 0]),
+            segments=clean_segs,
+            texts=texts,
+            joined_text=joined,
+            segment_count=len(texts),
+            foreground=fg_dict,
+            redacted=redacted_cnt > 0,
+            redacted_segments=redacted_cnt,
+            error_code="status_bar_assertion_failed",
+            reason=(
+                f"read_status_bar assertion failed: expected {spec.expect_contains!r} in {joined!r} ({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    return ReadStatusBarOutcome(
+        ok=True,
+        status="ok",
+        found=True,
+        source_used=str(raw.get("source_used") or "com_uia_status_bar"),
+        status_bar_name=sb_name,
+        automation_id=str(raw.get("automation_id") or ""),
+        bbox_norm=list(raw.get("bbox_norm") or [0, 0, 0, 0]),
+        segments=clean_segs,
+        texts=texts,
+        joined_text=joined,
+        segment_count=len(texts),
+        foreground=fg_dict,
+        redacted=redacted_cnt > 0,
+        redacted_segments=redacted_cnt,
+        reason=(
+            f"read_status_bar extracted {len(texts)} segment(s) via {raw.get('source_used')} "
+            f"in {fg_dict.get('process_name') or 'foreground'} ({elapsed:.2f} ms)"
+        ),
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )

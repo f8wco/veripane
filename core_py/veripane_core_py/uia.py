@@ -3509,6 +3509,351 @@ def read_com_uia_caret_position(
                 _com_release(p)
 
 
+def read_com_uia_status_bar(
+    fg_hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    include_bottom_strip_fallback: bool = True,
+    max_segments: int = 24,
+) -> dict[str, Any] | None:
+    """Zero-screenshot Windows application StatusBar & bottom status-strip reader (pure `ctypes`).
+
+    Strategy 1 (Classic Win32 / WPF / Explorer / VS Code):
+      Targeted COM UIA `FindAll(ControlType == 50017 [StatusBar])` + single-IPC cached child read.
+    Strategy 2 (Modern WinUI 3 / XAML / Paint / Windows 11 Notepad):
+      Inspects ONLY direct top-level window children via `cache_root_ch` to find a bottom-anchored
+      wide horizontal `Pane`/`Group` (`y1 >= win_bottom - max(64px, 14% win_h)`, width >= 45% win_w)
+      and expands ONLY that branch — extracting line/col, char count, encoding, zoom, or selection
+      counts in ~3-10 ms without walking menus, tabs, or document trees!
+    """
+    if not IS_WINDOWS or user32 is None or not fg_hwnd:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+    try:
+        ctx = _get_thread_uia()
+        if not ctx.ready or not ctx.cache_root_ch.value or not ctx.cache_ch_full.value:
+            return None
+
+        mon = monitor
+        if mon is None:
+            from veripane_core_py.dpi import get_primary_monitor_info
+
+            mon = get_primary_monitor_info()
+
+        rc_win = RECT()
+        if not user32.GetWindowRect(int(fg_hwnd), ctypes.byref(rc_win)):
+            return None
+        win_w = max(1, int(rc_win.right - rc_win.left))
+        win_h = max(1, int(rc_win.bottom - rc_win.top))
+        win_bottom = int(rc_win.bottom)
+
+        seg_cap = max(1, min(60, int(max_segments)))
+
+        def _clean_seg_text(raw: str) -> str:
+            if not raw:
+                return ""
+            # Normalize embedded newlines like Win11 Notepad's "行 1，\n列 27" -> "行 1，列 27"
+            s = raw.replace("\r\n", "\n").replace("\r", "\n")
+            if "\n" in s:
+                parts = [p.strip() for p in s.split("\n") if p.strip()]
+                joined = ""
+                for p in parts:
+                    if not joined:
+                        joined = p
+                    elif ord(joined[-1]) > 127 or ord(p[0]) > 127:
+                        joined += p
+                    else:
+                        joined += " " + p
+                s = joined
+            return " ".join(s.split())
+
+        def _extract_segments_from_elem(container_ptr: ctypes.c_void_p, max_depth: int = 3) -> list[dict[str, Any]]:
+            segs: list[dict[str, Any]] = []
+            seen_sig: set[tuple[str, int]] = set()
+            fn_upd = ctx._fn_elem_build_updated_cache
+            fn_gch = ctx._fn_elem_cached_children
+            if fn_upd is None or fn_gch is None:
+                return segs
+
+            dq: deque[tuple[ctypes.c_void_p, int]] = deque([(container_ptr, 0)])
+            rc_c = RECT()
+            ct_c = ctypes.c_int(0)
+            off_c = wintypes.BOOL(0)
+            b_nm = ctypes.c_void_p()
+            b_aid = ctypes.c_void_p()
+            cnt = ctypes.c_int(0)
+
+            while dq and len(segs) < seg_cap:
+                ptr, depth = dq.popleft()
+                if depth >= max_depth:
+                    continue
+                upd = ctypes.c_void_p()
+                req = ctx.cache_ch_full if (depth + 1) < max_depth else ctx.cache_ch_none
+                if fn_upd(ptr, req, ctypes.byref(upd)) < 0 or not upd.value:
+                    continue
+                to_release.append(upd)
+                arr = ctypes.c_void_p()
+                if fn_gch(upd, ctypes.byref(arr)) < 0 or not arr.value:
+                    continue
+                try:
+                    if ctx._fn_arr_len is None:
+                        ctx._fn_arr_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+                        ctx._fn_arr_get = _bind_vfn(
+                            arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+                        )
+                    cnt.value = 0
+                    if ctx._fn_arr_len(arr, ctypes.byref(cnt)) < 0 or cnt.value <= 0:
+                        continue
+                    for i in range(min(int(cnt.value), 60)):
+                        ch = ctypes.c_void_p()
+                        if ctx._fn_arr_get(arr, i, ctypes.byref(ch)) < 0 or not ch.value:
+                            continue
+                        to_release.append(ch)
+                        ctx._bind_elem_fns(ch)
+                        off_c.value = 0
+                        ctx._fn_cached_off(ch, ctypes.byref(off_c))
+                        if off_c.value:
+                            continue
+                        ct_c.value = 0
+                        ctx._fn_cached_ctrl(ch, ctypes.byref(ct_c))
+                        ct_name = _UIA_CONTROL_TYPES.get(int(ct_c.value), "Unknown")
+                        b_nm.value = None
+                        ctx._fn_cached_name(ch, ctypes.byref(b_nm))
+                        raw_nm = ctypes.wstring_at(b_nm) if b_nm.value else ""
+                        if b_nm.value:
+                            oleaut32.SysFreeString(b_nm)
+                        b_aid.value = None
+                        ctx._fn_cached_aid(ch, ctypes.byref(b_aid))
+                        aid_s = ctypes.wstring_at(b_aid).strip()[:80] if b_aid.value else ""
+                        if b_aid.value:
+                            oleaut32.SysFreeString(b_aid)
+                        rc_c.left = rc_c.top = rc_c.right = rc_c.bottom = 0
+                        ctx._fn_cached_rect(ch, ctypes.byref(rc_c))
+                        clean_txt = _clean_seg_text(raw_nm)
+
+                        if ct_name in ("Text", "Button", "Edit", "Hyperlink", "StatusBar", "Custom", "SplitButton") and clean_txt:
+                            x1n, y1n = physical_to_norm(int(rc_c.left), int(rc_c.top), mon)
+                            x2n, y2n = physical_to_norm(int(rc_c.right), int(rc_c.bottom), mon)
+                            sig = (clean_txt, x1n >> 2)
+                            if sig not in seen_sig:
+                                seen_sig.add(sig)
+                                segs.append(
+                                    {
+                                        "text": clean_txt[:200],
+                                        "control_type": ct_name,
+                                        "automation_id": aid_s,
+                                        "bbox_norm": [x1n, y1n, x2n, y2n],
+                                        "_x_px": int(rc_c.left),
+                                    }
+                                )
+                        elif depth + 1 < max_depth and ct_name in ("Pane", "Group", "Custom", "StatusBar", "ToolBar"):
+                            dq.append((ch, depth + 1))
+                finally:
+                    _com_release(arr)
+
+            segs.sort(key=lambda s: (s["bbox_norm"][1] // 25, s.pop("_x_px", 0)))
+            return segs[:seg_cap]
+
+        # Build cached root + direct children ONCE (1 fast COM IPC!)
+        root = ctypes.c_void_p()
+        if ctx._fn_elem_from_hwnd_cache is None:
+            return None
+        if ctx._fn_elem_from_hwnd_cache(ctx.uia, int(fg_hwnd), ctx.cache_root_ch, ctypes.byref(root)) < 0 or not root.value:
+            return None
+        to_release.append(root)
+        ctx._bind_elem_fns(root)
+
+        found_bar: ctypes.c_void_p | None = None
+        bar_name = ""
+        bar_aid = ""
+        bar_bbox_norm = [0, 0, 0, 0]
+        source_used = "none"
+
+        # Fast Strategy A: Check direct top-level cached children FIRST (already fetched in `cache_root_ch`, ~2 ms!):
+        # catches BOTH direct `StatusBar` (50017) AND WinUI 3 bottom horizontal strips (e.g. Win11 Notepad / Paint)
+        # without incurring a full-window `FindAll(TreeScope_Descendants)`!
+        ch_arr = ctypes.c_void_p()
+        if ctx._fn_elem_cached_children(root, ctypes.byref(ch_arr)) >= 0 and ch_arr.value:
+            to_release.append(ch_arr)
+            if ctx._fn_arr_len is None:
+                ctx._fn_arr_len = _bind_vfn(ch_arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+                ctx._fn_arr_get = _bind_vfn(
+                    ch_arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+                )
+            c_len = ctypes.c_int(0)
+            if ctx._fn_arr_len(ch_arr, ctypes.byref(c_len)) >= 0 and c_len.value > 0:
+                max_strip_h = max(68, int(win_h * 0.14))
+                min_strip_w = int(win_w * 0.45)
+                best_bottom_y = -1
+                rc_p = RECT()
+                ct_p = ctypes.c_int(0)
+                off_p = wintypes.BOOL(0)
+                b_pa = ctypes.c_void_p()
+                b_pn = ctypes.c_void_p()
+                for idx in range(min(int(c_len.value), 30)):
+                    el = ctypes.c_void_p()
+                    if ctx._fn_arr_get(ch_arr, idx, ctypes.byref(el)) < 0 or not el.value:
+                        continue
+                    to_release.append(el)
+                    off_p.value = 0
+                    ctx._fn_cached_off(el, ctypes.byref(off_p))
+                    if off_p.value:
+                        continue
+                    ct_p.value = 0
+                    ctx._fn_cached_ctrl(el, ctypes.byref(ct_p))
+                    ct_id_i = int(ct_p.value)
+                    ct_s = _UIA_CONTROL_TYPES.get(ct_id_i, "")
+                    if ct_id_i == 50017:  # Direct child StatusBar — instant exact match!
+                        rc_p.left = rc_p.top = rc_p.right = rc_p.bottom = 0
+                        ctx._fn_cached_rect(el, ctypes.byref(rc_p))
+                        b_pa.value = None
+                        ctx._fn_cached_aid(el, ctypes.byref(b_pa))
+                        bar_aid = ctypes.wstring_at(b_pa).strip()[:80] if b_pa.value else ""
+                        if b_pa.value:
+                            oleaut32.SysFreeString(b_pa)
+                        b_pn.value = None
+                        ctx._fn_cached_name(el, ctypes.byref(b_pn))
+                        bar_name = ctypes.wstring_at(b_pn).strip()[:120] if b_pn.value else ""
+                        if b_pn.value:
+                            oleaut32.SysFreeString(b_pn)
+                        x1n, y1n = physical_to_norm(int(rc_p.left), int(rc_p.top), mon)
+                        x2n, y2n = physical_to_norm(int(rc_p.right), int(rc_p.bottom), mon)
+                        bar_bbox_norm = [x1n, y1n, x2n, y2n]
+                        found_bar = el
+                        source_used = "com_uia_status_bar"
+                        break
+                    if not include_bottom_strip_fallback or ct_s not in ("Pane", "Group", "Custom"):
+                        continue
+                    rc_p.left = rc_p.top = rc_p.right = rc_p.bottom = 0
+                    ctx._fn_cached_rect(el, ctypes.byref(rc_p))
+                    ew = int(rc_p.right - rc_p.left)
+                    eh = int(rc_p.bottom - rc_p.top)
+                    b_pa.value = None
+                    ctx._fn_cached_aid(el, ctypes.byref(b_pa))
+                    eaid = ctypes.wstring_at(b_pa).strip()[:80] if b_pa.value else ""
+                    if b_pa.value:
+                        oleaut32.SysFreeString(b_pa)
+                    is_named_sb = "status" in eaid.lower()
+                    is_bottom_band = (
+                        ew >= min_strip_w
+                        and 12 <= eh <= max_strip_h
+                        and int(rc_p.top) >= (win_bottom - max_strip_h - 24)
+                        and int(rc_p.bottom) >= (win_bottom - 36)
+                    )
+                    if is_named_sb or is_bottom_band:
+                        if int(rc_p.bottom) > best_bottom_y or is_named_sb:
+                            best_bottom_y = int(rc_p.bottom)
+                            found_bar = el
+                            source_used = "com_uia_bottom_strip"
+                            bar_aid = eaid
+                            b_pn.value = None
+                            ctx._fn_cached_name(el, ctypes.byref(b_pn))
+                            bar_name = ctypes.wstring_at(b_pn).strip()[:120] if b_pn.value else ""
+                            if b_pn.value:
+                                oleaut32.SysFreeString(b_pn)
+                            x1n, y1n = physical_to_norm(int(rc_p.left), int(rc_p.top), mon)
+                            x2n, y2n = physical_to_norm(int(rc_p.right), int(rc_p.bottom), mon)
+                            bar_bbox_norm = [x1n, y1n, x2n, y2n]
+
+        # Strategy B: Deep COM UIA FindAll(ControlType == 50017 [StatusBar]) for nested WPF / Explorer / VS Code status bars
+        if found_bar is None:
+            prop_cond = ctypes.c_void_p()
+            var_ct = _COM_VARIANT()
+            var_ct.vt = 3  # VT_I4
+            var_ct.lVal = 50017  # UIA_StatusBarControlTypeId
+            if (
+                _vcall(
+                    ctx.uia,
+                    23,  # CreatePropertyCondition
+                    ctypes.c_long,
+                    [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)],
+                    _UIA_PROP_CONTROL_TYPE,
+                    var_ct,
+                    ctypes.byref(prop_cond),
+                )
+                >= 0
+                and prop_cond.value
+            ):
+                to_release.append(prop_cond)
+                sb_arr = ctypes.c_void_p()
+                if (
+                    _vcall(
+                        root,
+                        6,  # FindAll
+                        ctypes.c_long,
+                        [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                        4,  # TreeScope_Descendants
+                        prop_cond,
+                        ctypes.byref(sb_arr),
+                    )
+                    >= 0
+                    and sb_arr.value
+                ):
+                    to_release.append(sb_arr)
+                    sb_len = ctypes.c_int(0)
+                    if _vcall(sb_arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(sb_len)) >= 0 and sb_len.value > 0:
+                        sb_el = ctypes.c_void_p()
+                        if _vcall(sb_arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)], 0, ctypes.byref(sb_el)) >= 0 and sb_el.value:
+                            to_release.append(sb_el)
+                            found_bar = sb_el
+                            source_used = "com_uia_status_bar"
+                            fn_cn = _bind_vfn(sb_el, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+                            fn_ca = _bind_vfn(sb_el, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+                            fn_cr = _bind_vfn(sb_el, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)])
+                            bn = ctypes.c_void_p()
+                            if fn_cn(sb_el, ctypes.byref(bn)) >= 0 and bn.value:
+                                bar_name = ctypes.wstring_at(bn).strip()[:120]
+                                oleaut32.SysFreeString(bn)
+                            ba = ctypes.c_void_p()
+                            if fn_ca(sb_el, ctypes.byref(ba)) >= 0 and ba.value:
+                                bar_aid = ctypes.wstring_at(ba).strip()[:80]
+                                oleaut32.SysFreeString(ba)
+                            brc = RECT()
+                            if fn_cr(sb_el, ctypes.byref(brc)) >= 0:
+                                x1n, y1n = physical_to_norm(int(brc.left), int(brc.top), mon)
+                                x2n, y2n = physical_to_norm(int(brc.right), int(brc.bottom), mon)
+                                bar_bbox_norm = [x1n, y1n, x2n, y2n]
+
+        if found_bar is None:
+            return {
+                "found": False,
+                "source_used": "none",
+                "status_bar_name": "",
+                "automation_id": "",
+                "bbox_norm": [0, 0, 0, 0],
+                "segments": [],
+            }
+
+        segments = _extract_segments_from_elem(found_bar, max_depth=3)
+        # If the StatusBar itself carries a single Name and has zero child controls (classic Win32 simple StatusBar)
+        if not segments and bar_name:
+            segments.append(
+                {
+                    "text": _clean_seg_text(bar_name)[:200],
+                    "control_type": "StatusBar",
+                    "automation_id": bar_aid,
+                    "bbox_norm": bar_bbox_norm,
+                }
+            )
+
+        return {
+            "found": True,
+            "source_used": source_used,
+            "status_bar_name": bar_name,
+            "automation_id": bar_aid,
+            "bbox_norm": bar_bbox_norm,
+            "segments": segments,
+        }
+    except Exception as exc:
+        logger.debug("read_com_uia_status_bar failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,
