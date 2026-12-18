@@ -28,6 +28,7 @@ from veripane_brain.slider_control import parse_set_slider_spec
 from veripane_brain.tab_control import parse_select_tab_spec
 from veripane_brain.table_reader import parse_read_table_spec
 from veripane_brain.control_state import parse_read_control_state_spec
+from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
 from veripane_brain.tree_control import parse_expand_tree_spec
 from veripane_brain.text_grounding import (
@@ -65,6 +66,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "expand_tree": parse_expand_tree_spec,
     "invoke_menu_bar": parse_menu_bar_spec,
     "read_control_state": parse_read_control_state_spec,
+    "fill_form": parse_fill_form_spec,
     "scroll_until": parse_scroll_until_spec,
     "click_text": parse_click_text_spec,
     "hover_text": parse_hover_text_spec,
@@ -271,6 +273,22 @@ def validate_playbook_payload(
                         "message": f"Step {step_no} selects dangerous menu item {leaf!r}: {dec.reason}",
                     }
                 )
+        elif kind == "fill_form":
+            if parsed.submit_button:
+                dec = gk.evaluate(
+                    action=ClickAction(x=500, y=500),
+                    foreground=ForegroundWindowInfo(hwnd=0, pid=0, process_name="app.exe", window_title="App"),
+                    target_text=parsed.submit_button,
+                )
+                if dec.verdict == GateVerdict.REQUIRE_CONFIRMATION:
+                    warnings.append(
+                        {
+                            "step": step_no,
+                            "kind": kind,
+                            "code": "tier2_dangerous_submit",
+                            "message": f"Step {step_no} fill_form submit_button {parsed.submit_button!r} requires local confirmation: {dec.reason}",
+                        }
+                    )
         elif kind == "hotkey":
             ks = {k.lower() for k in parsed.keys}
             if {"shift", "delete"}.issubset(ks) or {"shift", "del"}.issubset(ks):

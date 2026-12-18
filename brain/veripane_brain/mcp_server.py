@@ -92,6 +92,11 @@ from veripane_brain.control_state import (
     execute_read_control_state,
     parse_read_control_state_spec,
 )
+from veripane_brain.form_filler import (
+    FillFormSpec,
+    execute_fill_form,
+    parse_fill_form_spec,
+)
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.table_reader import (
     ReadTableSpec,
@@ -672,6 +677,37 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_value_contains": {"type": "string"},
                 "expect_range_min": {"type": "number"},
                 "expect_range_max": {"type": "number"},
+            },
+        },
+        {
+            "title": "FillFormAction",
+            "type": "object",
+            "required": ["kind", "fields"],
+            "properties": {
+                "kind": {"const": "fill_form"},
+                "fields": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "description": "Ordered list of form fields (target + value + optional field_type: auto/text/toggle/select/slider).",
+                    "items": {
+                        "type": "object",
+                        "required": ["target", "value"],
+                        "properties": {
+                            "target": {"type": "string"},
+                            "value": {},
+                            "field_type": {"type": "string", "enum": ["auto", "text", "toggle", "select", "slider"], "default": "auto"},
+                            "clear_first": {"type": "boolean", "default": True},
+                            "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                            "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                        },
+                    },
+                },
+                "submit_button": {"type": "string", "default": "", "description": "Optional submit button label clicked after all fields succeed (pre-audited before field #1!)."},
+                "submit_match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
+                "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 10000, "default": 2000},
+                "stop_on_error": {"type": "boolean", "default": True},
             },
         },
     ]
@@ -2314,6 +2350,7 @@ class VeriPanePluginRuntime:
                 "expand_tree",
                 "invoke_menu_bar",
                 "read_control_state",
+                "fill_form",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2353,6 +2390,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_menu_bar_spec(raw, index=idx))
                     elif kind_s == "read_control_state":
                         parsed_actions.append(parse_read_control_state_spec(raw, index=idx))
+                    elif kind_s == "fill_form":
+                        parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -3676,6 +3715,72 @@ class VeriPanePluginRuntime:
                         blocked_count += 1
                     break
                 executed_count += 1
+                continue
+
+            if isinstance(act, FillFormSpec):
+                dispatched_count += 1
+
+                def _ff_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                ff_out = await execute_fill_form(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_ff_ocr,
+                )
+                if ff_out.last_uia is not None:
+                    uia = ff_out.last_uia
+                step_rec_ff: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": ff_out.ok,
+                    "executed": ff_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": ff_out.blocked_by_emergency_stop,
+                    "tier": ff_out.tier,
+                    "rule_id": ff_out.rule_id,
+                    "danger_category": ff_out.danger_category,
+                    "message": ff_out.reason,
+                    "form_result": ff_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"fill_form_{ff_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_ff)
+                if not ff_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if ff_out.status in ("denied", "confirmation_required")
+                        else "fill_form"
+                    )
+                    failed_tier = ff_out.tier
+                    failed_rule_id = ff_out.rule_id
+                    top_status = ff_out.status
+                    top_error_code = ff_out.error_code
+                    top_reason = ff_out.reason
+                    if ff_out.blocked_by_emergency_stop or ff_out.status in (
+                        "denied",
+                        "confirmation_required",
+                    ):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                uia = None
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -5322,8 +5427,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 23 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 24 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

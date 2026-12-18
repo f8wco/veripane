@@ -561,6 +561,56 @@ def encode_jpeg_rgb(rgb: Any, quality: int = 80) -> bytes:
     raise RuntimeError("No JPEG encoder available (neither Pillow nor Windows GDI+)")
 
 
+def encode_png_bgra(bgra: np.ndarray) -> bytes:
+    """Zero-channel-swap lossless 24bpp PNG encoder directly from HxWx4 uint8 BGRA arrays."""
+    if bgra.ndim != 3 or bgra.shape[2] != 4:
+        raise ValueError(f"Expected HxWx4 BGRA array, got shape {bgra.shape}")
+    h, w, _ = bgra.shape
+    if not _HAS_PIL and _ensure_gdiplus():
+        row_bytes = w * 3
+        stride = (row_bytes + 3) & ~3
+        if stride == row_bytes:
+            bgr = np.ascontiguousarray(bgra[:, :, :3], dtype=np.uint8)
+        else:
+            bgr_pad = np.zeros((h, stride), dtype=np.uint8)
+            bgr_pad[:, :row_bytes] = bgra[:, :, :3].reshape(h, row_bytes)
+            bgr = bgr_pad
+        bmp = ctypes.c_void_p()
+        stream = ctypes.c_void_p()
+        try:
+            st = _gdiplus.GdipCreateBitmapFromScan0(
+                w, h, stride, _PIXEL_FORMAT_24BPP_RGB, bgr.ctypes.data, ctypes.byref(bmp)
+            )
+            if st != 0 or not bmp.value:
+                raise RuntimeError(f"GdipCreateBitmapFromScan0(PNG-BGRA) failed (status={st})")
+            if _ole32.CreateStreamOnHGlobal(None, True, ctypes.byref(stream)) != 0 or not stream.value:
+                raise RuntimeError("CreateStreamOnHGlobal failed")
+            st_save = _gdiplus.GdipSaveImageToStream(bmp, stream, ctypes.byref(_CLSID_PNG), None)
+            if st_save != 0:
+                raise RuntimeError(f"GdipSaveImageToStream(png-bgra) failed (status={st_save})")
+            hglob = wintypes.HGLOBAL()
+            if _ole32.GetHGlobalFromStream(stream, ctypes.byref(hglob)) != 0:
+                raise RuntimeError("GetHGlobalFromStream failed")
+            sz = _kernel32.GlobalSize(hglob)
+            ptr = _kernel32.GlobalLock(hglob)
+            if not ptr or sz <= 0:
+                raise RuntimeError("GlobalLock returned empty buffer")
+            try:
+                return ctypes.string_at(ptr, sz)
+            finally:
+                _kernel32.GlobalUnlock(hglob)
+        finally:
+            if bmp.value:
+                _gdiplus.GdipDisposeImage(bmp)
+            _release_com(stream)
+    # Fallback: positive-stride 3-plane BGRA->RGB
+    rgb = np.empty((h, w, 3), dtype=np.uint8)
+    rgb[:, :, 0] = bgra[:, :, 2]
+    rgb[:, :, 1] = bgra[:, :, 1]
+    rgb[:, :, 2] = bgra[:, :, 0]
+    return encode_png_rgb(rgb)
+
+
 def encode_png_rgb(rgb: Any) -> bytes:
     """Encodes an RGB image to PNG bytes (PIL -> Windows GDI+ -> pure Python zlib fallback)."""
     arr = as_rgb_array(rgb)
