@@ -35,6 +35,7 @@ _STEP_DURATION_KEYS = (
     "menu_bar_result",
     "control_state_result",
     "focused_control_result",
+    "text_selection_result",
     "form_result",
     "window_list_result",
     "monitors_result",

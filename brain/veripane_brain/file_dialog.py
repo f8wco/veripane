@@ -15,6 +15,7 @@ action with zero coordinates:
 from __future__ import annotations
 
 import asyncio
+import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,27 +68,41 @@ _SENSITIVE_PATH_SUBSTRINGS = (
     "local state",
 )
 _SENSITIVE_FILE_EXTS = frozenset({".pem", ".key", ".pfx", ".p12", ".kdbx", ".ppk", ".jks", ".keystore"})
+_SENSITIVE_EXACT_NAMES = frozenset({".env", "secrets.env", "github_token.txt"})
+_SENSITIVE_SUB_RX = re.compile("|".join(re.escape(s) for s in _SENSITIVE_PATH_SUBSTRINGS))
 
 _FILENAME_LABEL_HINTS = ("文件名", "file name", "filename")
 _OPEN_BTN_HINTS = ("打开", "open", "选择文件夹", "select")
 _SAVE_BTN_HINTS = ("保存", "save")
+_EDIT_TYPES = frozenset({"Edit", "ComboBox"})
+_BTN_TYPES = frozenset({"Button", "SplitButton"})
 
 
 def is_sensitive_file_path(path: Path) -> str:
     """Returns matched security rule if `path` targets a protected OS or credential location, else ''."""
-    norm_str = str(path).replace("/", "\\").lower()
-    for sub in _SENSITIVE_PATH_SUBSTRINGS:
-        if sub in norm_str:
-            return f"sensitive_path:{sub.strip(chr(92))}"
-    parts_low = {p.lower() for p in path.parts}
-    for bad in _SENSITIVE_PATH_PARTS:
-        if bad in parts_low:
-            return f"sensitive_dir:{bad}"
-    name_low = path.name.lower()
-    if name_low in (".env", "secrets.env", "github_token.txt") or name_low.startswith(".env."):
-        return f"sensitive_file:{name_low}"
-    if path.suffix.lower() in _SENSITIVE_FILE_EXTS:
-        return f"sensitive_ext:{path.suffix.lower()}"
+    raw = str(path)
+    if "/" in raw:
+        raw = raw.replace("/", "\\")
+    norm_str = raw.lower()
+    m = _SENSITIVE_SUB_RX.search(norm_str)
+    if m is not None:
+        return f"sensitive_path:{m.group(0).strip('\\')}"
+
+    segs = norm_str.split("\\")
+    sensitive_parts = _SENSITIVE_PATH_PARTS
+    for seg in segs:
+        if seg and seg in sensitive_parts:
+            return f"sensitive_dir:{seg}"
+
+    name_low = segs[-1] if segs else ""
+    if name_low:
+        if name_low in _SENSITIVE_EXACT_NAMES or name_low.startswith(".env."):
+            return f"sensitive_file:{name_low}"
+        dot = name_low.rfind(".")
+        if dot > 0:
+            ext = name_low[dot:]
+            if ext in _SENSITIVE_FILE_EXTS:
+                return f"sensitive_ext:{ext}"
     return ""
 
 
@@ -183,48 +198,49 @@ def find_file_dialog_controls(
     edit_score = 99
     btn_cand: UiaElementInfo | None = None
     btn_score = 99
-    btn_hints = _OPEN_BTN_HINTS if mode == "open" else _SAVE_BTN_HINTS
+    is_open = mode == "open"
 
     for el in elements:
-        if not el.is_enabled:
-            continue
-        aid = (el.automation_id or "").strip()
-        name_low = (el.name or "").strip().lower()
         ctype = el.control_type
-
-        # Filename input control: standard Win32 ID 1148 (Edit inside ComboBox) or label match
-        if ctype in ("Edit", "ComboBox"):
-            if aid == "1148" and ctype == "Edit":
-                sc = 0
-            elif any(h in name_low for h in _FILENAME_LABEL_HINTS) and ctype == "Edit":
-                sc = 1
-            elif aid == "1148":
-                sc = 2
-            elif any(h in name_low for h in _FILENAME_LABEL_HINTS):
-                sc = 3
+        if ctype in _EDIT_TYPES:
+            if not el.is_enabled or edit_score == 0:
+                continue
+            aid = el.automation_id.strip() if el.automation_id else ""
+            if aid == "1148":
+                sc = 0 if ctype == "Edit" else 2
             else:
-                sc = 99
+                name_low = el.name.strip().lower() if el.name else ""
+                if name_low and ("文件名" in name_low or "file name" in name_low or "filename" in name_low):
+                    sc = 1 if ctype == "Edit" else 3
+                else:
+                    continue
             if sc < edit_score:
                 edit_score = sc
                 edit_cand = el
-
-        # Confirm button: standard Win32 IDOK ("1") or localized Open/Save button (not SplitButton dropdown)
-        if ctype in ("Button", "SplitButton"):
-            if "取消" in name_low or "cancel" in name_low or "帮助" in name_low or "help" in name_low:
+                if edit_score == 0 and btn_score == 0:
+                    break
+        elif ctype in _BTN_TYPES:
+            if not el.is_enabled or btn_score == 0:
                 continue
-            if aid == "1" and ctype == "Button":
-                sc_b = 0
-            elif any(h in name_low for h in btn_hints) and ctype == "Button":
-                sc_b = 1
-            elif aid == "1":
-                sc_b = 2
-            elif any(h in name_low for h in btn_hints):
-                sc_b = 3
+            name_low = el.name.strip().lower() if el.name else ""
+            if name_low and ("取消" in name_low or "cancel" in name_low or "帮助" in name_low or "help" in name_low):
+                continue
+            aid = el.automation_id.strip() if el.automation_id else ""
+            if aid == "1":
+                sc_b = 0 if ctype == "Button" else 2
+            elif name_low and (
+                ("打开" in name_low or "open" in name_low or "选择文件夹" in name_low or "select" in name_low)
+                if is_open
+                else ("保存" in name_low or "save" in name_low)
+            ):
+                sc_b = 1 if ctype == "Button" else 3
             else:
-                sc_b = 99
+                continue
             if sc_b < btn_score:
                 btn_score = sc_b
                 btn_cand = el
+                if edit_score == 0 and btn_score == 0:
+                    break
 
     return (edit_cand, btn_cand)
 

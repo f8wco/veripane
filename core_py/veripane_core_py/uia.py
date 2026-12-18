@@ -1061,6 +1061,7 @@ class _COM_GUID(ctypes.Structure):
 _UIA_PATTERN_INVOKE = 10000
 _UIA_PATTERN_VALUE = 10002
 _UIA_PATTERN_SCROLL = 10004
+_UIA_PATTERN_TEXT = 10014
 _UIA_PATTERN_TOGGLE = 10015
 _UIA_PATTERN_SCROLL_ITEM = 10017
 _IID_INVOKE_PATTERN = _COM_GUID(
@@ -1110,6 +1111,12 @@ _IID_SCROLL_ITEM_PATTERN = _COM_GUID(
     0xD015,
     0x4F19,
     (ctypes.c_ubyte * 8)(0x9C, 0x29, 0xBB, 0x59, 0x5E, 0x36, 0x45, 0xEF),
+)
+_IID_TEXT_PATTERN = _COM_GUID(
+    0x32EBA289,
+    0x3583,
+    0x42C9,
+    (ctypes.c_ubyte * 8)(0x9C, 0x59, 0x3B, 0x6D, 0x9A, 0x1E, 0x9B, 0x6A),
 )
 _SCROLL_AMOUNT_LARGE_DEC = 0
 _SCROLL_AMOUNT_SMALL_DEC = 1
@@ -2185,6 +2192,211 @@ def read_com_uia_focused_control(
         }
     except Exception as exc:
         logger.debug("read_com_uia_focused_control failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
+def read_com_uia_text_pattern(
+    hwnd: int = 0,
+    *,
+    scope: str = "selection",  # "selection" | "document" | "both"
+    max_chars: int = 8000,
+    normalize_newlines: bool = True,
+) -> dict[str, Any] | None:
+    """Reads selected text and/or full document text directly via COM UIA `IUIAutomationTextPattern` (`10014`).
+
+    Zero screenshots, ZERO `Ctrl+A`/`Ctrl+C` keystrokes, ZERO Windows clipboard disturbance
+    (`clipboard_touched == False`), and ZERO mouse cursor movement (`cursor_moved == False`).
+    Checks `GetFocusedElement()` first, falling back to foreground window `Document`/`Edit`
+    descendants when `hwnd > 0`. NEVER queries `GetText()` on `PasswordBox` or password-hinted controls.
+    """
+    if not IS_WINDOWS or oleaut32 is None:
+        return None
+    ctx = _get_thread_uia()
+    if not ctx.ready or not ctx.uia.value:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p, limit: int = 240) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:limit]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    def _norm_nl(s: str) -> str:
+        if not normalize_newlines or "\r" not in s:
+            return s
+        return s.replace("\r\n", "\n").replace("\r", "\n")
+
+    def _is_pwd(ct_name: str, nm: str, aid: str) -> bool:
+        ln = nm.lower()
+        la = aid.lower()
+        return (
+            ct_name.lower() == "passwordbox"
+            or "password" in la
+            or "passwd" in la
+            or "password" in ln
+            or "密码" in nm
+            or "口令" in nm
+        )
+
+    def _probe_elem(el_ptr: ctypes.c_void_p) -> tuple[str, str, str, bool, ctypes.c_void_p | None]:
+        fn_ct = _bind_vfn(el_ptr, _VT_ELEM_CURRENT_CONTROL_TYPE, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+        fn_nm = _bind_vfn(el_ptr, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+        fn_aid = _bind_vfn(el_ptr, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+        ct_v = ctypes.c_int(0)
+        fn_ct(el_ptr, ctypes.byref(ct_v))
+        ct_name = _UIA_CONTROL_TYPES.get(int(ct_v.value), "Unknown")
+        nm = _read_cur_bstr(fn_nm, el_ptr, 200)
+        aid = _read_cur_bstr(fn_aid, el_ptr, 120)
+        if _is_pwd(ct_name, nm, aid):
+            return (ct_name, nm, aid, True, None)
+        fn_gp = _bind_vfn(
+            el_ptr, 14, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        )
+        tp = ctypes.c_void_p()
+        if fn_gp(el_ptr, _UIA_PATTERN_TEXT, ctypes.byref(_IID_TEXT_PATTERN), ctypes.byref(tp)) >= 0 and tp.value:
+            to_release.append(tp)
+            return (ct_name, nm, aid, False, tp)
+        return (ct_name, nm, aid, False, None)
+
+    try:
+        chosen_ct = ""
+        chosen_nm = ""
+        chosen_aid = ""
+        tp_ptr: ctypes.c_void_p | None = None
+        source_used = "focused_element_text_pattern"
+
+        # 1. Try currently focused element first (O(1) single COM call, ~1-2 ms)
+        fn_gf = _bind_vfn(ctx.uia, _VT_UIA_GET_FOCUSED_ELEMENT, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+        fel = ctypes.c_void_p()
+        if fn_gf(ctx.uia, ctypes.byref(fel)) >= 0 and fel.value:
+            to_release.append(fel)
+            ct_n, nm_n, aid_n, is_pwd, tp_n = _probe_elem(fel)
+            if is_pwd:
+                return {
+                    "found": True,
+                    "source_used": source_used,
+                    "control_type": ct_n,
+                    "control_name": nm_n,
+                    "automation_id": aid_n,
+                    "password_control_detected": True,
+                    "selected_text": "",
+                    "document_text": "",
+                    "selection_count": 0,
+                }
+            if tp_n is not None:
+                chosen_ct, chosen_nm, chosen_aid, tp_ptr = ct_n, nm_n, aid_n, tp_n
+
+        # 2. Fallback: find Document / Edit exposing TextPattern inside foreground HWND
+        if tp_ptr is None and int(hwnd) > 0 and ctx._fn_elem_from_hwnd_cache is not None:
+            root = ctypes.c_void_p()
+            if (
+                ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(root)) >= 0
+                and root.value
+            ):
+                ctx._bind_elem_fns(root)
+                to_release.append(root)
+                fn_fa = _bind_vfn(
+                    root, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+                )
+                arr = ctypes.c_void_p()
+                if fn_fa(root, _TREE_SCOPE_DESCENDANTS, ctx.cond, ctypes.byref(arr)) >= 0 and arr.value:
+                    to_release.append(arr)
+                    fn_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+                    fn_get = _bind_vfn(
+                        arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+                    )
+                    ln = ctypes.c_int(0)
+                    if fn_len(arr, ctypes.byref(ln)) >= 0 and ln.value > 0:
+                        for i in range(min(int(ln.value), 120)):
+                            el = ctypes.c_void_p()
+                            if fn_get(arr, i, ctypes.byref(el)) < 0 or not el.value:
+                                continue
+                            to_release.append(el)
+                            ct_n, nm_n, aid_n, is_pwd, tp_n = _probe_elem(el)
+                            if is_pwd:
+                                continue
+                            if tp_n is not None:
+                                chosen_ct, chosen_nm, chosen_aid, tp_ptr = ct_n, nm_n, aid_n, tp_n
+                                source_used = "foreground_descendant_text_pattern"
+                                if ct_n in ("Document", "Edit"):
+                                    break
+
+        if tp_ptr is None:
+            return None
+
+        lim = max(1, min(32000, int(max_chars)))
+        selected_text = ""
+        document_text = ""
+        selection_count = 0
+
+        if scope in ("selection", "both"):
+            fn_sel = _bind_vfn(tp_ptr, 5, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            rarr = ctypes.c_void_p()
+            if fn_sel(tp_ptr, ctypes.byref(rarr)) >= 0 and rarr.value:
+                to_release.append(rarr)
+                fn_rlen = _bind_vfn(rarr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+                fn_rget = _bind_vfn(
+                    rarr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+                )
+                rln = ctypes.c_int(0)
+                if fn_rlen(rarr, ctypes.byref(rln)) >= 0 and rln.value > 0:
+                    selection_count = int(rln.value)
+                    chunks: list[str] = []
+                    rem = lim
+                    for idx in range(min(selection_count, 16)):
+                        if rem <= 0:
+                            break
+                        rng = ctypes.c_void_p()
+                        if fn_rget(rarr, idx, ctypes.byref(rng)) < 0 or not rng.value:
+                            continue
+                        to_release.append(rng)
+                        fn_gt = _bind_vfn(rng, 12, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+                        b = ctypes.c_void_p()
+                        if fn_gt(rng, rem, ctypes.byref(b)) >= 0 and b.value:
+                            try:
+                                seg = ctypes.wstring_at(b)[:rem]
+                            finally:
+                                oleaut32.SysFreeString(b)
+                            if seg:
+                                chunks.append(seg)
+                                rem -= len(seg)
+                    selected_text = _norm_nl("\n".join(chunks))[:lim]
+
+        if scope in ("document", "both"):
+            fn_doc = _bind_vfn(tp_ptr, 7, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            drng = ctypes.c_void_p()
+            if fn_doc(tp_ptr, ctypes.byref(drng)) >= 0 and drng.value:
+                to_release.append(drng)
+                fn_gt = _bind_vfn(drng, 12, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+                b = ctypes.c_void_p()
+                if fn_gt(drng, lim, ctypes.byref(b)) >= 0 and b.value:
+                    try:
+                        document_text = _norm_nl(ctypes.wstring_at(b)[:lim])
+                    finally:
+                        oleaut32.SysFreeString(b)
+
+        return {
+            "found": True,
+            "source_used": source_used,
+            "control_type": chosen_ct,
+            "control_name": chosen_nm,
+            "automation_id": chosen_aid,
+            "password_control_detected": False,
+            "selected_text": selected_text,
+            "document_text": document_text,
+            "selection_count": selection_count,
+        }
+    except Exception as exc:
+        logger.debug("read_com_uia_text_pattern failed cleanly: %s", exc)
         return None
     finally:
         for p in reversed(to_release):

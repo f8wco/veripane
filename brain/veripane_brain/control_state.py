@@ -725,3 +725,316 @@ async def execute_read_focused_control(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 33rd Zero-Coordinate Primitive: `read_text_selection` (Read-Only COM UIA TextPattern, Zero Clipboard)
+# ---------------------------------------------------------------------------
+
+VALID_TEXT_SELECTION_SCOPES = frozenset({"selection", "document", "both"})
+
+
+@dataclass(frozen=True)
+class ReadTextSelectionSpec:
+    scope: str = "selection"  # "selection" | "document" | "both"
+    max_chars: int = 8000
+    normalize_newlines: bool = True
+    require_non_empty: bool = False
+    expect_contains: str | None = None
+
+
+@dataclass
+class ReadTextSelectionOutcome:
+    ok: bool
+    status: str  # "ok" | "empty" | "pattern_unsupported" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
+    scope: str = "selection"
+    text: str = ""
+    selected_text: str = ""
+    document_text: str = ""
+    char_count: int = 0
+    selection_count: int = 0
+    control_name: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    source_used: str = ""
+    foreground: dict[str, Any] = field(default_factory=dict)
+    clipboard_touched: bool = False
+    cursor_moved: bool = False
+    redacted: bool = False
+    assertion_failures: list[str] = field(default_factory=list)
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "scope": self.scope,
+            "text": self.text,
+            "selected_text": self.selected_text,
+            "document_text": self.document_text,
+            "char_count": self.char_count,
+            "selection_count": self.selection_count,
+            "control_name": self.control_name,
+            "control_type": self.control_type,
+            "automation_id": self.automation_id,
+            "source_used": self.source_used,
+            "foreground": self.foreground,
+            "clipboard_touched": self.clipboard_touched,
+            "cursor_moved": self.cursor_moved,
+            "redacted": self.redacted,
+            "assertion_failures": self.assertion_failures,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_text_selection_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTextSelectionSpec:
+    """Strictly validates a `read_text_selection` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "scope",
+        "max_chars",
+        "normalize_newlines",
+        "require_non_empty",
+        "expect_contains",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    scope = raw.get("scope", "selection")
+    if not isinstance(scope, str) or scope.strip().lower() not in VALID_TEXT_SELECTION_SCOPES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.scope': must be one of {sorted(VALID_TEXT_SELECTION_SCOPES)}"
+        )
+    scope = scope.strip().lower()
+
+    max_chars = raw.get("max_chars", 8000)
+    if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 1 or max_chars > 32000:
+        raise ValueError(f"Validation failed at '{prefix}.max_chars': integer in [1, 32000] required")
+
+    norm_nl = raw.get("normalize_newlines", True)
+    if not isinstance(norm_nl, bool):
+        raise ValueError(f"Validation failed at '{prefix}.normalize_newlines': boolean required")
+
+    req_ne = raw.get("require_non_empty", False)
+    if not isinstance(req_ne, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_non_empty': boolean required")
+
+    exp_c = raw.get("expect_contains")
+    if exp_c is not None and not isinstance(exp_c, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_contains': string required")
+
+    return ReadTextSelectionSpec(
+        scope=scope,
+        max_chars=int(max_chars),
+        normalize_newlines=norm_nl,
+        require_non_empty=req_ne,
+        expect_contains=exp_c,
+    )
+
+
+def _default_native_read_text_pattern(hwnd: int, spec: ReadTextSelectionSpec) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_com_uia_text_pattern
+
+        return read_com_uia_text_pattern(
+            hwnd,
+            scope=spec.scope,
+            max_chars=spec.max_chars,
+            normalize_newlines=spec.normalize_newlines,
+        )
+    except Exception:
+        return None
+
+
+async def execute_read_text_selection(
+    spec: ReadTextSelectionSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_text_fn: Callable[[int, ReadTextSelectionSpec], dict[str, Any] | None] | None = None,
+) -> ReadTextSelectionOutcome:
+    """Reads highlighted selection or full document text via COM UIA TextPattern with zero clipboard disturbance."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadTextSelectionOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            scope=spec.scope,
+            error_code="emergency_stop_active",
+            reason="Blocked read_text_selection: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+
+    # Strict Tier-3 privacy shield on foreground window BEFORE calling COM TextPattern!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadTextSelectionOutcome(
+            ok=False,
+            status="denied",
+            scope=spec.scope,
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_text_selection blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader = native_text_fn if native_text_fn is not None else _default_native_read_text_pattern
+    raw_res = await asyncio.to_thread(reader, fg_hwnd, spec)
+
+    if raw_res is None:
+        return ReadTextSelectionOutcome(
+            ok=False,
+            status="pattern_unsupported",
+            scope=spec.scope,
+            foreground=fg_dict,
+            error_code="text_pattern_unsupported",
+            reason=f"No control in {fg_dict.get('process_name', 'foreground') or 'foreground'} exposes COM UIA TextPattern.",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    ct_name = str(raw_res.get("control_type") or "")
+    c_name = str(raw_res.get("control_name") or "")
+    c_aid = str(raw_res.get("automation_id") or "")
+    src_used = str(raw_res.get("source_used") or "com_uia_text_pattern")
+    sel_cnt = int(raw_res.get("selection_count") or 0)
+    pwd_detected = bool(raw_res.get("password_control_detected", False))
+
+    ctrl_never = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=None,
+        matched_uia=UiaElementInfo(
+            name=c_name,
+            control_type=ct_name,
+            automation_id=c_aid,
+            bbox_norm=(0, 0, 0, 0),
+            bbox_px=(0, 0, 0, 0),
+            is_enabled=True,
+        ),
+        target_text="",
+        screen_uia=None,
+    )
+    if pwd_detected or (ctrl_never is not None and ctrl_never.verdict == GateVerdict.DENY):
+        return ReadTextSelectionOutcome(
+            ok=False,
+            status="denied",
+            scope=spec.scope,
+            control_name=c_name,
+            control_type=ct_name,
+            automation_id=c_aid,
+            source_used=src_used,
+            foreground=fg_dict,
+            redacted=True,
+            error_code="tier3_password_control_blocked",
+            tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+            rule_id="tier3_password_box",
+            reason="Tier-3 hard deny: read_text_selection never reads password controls.",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    sel_txt = str(raw_res.get("selected_text") or "")
+    doc_txt = str(raw_res.get("document_text") or "")
+    redacted = False
+    if sel_txt and contains_sensitive_secret(sel_txt):
+        sel_txt = "[REDACTED]"
+        redacted = True
+    if doc_txt and contains_sensitive_secret(doc_txt):
+        doc_txt = "[REDACTED]"
+        redacted = True
+
+    primary_txt = doc_txt if spec.scope == "document" else (sel_txt if spec.scope == "selection" else (sel_txt or doc_txt))
+
+    failures: list[str] = []
+    if spec.require_non_empty and not primary_txt:
+        failures.append(f"read_text_selection(scope={spec.scope!r}) returned empty text")
+    if spec.expect_contains is not None:
+        haystack = doc_txt if spec.scope == "document" else (sel_txt if spec.scope == "selection" else f"{sel_txt}\n{doc_txt}")
+        if spec.expect_contains.lower() not in haystack.lower():
+            failures.append(f"text does not contain {spec.expect_contains!r}")
+
+    elapsed = _ms()
+    if failures:
+        return ReadTextSelectionOutcome(
+            ok=False,
+            status="empty" if (spec.require_non_empty and not primary_txt) else "assertion_failed",
+            scope=spec.scope,
+            text=primary_txt,
+            selected_text=sel_txt,
+            document_text=doc_txt,
+            char_count=len(primary_txt),
+            selection_count=sel_cnt,
+            control_name=c_name,
+            control_type=ct_name,
+            automation_id=c_aid,
+            source_used=src_used,
+            foreground=fg_dict,
+            redacted=redacted,
+            assertion_failures=failures,
+            error_code="text_selection_assertion_failed",
+            reason=f"read_text_selection failed: {'; '.join(failures)}",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    return ReadTextSelectionOutcome(
+        ok=True,
+        status="ok" if primary_txt else "empty",
+        scope=spec.scope,
+        text=primary_txt,
+        selected_text=sel_txt,
+        document_text=doc_txt,
+        char_count=len(primary_txt),
+        selection_count=sel_cnt,
+        control_name=c_name,
+        control_type=ct_name,
+        automation_id=c_aid,
+        source_used=src_used,
+        foreground=fg_dict,
+        redacted=redacted,
+        reason=(
+            f"read_text_selection(scope={spec.scope!r}) read {len(primary_txt)} chars "
+            f"from {ct_name or 'control'} in {fg_dict.get('process_name', '') or 'desktop'} "
+            f"(zero clipboard, zero cursor, {elapsed:.2f} ms)"
+        ),
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )
