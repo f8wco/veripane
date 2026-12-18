@@ -71,7 +71,7 @@ Apply **ONLY** the `veripane` server entry to your target host:
 
 ## 4. Recommended Agent Workflow — Zero-Coordinate First (Zero Image Tokens!)
 
-Prefer single-batch **`desktop_perform_actions`** with VeriPane's **19 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
+Prefer single-batch **`desktop_perform_actions`** with VeriPane's **20 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
 
 | Action `kind` | What it does | Grounding / Safety |
 |---|---|---|
@@ -84,6 +84,7 @@ Prefer single-batch **`desktop_perform_actions`** with VeriPane's **19 zero-coor
 | `read_table` | Zero-image structured 2D table / ListView / DataGrid / PDF grid extraction (`headers`, `rows`, `records`, optional `filter` / `match_mode`) via single-IPC COM UIA (`com_uia_table`) + automatic offline OCR enrichment | Read-only (works in `read_only_mode`); Tier-3 window redaction + cell-level secret redaction (`[REDACTED]`) + E-Stop |
 | `context_menu` | Zero-coordinate right-click on any visible control/label (or focused `Shift+F10`) + single or multi-level submenu selection (`item` / `menu_path`) across Win32 `#32768`, WinUI 3 `PopupHost`, and OCR popups | Pre-audits right-click & matched `MenuItem` label through Gatekeeper (blocks `"Delete"`/`"删除"`/`"Format"` unless locally confirmed), detects grayed-out disabled items (`menu_item_disabled`), auto-dismisses with `Esc` on miss/deny + E-Stop |
 | `set_slider` | Zero-coordinate lossless slider positioning (`value` or `percent` 0–100) via pure-`ctypes` COM UIA `IUIAutomationRangeValuePattern` (`SetValue` + live `after_value` readback, idempotent `already_at_value`) with horizontal/vertical track-click fallback | Full 4-tier gatekeeper (Tier-3 hard deny) + One-Time Auth (`read_only_mode`) + E-Stop + Dry-Run |
+| `select_tab` | Zero-coordinate multi-tab switching (`target` title/regex or zero-based `index`) via pure-`ctypes` COM UIA `IUIAutomationSelectionItemPattern` (`Select()` + `IsSelected` readback, idempotent `already_selected`) with grounded click fallback | Full 4-tier gatekeeper (Tier-3 hard deny) + One-Time Auth (`read_only_mode`) + E-Stop + Dry-Run |
 | `scroll_until` | Scroll `down`/`up` until target text appears; auto-stops at page bottom (`reached_scroll_end`) | Hybrid COM UIA + Dual-Polarity OCR + Gatekeeper |
 | `click_text` | Locate & click any visible button/menu/Canvas label by text (`contains`/`exact`/`regex`) | COM UIA first (`~28 ms`), OCR fallback (`~65 ms`), full Tier-2/3 checks |
 | `hover_text` | Move cursor over any visible control/menu/tooltip label without clicking (optional `dwell_ms` for hover menus/tooltips) | Hybrid COM UIA + OCR + full 4-tier gatekeeper + E-Stop |
@@ -119,6 +120,7 @@ Run reusable parameterized JSON action batches (`{{var}}` placeholders via `--va
 
 ```powershell
 .\veripane.cmd record --out .\my_flow.json --duration 30 --json
+.\veripane.cmd validate .\my_flow.json --strict --json
 .\veripane.cmd run .\playbook.json --var app=charmap --var query=alpha --json
 .\veripane.cmd run .\playbook.json --live --var app=charmap --trace-out .\trace.html --json
 .\veripane.cmd audit-replay .\logs\mcp_audit.jsonl --html .\audit_timeline.html --export-playbook .\replay.json --json

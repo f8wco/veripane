@@ -1037,6 +1037,7 @@ _POPUP_MENU_CLASSES = frozenset(
 
 
 _UIA_PATTERN_RANGE_VALUE = 10003
+_UIA_PATTERN_SELECTION_ITEM = 10010
 _UIA_PROP_CONTROL_TYPE = 30003
 
 
@@ -1055,6 +1056,182 @@ _IID_RANGE_VALUE_PATTERN = _COM_GUID(
     0x49E5,
     (ctypes.c_ubyte * 8)(0xB1, 0x20, 0x80, 0x55, 0x59, 0x87, 0xA1, 0x48),
 )
+_IID_SELECTION_ITEM_PATTERN = _COM_GUID(
+    0xA8EFA66A,
+    0x0FDA,
+    0x421A,
+    (ctypes.c_ubyte * 8)(0x91, 0x94, 0x38, 0x02, 0x1F, 0x35, 0x78, 0xEA),
+)
+
+
+def select_com_uia_tab_item(
+    hwnd: int,
+    *,
+    target: str = "",
+    match_mode: str = "contains",
+    compiled_regex: Any = None,
+    index: int = 0,
+    dry_run: bool = False,
+) -> dict[str, Any] | None:
+    """Losslessly switches a Windows TabItem via COM UIA `IUIAutomationSelectionItemPattern`.
+
+    Works on multi-tab Win11 Notepad, Edge/Chrome, File Explorer, Windows Terminal, VS Code,
+    and classic Win32 `SysTabControl32` property sheets with zero coordinates and idempotent
+    `IsSelected` verification.
+    """
+    if not IS_WINDOWS or int(hwnd) <= 0 or oleaut32 is None:
+        return None
+    ctx = _get_thread_uia()
+    if not ctx.ready or ctx._fn_elem_from_hwnd_cache is None:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:200]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    def _match_str(cand: str, needle: str) -> bool:
+        if not needle:
+            return True
+        c = cand.strip()
+        if not c:
+            return False
+        if match_mode == "regex":
+            return bool(compiled_regex is not None and compiled_regex.search(c))
+        if match_mode == "exact":
+            return c.lower() == needle.lower()
+        return needle.lower() in c.lower()
+
+    try:
+        root = ctypes.c_void_p()
+        if ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(root)) < 0 or not root.value:
+            return None
+        ctx._bind_elem_fns(root)
+        to_release.append(root)
+
+        fn_find_all = _bind_vfn(root, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)])
+        fn_cpc = _bind_vfn(ctx.uia, 23, ctypes.c_long, [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)])
+
+        var = _COM_VARIANT()
+        var.vt = 3  # VT_I4
+        var.lVal = 50019  # UIA_TabItemControlTypeId
+        cond = ctypes.c_void_p()
+        if fn_cpc(ctx.uia, _UIA_PROP_CONTROL_TYPE, var, ctypes.byref(cond)) < 0 or not cond.value:
+            return None
+        to_release.append(cond)
+
+        arr = ctypes.c_void_p()
+        if fn_find_all(root, _TREE_SCOPE_DESCENDANTS, cond, ctypes.byref(arr)) < 0 or not arr.value:
+            return None
+        to_release.append(arr)
+
+        fn_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+        fn_get = _bind_vfn(arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+        ln = ctypes.c_int(0)
+        if fn_len(arr, ctypes.byref(ln)) < 0 or ln.value <= 0:
+            return None
+
+        total_tabs = min(int(ln.value), 80)
+        all_tab_names: list[str] = []
+        matched_tabs: list[tuple[int, ctypes.c_void_p, str, str]] = []
+        for i in range(total_tabs):
+            el = ctypes.c_void_p()
+            if fn_get(arr, i, ctypes.byref(el)) < 0 or not el.value:
+                continue
+            to_release.append(el)
+            fn_name = _bind_vfn(el, 23, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            fn_aid = _bind_vfn(el, 29, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            nm = _read_cur_bstr(fn_name, el)
+            aid = _read_cur_bstr(fn_aid, el)
+            all_tab_names.append(nm or aid)
+            if _match_str(nm, target) or _match_str(aid, target):
+                matched_tabs.append((i, el, nm, aid))
+
+        if not matched_tabs or index >= len(matched_tabs):
+            return None
+
+        tab_idx, el, nm, aid = matched_tabs[index]
+        fn_get_pat = _bind_vfn(
+            el, 14, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        )
+        pat = ctypes.c_void_p()
+        if (
+            fn_get_pat(el, _UIA_PATTERN_SELECTION_ITEM, ctypes.byref(_IID_SELECTION_ITEM_PATTERN), ctypes.byref(pat))
+            < 0
+            or not pat.value
+        ):
+            return None
+        to_release.append(pat)
+
+        fn_sel = _bind_vfn(pat, 3, ctypes.c_long, [])
+        fn_is_sel = _bind_vfn(pat, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+
+        b_before = wintypes.BOOL(0)
+        fn_is_sel(pat, ctypes.byref(b_before))
+        before_sel = bool(b_before.value)
+
+        if before_sel:
+            return {
+                "ok": True,
+                "status": "already_selected",
+                "method": "com_uia_selection_item",
+                "tab_name": nm or aid,
+                "automation_id": aid,
+                "tab_index": tab_idx,
+                "tab_count": total_tabs,
+                "before_selected": True,
+                "after_selected": True,
+                "changed": False,
+                "tabs": all_tab_names[:20],
+            }
+
+        if dry_run:
+            return {
+                "ok": True,
+                "status": "dry_run",
+                "method": "com_uia_selection_item",
+                "tab_name": nm or aid,
+                "automation_id": aid,
+                "tab_index": tab_idx,
+                "tab_count": total_tabs,
+                "before_selected": False,
+                "after_selected": False,
+                "changed": False,
+                "tabs": all_tab_names[:20],
+            }
+
+        hr_sel = fn_sel(pat)
+        if hr_sel < 0:
+            return None
+        b_after = wintypes.BOOL(0)
+        fn_is_sel(pat, ctypes.byref(b_after))
+        after_sel = bool(b_after.value)
+        return {
+            "ok": True,
+            "status": "selected",
+            "method": "com_uia_selection_item",
+            "tab_name": nm or aid,
+            "automation_id": aid,
+            "tab_index": tab_idx,
+            "tab_count": total_tabs,
+            "before_selected": False,
+            "after_selected": after_sel,
+            "changed": True,
+            "tabs": all_tab_names[:20],
+        }
+    except Exception as exc:
+        logger.debug("select_com_uia_tab_item failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
 
 
 def set_com_uia_slider_value(

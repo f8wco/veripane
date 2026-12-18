@@ -659,6 +659,25 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_rec.add_argument("--json", action="store_true", help="Output structured JSON summary")
 
+    p_val = sub.add_parser(
+        "validate",
+        help="Offline static preflight linter for VeriPane JSON playbooks (validates all 20 primitives, {{var}} placeholders, hardcoded secrets, and Tier-2/3 safety risks)",
+    )
+    p_val.add_argument("playbook", help="Path to JSON playbook file")
+    p_val.add_argument(
+        "--var",
+        action="append",
+        default=[],
+        metavar="KEY=VALUE",
+        help="Optional variable override for {{KEY}} placeholder validation",
+    )
+    p_val.add_argument(
+        "--strict",
+        action="store_true",
+        help="Treat Tier-2 safety warnings as errors (non-zero exit code)",
+    )
+    p_val.add_argument("--json", action="store_true", help="Output structured JSON lint report")
+
     p_mcp = sub.add_parser("mcp", help="Launch VeriPane MCP server (forwards remaining args)")
     p_mcp.add_argument("mcp_args", nargs=argparse.REMAINDER)
 
@@ -843,6 +862,34 @@ def main(argv: list[str] | None = None) -> int:
                 f"{res.redacted_event_count} Tier-3 redacted, {res.parameterized_secret_count} secrets parameterized) -> {res.output_path}"
             )
         return 0 if res.ok else 1
+
+    if args.cmd == "validate":
+        from veripane_brain.playbook_linter import validate_playbook_file
+
+        try:
+            cli_vars = parse_cli_vars(args.var)
+        except Exception as exc:
+            err = {"ok": False, "error_code": "invalid_var", "reason": str(exc)}
+            if args.json:
+                print(json.dumps(err, ensure_ascii=False, indent=2))
+            else:
+                print(f"VeriPane Validate [FAIL]: {exc}", file=sys.stderr)
+            return 1
+        rep = validate_playbook_file(args.playbook, cli_vars=cli_vars, strict=bool(args.strict))
+        if args.json:
+            print(json.dumps(rep, ensure_ascii=False, indent=2))
+        else:
+            mark = "PASS" if rep.get("ok") else "FAIL"
+            print(
+                f"VeriPane Validate [{mark}] ({rep.get('playbook', args.playbook)}, "
+                f"{rep.get('action_count', 0)} actions, semantic={int(round(rep.get('semantic_ratio', 0.0) * 100))}%, "
+                f"{rep.get('error_count', 0)} errors, {rep.get('warning_count', 0)} warnings, {rep.get('elapsed_ms', 0)} ms)"
+            )
+            for e in rep.get("errors", []):
+                print(f"  [ERROR] {e.get('code')}: {e.get('message')}")
+            for w in rep.get("warnings", []):
+                print(f"  [WARN]  {w.get('code')}: {w.get('message')}")
+        return 0 if rep.get("ok") else 1
 
     if args.cmd == "mcp":
         from veripane_brain.mcp_server import main as mcp_main

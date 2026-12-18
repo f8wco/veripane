@@ -72,6 +72,11 @@ from veripane_brain.slider_control import (
     execute_set_slider,
     parse_set_slider_spec,
 )
+from veripane_brain.tab_control import (
+    SelectTabSpec,
+    execute_select_tab,
+    parse_select_tab_spec,
+)
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.table_reader import (
     ReadTableSpec,
@@ -588,6 +593,17 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
                 "tolerance": {"type": "number", "minimum": 0, "maximum": 100, "default": 0.01},
                 "clamp": {"type": "boolean", "default": True},
+            },
+        },
+        {
+            "title": "SelectTabAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "select_tab"},
+                "target": {"type": "string", "default": "", "description": "Tab title or automation_id to switch to (optional if index is given)."},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0, "description": "Zero-based tab index (or match occurrence index when target is provided)."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
             },
         },
     ]
@@ -2201,6 +2217,7 @@ class VeriPanePluginRuntime:
             | ReadTableSpec
             | ContextMenuSpec
             | SetSliderSpec
+            | SelectTabSpec
             | LaunchAppSpec
             | CloseWindowSpec
             | ClickTextSpec
@@ -2224,6 +2241,7 @@ class VeriPanePluginRuntime:
                 "read_table",
                 "context_menu",
                 "set_slider",
+                "select_tab",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2255,6 +2273,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_context_menu_spec(raw, index=idx))
                     elif kind_s == "set_slider":
                         parsed_actions.append(parse_set_slider_spec(raw, index=idx))
+                    elif kind_s == "select_tab":
+                        parsed_actions.append(parse_select_tab_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -2492,6 +2512,7 @@ class VeriPanePluginRuntime:
             ReadTableSpec,
             ContextMenuSpec,
             SetSliderSpec,
+            SelectTabSpec,
             LaunchAppSpec,
             CloseWindowSpec,
             ClickTextSpec,
@@ -3337,6 +3358,64 @@ class VeriPanePluginRuntime:
                     top_error_code = sl_out.error_code
                     top_reason = sl_out.reason
                     if sl_out.blocked_by_emergency_stop or sl_out.status in (
+                        "denied",
+                        "confirmation_required",
+                    ):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                uia = None
+                continue
+
+            if isinstance(act, SelectTabSpec):
+                dispatched_count += 1
+                tb_out = await execute_select_tab(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                if tb_out.last_uia is not None:
+                    uia = tb_out.last_uia
+                step_rec_tab: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": tb_out.ok,
+                    "executed": tb_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": tb_out.blocked_by_emergency_stop,
+                    "tier": tb_out.tier,
+                    "rule_id": tb_out.rule_id,
+                    "message": tb_out.reason,
+                    "tab_result": tb_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"select_tab_{tb_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_tab)
+                if not tb_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if tb_out.status in ("denied", "confirmation_required")
+                        else "select_tab"
+                    )
+                    failed_tier = tb_out.tier
+                    failed_rule_id = tb_out.rule_id
+                    top_status = tb_out.status
+                    top_error_code = tb_out.error_code
+                    top_reason = tb_out.reason
+                    if tb_out.blocked_by_emergency_stop or tb_out.status in (
                         "denied",
                         "confirmation_required",
                     ):
@@ -4990,8 +5069,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 19 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 20 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

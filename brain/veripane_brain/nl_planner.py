@@ -9,6 +9,7 @@ on fixed trigger commands.
 from __future__ import annotations
 
 import ast
+from functools import lru_cache
 import re
 from dataclasses import dataclass, field
 from decimal import Decimal
@@ -27,7 +28,12 @@ class SubTaskSpec:
 _QUOTE_SPAN_RX = re.compile(r"「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"]*\"|'[^']*'")
 
 
+_QUOTE_OPEN_CHARS = ('「', '『', '“', '"', "'")
+
+
 def _mask_quotes(text: str) -> tuple[str, dict[str, str]]:
+    if not any(ch in text for ch in _QUOTE_OPEN_CHARS):
+        return (text, {})
     spans: dict[str, str] = {}
 
     def _repl(m: re.Match[str]) -> str:
@@ -39,6 +45,8 @@ def _mask_quotes(text: str) -> tuple[str, dict[str, str]]:
 
 
 def _unmask_quotes(text: str, spans: dict[str, str]) -> str:
+    if not spans:
+        return text
     out = text
     for k, v in spans.items():
         out = out.replace(k, v)
@@ -85,14 +93,29 @@ _ASR_HOMOPHONE_RULES: list[tuple[re.Pattern[str], str]] = [
 ]
 
 
+_ASR_HOMOPHONE_MAP = {
+    "技术本": "记事本", "纪事本": "记事本", "技式本": "记事本", "计时本": "记事本",
+    "记事版": "记事本", "既视本": "记事本",
+    "流览器": "浏览器", "刘览器": "浏览器", "浏覧器": "浏览器",
+    "记算器": "计算器", "计算起": "计算器", "计蒜器": "计算器",
+    "三项延收": "三项验收", "三项严收": "三项验收", "三件延收": "三项验收",
+    "血艳收": "写验收", "写艳收": "写验收", "写严收": "写验收",
+}
+_ASR_HOMOPHONE_COMBINED_RX = re.compile("|".join(re.escape(k) for k in _ASR_HOMOPHONE_MAP))
+_ASR_JI_TYPO_RX = re.compile(r"记事本(里|中)?机(一句|一下|一笔)")
+
+
 def normalize_asr_text(text: str) -> str:
     """Normalizes Traditional Chinese & common offline ASR homophones OUTSIDE quoted spans."""
     if not text:
         return ""
+    if text.isascii():
+        return text
     masked, spans = _mask_quotes(text)
     norm = masked.translate(_TRAD_TO_SIMP)
-    for rx, repl in _ASR_HOMOPHONE_RULES:
-        norm = rx.sub(repl, norm)
+    norm = _ASR_HOMOPHONE_COMBINED_RX.sub(lambda m: _ASR_HOMOPHONE_MAP[m.group(0)], norm)
+    if "机" in norm:
+        norm = _ASR_JI_TYPO_RX.sub(r"记事本\1记\2", norm)
     return _unmask_quotes(norm, spans)
 
 
@@ -107,12 +130,15 @@ _CN_BIG_UNITS: dict[str, int] = {"万": 10_000, "亿": 100_000_000}
 _CN_NUM_CHAR_CLASS = r"[零〇一二两三四五六七八九十百千万亿点]"
 
 
+_CN_FULLMATCH_RX = re.compile(rf"{_CN_NUM_CHAR_CLASS}+")
+
+
 def parse_chinese_number(token: str) -> str | None:
     """Converts a spoken Chinese numeral (e.g. '一百二十八', '二十五', '十二点五', '三百零五') to digits."""
     s = (token or "").strip()
     if not s:
         return None
-    if not re.fullmatch(rf"{_CN_NUM_CHAR_CLASS}+", s):
+    if not _CN_FULLMATCH_RX.fullmatch(s):
         return None
     # Avoid converting standalone conversational words like "一点"/"一下"/"两下" outside math
     if s in ("点",):
@@ -181,63 +207,78 @@ _SPOKEN_OP_PATTERNS: list[tuple[re.Pattern[str], str]] = [
 ]
 
 _CN_NUMBER_TOKEN_RX = re.compile(rf"(?<!\w)({_CN_NUM_CHAR_CLASS}+)(?!\w)")
+_MATH_SYMBOL_TRANS = str.maketrans({"×": "*", "÷": "/", "−": "-", "–": "-", "（": "(", "）": ")"})
+_SPOKEN_DIV_SHARE_RX = re.compile(
+    rf"({_CN_NUM_CHAR_CLASS}+|\d+(?:\.\d+)?)\s*(?:平均)?分成\s*({_CN_NUM_CHAR_CLASS}+|\d+(?:\.\d+)?)\s*份?"
+)
+_SPOKEN_BRACKET_RX = re.compile(r"括号([^括号]+?)括号")
+_SPOKEN_NEG_RX = re.compile(rf"负(?=\s*(?:\d|{_CN_NUM_CHAR_CLASS}))")
+_NUM_L_PAT = rf"(?:[\d\)]|{_CN_NUM_CHAR_CLASS})"
+_NUM_R_PAT = rf"(?:[\-\(\d]|{_CN_NUM_CHAR_CLASS}|负)"
+_SPOKEN_OP_BOUNDED: list[tuple[re.Pattern[str], str, bool]] = [
+    (
+        rx if sym in ("(", ")") else re.compile(rf"(?<={_NUM_L_PAT})\s*(?:{rx.pattern})\s*(?={_NUM_R_PAT})", re.IGNORECASE),
+        sym,
+        sym in ("(", ")"),
+    )
+    for rx, sym in _SPOKEN_OP_PATTERNS
+]
+_SPOKEN_EN_OP_HINT = ("plus", "minus", "times", "multiplied", "divided", "over")
+_OP_NEAR_CN_RX = re.compile(
+    rf"(?:(?<=[\+\-\*\/\(])({_CN_NUM_CHAR_CLASS}+)|({_CN_NUM_CHAR_CLASS}+)(?=[\+\-\*\/\)]))"
+)
+_MATH_EXPR_FULL_RX = re.compile(r"[0-9\.\+\-\*\/\(\)]+")
+_UNSUPPORTED_MATH_RX = re.compile(r"平方根|开方|sqrt|sin|cos|tan|log|\^", re.IGNORECASE)
+_MATH_CAND_RX = re.compile(
+    r"(?<!\d)-?\s*(?:\(?\s*-?\d+(?:\.\d+)?\s*\)?(?:\s*[\+\-\*\/]\s*\(?\s*-?\d+(?:\.\d+)?\s*\)?)+)"
+)
+_WS_STRIP_RX = re.compile(r"\s+")
+
+
+def _rep_cn_near_op(m: re.Match[str]) -> str:
+    tok = m.group(1) or m.group(2) or ""
+    val = parse_chinese_number(tok)
+    return val if val is not None else tok
+
+
+_HAS_ANY_NUM_RX = re.compile(rf"[\d{_CN_NUM_CHAR_CLASS[1:-1]}]")
+_MATH_OP_CHARS = ("+", "-", "*", "/", "(", ")")
 
 
 def normalize_spoken_math_text(clause: str) -> str:
     """Converts spoken Chinese/English arithmetic phrases into standard ASCII arithmetic."""
-    s = (
-        (clause or "")
-        .replace("×", "*")
-        .replace("÷", "/")
-        .replace("−", "-")
-        .replace("–", "-")
-        .replace("（", "(")
-        .replace("）", ")")
-    )
-    # Handle spoken word-problem division ("把200平均分成4份" / "200分成4份") -> "200/4"
-    s = re.sub(
-        rf"({_CN_NUM_CHAR_CLASS}+|\d+(?:\.\d+)?)\s*(?:平均)?分成\s*({_CN_NUM_CHAR_CLASS}+|\d+(?:\.\d+)?)\s*份?",
-        r"\1/\2",
-        s,
-    )
-    # Handle "括号...括号" spoken grouping: "括号3加5括号乘4" -> "(3+5)*4"
-    s = re.sub(r"括号([^括号]+?)括号", r"(\1)", s)
-    # Handle spoken unary negative: "负5" / "负十五" -> "-5" / "-十五"
-    s = re.sub(rf"负(?=\s*(?:\d|{_CN_NUM_CHAR_CLASS}))", "-", s)
+    s = (clause or "").translate(_MATH_SYMBOL_TRANS)
+    if s.isascii():
+        low_s = s.lower()
+        if any(w in low_s for w in _SPOKEN_EN_OP_HINT):
+            for rx, sym, is_paren in _SPOKEN_OP_BOUNDED:
+                if not is_paren:
+                    s = rx.sub(sym, s)
+        return s
 
-    # Convert spoken operators ONLY when adjacent to numbers (digits, parens, or Chinese numerals)
-    num_l = rf"(?:[\d\)]|{_CN_NUM_CHAR_CLASS})"
-    num_r = rf"(?:[\-\(\d]|{_CN_NUM_CHAR_CLASS}|负)"
-    for rx, sym in _SPOKEN_OP_PATTERNS:
-        if sym in ("(", ")"):
-            s = rx.sub(sym, s)
-        else:
-            s = re.sub(rf"(?<={num_l})\s*(?:{rx.pattern})\s*(?={num_r})", sym, s, flags=re.IGNORECASE)
+    if "分成" in s:
+        s = _SPOKEN_DIV_SHARE_RX.sub(r"\1/\2", s)
+    if "括号" in s:
+        s = _SPOKEN_BRACKET_RX.sub(r"(\1)", s)
+    if "负" in s:
+        s = _SPOKEN_NEG_RX.sub("-", s)
 
-    # Convert Chinese numerals adjacent to arithmetic operators (+ - * / ( ))
-    def _conv_cn(m: re.Match[str]) -> str:
-        tok = m.group(1)
-        val = parse_chinese_number(tok)
-        return val if val is not None else tok
+    for rx, sym, is_paren in _SPOKEN_OP_BOUNDED:
+        if is_paren and "括号" not in s:
+            continue
+        s = rx.sub(sym, s)
 
-    # Run twice to handle chains like "二十五+十七" and "三+五*四"
-    op_near_cn = re.compile(
-        rf"(?:(?<=[\+\-\*\/\(])({_CN_NUM_CHAR_CLASS}+)|({_CN_NUM_CHAR_CLASS}+)(?=[\+\-\*\/\)]))"
-    )
-    for _ in range(2):
-        def _rep_near(m: re.Match[str]) -> str:
-            tok = m.group(1) or m.group(2) or ""
-            val = parse_chinese_number(tok)
-            return val if val is not None else tok
-
-        s = op_near_cn.sub(_rep_near, s)
-
+    if any(op in s for op in _MATH_OP_CHARS):
+        # Run twice to handle chains like "二十五+十七" and "三+五*四"
+        s = _OP_NEAR_CN_RX.sub(_rep_cn_near_op, s)
+        s = _OP_NEAR_CN_RX.sub(_rep_cn_near_op, s)
     return s
 
 
+@lru_cache(maxsize=256)
 def eval_math_expression(expr: str) -> Decimal | None:
     """Safely evaluates an arithmetic expression with exact Decimal math via AST."""
-    if not expr or not re.fullmatch(r"[0-9\.\+\-\*\/\(\)]+", expr):
+    if not expr or not _MATH_EXPR_FULL_RX.fullmatch(expr):
         return None
     try:
         tree = ast.parse(expr, mode="eval")
@@ -273,24 +314,23 @@ def eval_math_expression(expr: str) -> Decimal | None:
         return None
 
 
-def extract_math_expression(clause: str) -> str | None:
+def extract_math_expression(clause: str, *, _already_normalized: bool = False) -> str | None:
     """Extracts a complete arithmetic expression (Arabic or spoken Chinese/English).
 
     Returns None when no valid arithmetic expression exists (NEVER substitutes a fake default!).
     """
-    raw = normalize_asr_text(clause)
-    if re.search(r"平方根|开方|sqrt|sin|cos|tan|log|\^", raw, re.IGNORECASE):
+    raw = clause if _already_normalized else normalize_asr_text(clause)
+    if not _HAS_ANY_NUM_RX.search(raw):
+        return None
+    if _UNSUPPORTED_MATH_RX.search(raw):
         return None
 
     normalized = normalize_spoken_math_text(raw)
-    candidates = re.findall(
-        r"(?<!\d)-?\s*(?:\(?\s*-?\d+(?:\.\d+)?\s*\)?(?:\s*[\+\-\*\/]\s*\(?\s*-?\d+(?:\.\d+)?\s*\)?)+)",
-        normalized,
-    )
+    candidates = _MATH_CAND_RX.findall(normalized)
     if not candidates:
         return None
     expr = max(candidates, key=len)
-    expr = re.sub(r"\s+", "", expr)
+    expr = _WS_STRIP_RX.sub("", expr)
     if eval_math_expression(expr) is None:
         return None
     return expr
@@ -357,36 +397,60 @@ def _looks_like_intent_clause(masked_clause: str) -> bool:
         or _SEARCH_VERB_RX.search(low)
         or _CALC_APP_RX.search(low)
         or _CALC_VERB_RX.search(low)
-        or extract_math_expression(masked_clause) is not None
+        or extract_math_expression(masked_clause, _already_normalized=True) is not None
         or _LOCAL_READONLY_HINT_RX.search(masked_clause)
     ):
         return True
     return False
 
 
+_COARSE_SPLIT_RX = re.compile(r"[；;。\n!！?？]+")
+_COMMA_SPLIT_RX = re.compile(r"[，,、]+")
+_TRANS_START_RX = re.compile(
+    r"^(?:再|然后|接着|顺便|顺手|顺带|并|同时|还有|另外|最后|哦对了|对了|用|打开|在|把|去|搜|查|算|记|写|and\b|then\b|also\b)",
+    re.IGNORECASE,
+)
+_Q_TOKEN_RX = re.compile(r"(__Q\d+__)")
+_NOTEPAD_BA_RX = re.compile(
+    r"把\s*(.+?)\s*(?:写入|写进|写到|记进|记到|存入|存进|存到|输入到|打进|打到|放到|放进)\s*(?:记事本|notepad|备忘录|文本文档)",
+    re.IGNORECASE,
+)
+_NOTEPAD_VERB_RX = re.compile(
+    r"(?:写入并读回|写入|写进|写下|写个|写一句|写句|写一段|写|输入|打一句|打字|记一下|记一句|记句|记一段|记下来|记一笔|记录一下|记录|留一句|留句|留段话|写个备忘|备忘一下|帮我记|给我记|随手记|jot\s+down|note\s+down|take\s+a\s+note|write|type)\s*(?:入|进|下|个|一句|句|一段|一下)?\s*(.+)$",
+    re.IGNORECASE,
+)
+_NOTEPAD_TRAIL_CN_RX = re.compile(r"(?:到|进|在)?\s*(?:记事本|notepad|备忘录|文本文档)(?:里|中)?\s*$", re.IGNORECASE)
+_NOTEPAD_TRAIL_EN_RX = re.compile(r"\s+in\s+notepad\s*$", re.IGNORECASE)
+_EDGE_BA_RX = re.compile(
+    r"把\s*(.+?)\s*(?:放|在|用|拿|去)?\s*(?:edge|浏览器|网页|必应|bing|百度|谷歌|google|网上|上网)?(?:里|中)?\s*(?:搜索|搜一下|搜搜|搜个|搜下|搜|查一下|查查|查询|查)",
+    re.IGNORECASE,
+)
+_EDGE_VERB_RX = re.compile(
+    r"(?:搜索|搜一下|搜搜|搜个|搜下|搜|查一下|查查|查询|查个|查下|瞅瞅|瞅一下|查|search(?:\s+for)?|look\s*up|google|bing)\s*(?:一下|下|个)?\s*(.+)$",
+    re.IGNORECASE,
+)
+_EDGE_TRAIL_EN_RX = re.compile(r"\s+(?:on|in|with|using)\s+(?:edge|bing|google|browser)\s*$", re.IGNORECASE)
+_CHA_SEARCH_RX = re.compile(r"查(?!看|收|验)")
+_CHA_NON_SEARCH_RX = re.compile(r"查看|检查|查收|查验")
+
+
 def _segment_masked_clauses(masked: str) -> list[str]:
     """Splits a quote-masked sentence into atomic intent clauses, even without commas/punctuation."""
     # 1. Strong sentence breaks
-    coarse = [c.strip() for c in re.split(r"[；;。\n!！?？]+", masked) if c.strip()]
+    coarse = [c.strip() for c in _COARSE_SPLIT_RX.split(masked) if c.strip()]
 
     # 2. Comma/pause splits when pieces express distinct intents or start with transitions
     medium: list[str] = []
     for chunk in coarse:
-        parts = [p.strip() for p in re.split(r"[，,、]+", chunk) if p.strip()]
+        parts = [p.strip() for p in _COMMA_SPLIT_RX.split(chunk) if p.strip()]
         if len(parts) <= 1:
             medium.append(chunk)
             continue
         cur = parts[0]
         for nxt in parts[1:]:
-            starts_trans = bool(
-                re.match(
-                    r"^(?:再|然后|接着|顺便|顺手|顺带|并|同时|还有|另外|最后|哦对了|对了|用|打开|在|把|去|搜|查|算|记|写|and\b|then\b|also\b)",
-                    nxt,
-                    re.IGNORECASE,
-                )
-            )
+            starts_trans = bool(_TRANS_START_RX.match(nxt))
             # Only merge pure filler prefixes ("呃那个", "哦对了", "麻烦帮我") into the next clause!
-            cur_is_pure_filler = not _looks_like_intent_clause(cur) and len(cur) <= 8
+            cur_is_pure_filler = len(cur) <= 8 and not _looks_like_intent_clause(cur)
             if cur_is_pure_filler:
                 cur = f"{cur} {nxt}".strip()
             elif starts_trans or (_looks_like_intent_clause(cur) and _looks_like_intent_clause(nxt)):
@@ -418,58 +482,40 @@ def _segment_masked_clauses(masked: str) -> list[str]:
 
 
 def _extract_notepad_content(mc: str, spans: dict[str, str]) -> str:
-    qm = re.search(r"(__Q\d+__)", mc)
-    if qm:
-        return _strip_outer_quotes(spans[qm.group(1)])
+    if spans:
+        qm = _Q_TOKEN_RX.search(mc)
+        if qm:
+            return _strip_outer_quotes(spans[qm.group(1)])
 
     full = _unmask_quotes(mc, spans)
-    # Inverted "把 <content> 写进/记到/存进/打进 记事本"
-    m_ba = re.search(
-        r"把\s*(.+?)\s*(?:写入|写进|写到|记进|记到|存入|存进|存到|输入到|打进|打到|放到|放进)\s*(?:记事本|notepad|备忘录|文本文档)",
-        full,
-        re.IGNORECASE,
-    )
+    m_ba = _NOTEPAD_BA_RX.search(full)
     if m_ba:
         return _clean_slot_text(m_ba.group(1))
 
-    # Direct verb extraction ("记事本里写一句 X", "记一下 X", "记一句 X", "随手记句 X", "写入 X", "打字 X", "jot down X")
-    m_verb = re.search(
-        r"(?:写入并读回|写入|写进|写下|写个|写一句|写句|写一段|写|输入|打一句|打字|记一下|记一句|记句|记一段|记下来|记一笔|记录一下|记录|留一句|留句|留段话|写个备忘|备忘一下|帮我记|给我记|随手记|jot\s+down|note\s+down|take\s+a\s+note|write|type)\s*(?:入|进|下|个|一句|句|一段|一下)?\s*(.+)$",
-        full,
-        re.IGNORECASE,
-    )
+    m_verb = _NOTEPAD_VERB_RX.search(full)
     if m_verb:
         cand = m_verb.group(1)
-        # Strip trailing "到记事本里" / "in notepad" if present
-        cand = re.sub(r"(?:到|进|在)?\s*(?:记事本|notepad|备忘录|文本文档)(?:里|中)?\s*$", "", cand, flags=re.IGNORECASE)
-        cand = re.sub(r"\s+in\s+notepad\s*$", "", cand, flags=re.IGNORECASE)
+        cand = _NOTEPAD_TRAIL_CN_RX.sub("", cand)
+        cand = _NOTEPAD_TRAIL_EN_RX.sub("", cand)
         return _clean_slot_text(cand)
     return ""
 
 
 def _extract_edge_query(mc: str, spans: dict[str, str]) -> str:
-    qm = re.search(r"(__Q\d+__)", mc)
-    if qm:
-        return _strip_outer_quotes(spans[qm.group(1)])
+    if spans:
+        qm = _Q_TOKEN_RX.search(mc)
+        if qm:
+            return _strip_outer_quotes(spans[qm.group(1)])
 
     full = _unmask_quotes(mc, spans)
-    # Inverted "把 <query> 用Edge/在浏览器里 搜一下"
-    m_ba = re.search(
-        r"把\s*(.+?)\s*(?:放|在|用|拿|去)?\s*(?:edge|浏览器|网页|必应|bing|百度|谷歌|google|网上|上网)?(?:里|中)?\s*(?:搜索|搜一下|搜搜|搜个|搜下|搜|查一下|查查|查询|查)",
-        full,
-        re.IGNORECASE,
-    )
+    m_ba = _EDGE_BA_RX.search(full)
     if m_ba:
         return _clean_slot_text(m_ba.group(1))
 
-    m_verb = re.search(
-        r"(?:搜索|搜一下|搜搜|搜个|搜下|搜|查一下|查查|查询|查个|查下|瞅瞅|瞅一下|查|search(?:\s+for)?|look\s*up|google|bing)\s*(?:一下|下|个)?\s*(.+)$",
-        full,
-        re.IGNORECASE,
-    )
+    m_verb = _EDGE_VERB_RX.search(full)
     if m_verb:
         cand = m_verb.group(1)
-        cand = re.sub(r"\s+(?:on|in|with|using)\s+(?:edge|bing|google|browser)\s*$", "", cand, flags=re.IGNORECASE)
+        cand = _EDGE_TRAIL_EN_RX.sub("", cand)
         return _clean_slot_text(cand)
     return ""
 
@@ -523,13 +569,13 @@ def parse_natural_goal(sentence: str) -> list[SubTaskSpec]:
         # 1. Explicit Edge/browser search OR implicit web search ("搜一下天气", "上网查查X", "google X")
         has_edge_app = bool(_EDGE_APP_RX.search(low_unquoted))
         has_search_verb = bool(_SEARCH_VERB_RX.search(low_unquoted)) or (
-            has_edge_app and bool(re.search(r"查(?!看|收|验)", mc_clean))
+            has_edge_app and bool(_CHA_SEARCH_RX.search(mc_clean))
         )
         is_implicit_web_search = (
             has_search_verb
             and not _NOTEPAD_APP_RX.search(mc_clean)
             and not _CALC_APP_RX.search(low_unquoted)
-            and not re.search(r"查看|检查|查收|查验", mc_clean)
+            and not _CHA_NON_SEARCH_RX.search(mc_clean)
         )
         if (has_edge_app and has_search_verb) or is_implicit_web_search:
             query = _extract_edge_query(mc_clean, spans)
@@ -555,7 +601,7 @@ def parse_natural_goal(sentence: str) -> list[SubTaskSpec]:
         # 3. Explicit Calculator OR spoken/written arithmetic expression ("算一下二十五加十七", "128乘64等于多少")
         has_calc_app = bool(_CALC_APP_RX.search(low_unquoted))
         has_calc_verb = bool(_CALC_VERB_RX.search(low_unquoted))
-        expr = extract_math_expression(mc_clean)
+        expr = extract_math_expression(mc_clean, _already_normalized=True)
         if has_calc_app or (has_calc_verb and expr is not None) or (expr is not None and len(mc_clean) <= 28):
             if expr is not None:
                 specs.append(SubTaskSpec(kind="calculator_eval", raw_goal=full_clause, params={"expr": expr}))
