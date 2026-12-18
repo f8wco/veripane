@@ -10697,3 +10697,298 @@ async def execute_read_printer_status(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 62nd Zero-Coordinate Semantic Primitive: `kind: "read_accessibility_settings"`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadAccessibilitySettingsSpec:
+    """Zero-screenshot, zero-PII Windows accessibility, keyboard-assist & text-scale sentinel."""
+
+    expect_screen_reader_active: bool | None = None
+    expect_high_contrast_active: bool | None = None
+    expect_sticky_keys_enabled: bool | None = None
+    expect_filter_keys_enabled: bool | None = None
+    expect_keyboard_assist_active: bool | None = None
+    expect_magnifier_running: bool | None = None
+    expect_max_text_scale_percent: int | None = None
+    expect_min_text_scale_percent: int | None = None
+
+
+@dataclass
+class ReadAccessibilitySettingsOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    screen_reader_active: bool = False
+    high_contrast_active: bool = False
+    sticky_keys_enabled: bool = False
+    filter_keys_enabled: bool = False
+    toggle_keys_enabled: bool = False
+    mouse_keys_enabled: bool = False
+    keyboard_assist_active: bool = False
+    show_sounds_enabled: bool = False
+    reduced_motion: bool = False
+    caret_width_px: int = 1
+    text_scale_percent: int = 100
+    cursor_size_level: int = 1
+    magnifier_running: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "screen_reader_active": self.screen_reader_active,
+            "high_contrast_active": self.high_contrast_active,
+            "sticky_keys_enabled": self.sticky_keys_enabled,
+            "filter_keys_enabled": self.filter_keys_enabled,
+            "toggle_keys_enabled": self.toggle_keys_enabled,
+            "mouse_keys_enabled": self.mouse_keys_enabled,
+            "keyboard_assist_active": self.keyboard_assist_active,
+            "show_sounds_enabled": self.show_sounds_enabled,
+            "reduced_motion": self.reduced_motion,
+            "caret_width_px": self.caret_width_px,
+            "text_scale_percent": self.text_scale_percent,
+            "cursor_size_level": self.cursor_size_level,
+            "magnifier_running": self.magnifier_running,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_ACCESSIBILITY_SETTINGS_ALLOWED = frozenset(
+    {
+        "kind",
+        "expect_screen_reader_active",
+        "expect_high_contrast_active",
+        "expect_sticky_keys_enabled",
+        "expect_filter_keys_enabled",
+        "expect_keyboard_assist_active",
+        "expect_magnifier_running",
+        "expect_max_text_scale_percent",
+        "expect_min_text_scale_percent",
+    }
+)
+
+
+def parse_read_accessibility_settings_spec(
+    raw: dict[str, Any], *, index: int = 0
+) -> ReadAccessibilitySettingsSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if raw.get("kind") != "read_accessibility_settings":
+        raise ValueError(
+            f"Validation failed at '{prefix}.kind': expected 'read_accessibility_settings'"
+        )
+    extra = sorted(set(raw.keys()) - _READ_ACCESSIBILITY_SETTINGS_ALLOWED)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    opt_bools: dict[str, bool | None] = {}
+    for bk in (
+        "expect_screen_reader_active",
+        "expect_high_contrast_active",
+        "expect_sticky_keys_enabled",
+        "expect_filter_keys_enabled",
+        "expect_keyboard_assist_active",
+        "expect_magnifier_running",
+    ):
+        bv = raw.get(bk)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
+        opt_bools[bk] = bv
+
+    def _opt_int(key: str, lo: int, hi: int) -> int | None:
+        v = raw.get(key)
+        if v is None:
+            return None
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
+        return int(v)
+
+    min_ts = _opt_int("expect_min_text_scale_percent", 100, 225)
+    max_ts = _opt_int("expect_max_text_scale_percent", 100, 225)
+    if min_ts is not None and max_ts is not None and min_ts > max_ts:
+        raise ValueError(
+            f"Validation failed at '{prefix}': expect_min_text_scale_percent ({min_ts}) > expect_max_text_scale_percent ({max_ts})"
+        )
+
+    return ReadAccessibilitySettingsSpec(
+        expect_screen_reader_active=opt_bools["expect_screen_reader_active"],
+        expect_high_contrast_active=opt_bools["expect_high_contrast_active"],
+        expect_sticky_keys_enabled=opt_bools["expect_sticky_keys_enabled"],
+        expect_filter_keys_enabled=opt_bools["expect_filter_keys_enabled"],
+        expect_keyboard_assist_active=opt_bools["expect_keyboard_assist_active"],
+        expect_magnifier_running=opt_bools["expect_magnifier_running"],
+        expect_max_text_scale_percent=max_ts,
+        expect_min_text_scale_percent=min_ts,
+    )
+
+
+def _default_native_accessibility_settings() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_accessibility_settings
+
+        return read_win32_accessibility_settings()
+    except Exception:
+        return None
+
+
+async def execute_read_accessibility_settings(
+    spec: ReadAccessibilitySettingsSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_accessibility_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadAccessibilitySettingsOutcome:
+    """Zero-screenshot, zero-PII Windows accessibility, keyboard-assist & text-scale sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadAccessibilitySettingsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_accessibility_settings: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadAccessibilitySettingsOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_accessibility_settings blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_accessibility_fn
+        if native_accessibility_fn is not None
+        else _default_native_accessibility_settings
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadAccessibilitySettingsOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="accessibility_settings_unavailable",
+            reason=f"read_accessibility_settings: Windows accessibility API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    sr = bool(raw.get("screen_reader_active", False))
+    hc = bool(raw.get("high_contrast_active", False))
+    sk = bool(raw.get("sticky_keys_enabled", False))
+    fk = bool(raw.get("filter_keys_enabled", False))
+    tk = bool(raw.get("toggle_keys_enabled", False))
+    mk = bool(raw.get("mouse_keys_enabled", False))
+    ka = bool(raw.get("keyboard_assist_active", sk or fk or tk or mk))
+    ss = bool(raw.get("show_sounds_enabled", False))
+    rm = bool(raw.get("reduced_motion", False))
+    cw = max(1, int(raw.get("caret_width_px") or 1))
+    ts = max(100, min(225, int(raw.get("text_scale_percent") or 100)))
+    cs = max(1, min(15, int(raw.get("cursor_size_level") or 1)))
+    mag = bool(raw.get("magnifier_running", False))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "screen_reader_active": sr,
+        "high_contrast_active": hc,
+        "sticky_keys_enabled": sk,
+        "filter_keys_enabled": fk,
+        "toggle_keys_enabled": tk,
+        "mouse_keys_enabled": mk,
+        "keyboard_assist_active": ka,
+        "show_sounds_enabled": ss,
+        "reduced_motion": rm,
+        "caret_width_px": cw,
+        "text_scale_percent": ts,
+        "cursor_size_level": cs,
+        "magnifier_running": mag,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    bool_checks = (
+        (spec.expect_screen_reader_active, sr, "screen_reader_active", "accessibility_screen_reader_mismatch"),
+        (spec.expect_high_contrast_active, hc, "high_contrast_active", "accessibility_high_contrast_mismatch"),
+        (spec.expect_sticky_keys_enabled, sk, "sticky_keys_enabled", "accessibility_sticky_keys_mismatch"),
+        (spec.expect_filter_keys_enabled, fk, "filter_keys_enabled", "accessibility_filter_keys_mismatch"),
+        (spec.expect_keyboard_assist_active, ka, "keyboard_assist_active", "accessibility_keyboard_assist_mismatch"),
+        (spec.expect_magnifier_running, mag, "magnifier_running", "accessibility_magnifier_mismatch"),
+    )
+    for exp_v, got_v, fname, err_code in bool_checks:
+        if exp_v is not None and got_v != exp_v:
+            return ReadAccessibilitySettingsOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=f"read_accessibility_settings expected {fname}={exp_v}, got {got_v} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    if spec.expect_min_text_scale_percent is not None and ts < spec.expect_min_text_scale_percent:
+        return ReadAccessibilitySettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="accessibility_text_scale_below_min",
+            reason=f"read_accessibility_settings expected text_scale_percent >= {spec.expect_min_text_scale_percent}%, got {ts}% ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_max_text_scale_percent is not None and ts > spec.expect_max_text_scale_percent:
+        return ReadAccessibilitySettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="accessibility_text_scale_above_max",
+            reason=f"read_accessibility_settings expected text_scale_percent <= {spec.expect_max_text_scale_percent}%, got {ts}% ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadAccessibilitySettingsOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_accessibility_settings: text_scale={ts}%, hc={hc}, screen_reader={sr}, "
+            f"kbd_assist={ka} (sticky={sk}, filter={fk}), mag={mag} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

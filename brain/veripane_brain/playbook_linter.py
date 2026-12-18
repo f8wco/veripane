@@ -36,6 +36,7 @@ from veripane_brain.control_invoke import (
     parse_set_value_spec,
 )
 from veripane_brain.control_state import (
+    parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
     parse_read_audio_state_spec,
@@ -158,6 +159,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_virtual_desktop": parse_read_virtual_desktop_spec,
     "read_notification_dnd": parse_read_notification_dnd_spec,
     "read_printer_status": parse_read_printer_status_spec,
+    "read_accessibility_settings": parse_read_accessibility_settings_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,

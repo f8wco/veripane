@@ -6789,73 +6789,124 @@ class _MIB_IFROW(ctypes.Structure):
 
 
 _VPN_DESCR_HINTS = ("wintun", "wireguard", "tailscale", "openvpn", "tap-windows", "vpn", "tun", "zerotier", "clash", "mihomo")
+_VPN_DESCR_HINTS_BYTES = tuple(h.encode("ascii") for h in _VPN_DESCR_HINTS)
+_NET_DLL_LOCK = threading.Lock()
+_NET_DLLS: tuple[Any, Any] | None = None
+_NET_TLS = threading.local()
+_MIB_ROW_SZ = ctypes.sizeof(_MIB_IFROW)
+_MIB_U32 = struct.Struct("<I").unpack_from
+_MIB_OFF_TYPE = _MIB_IFROW.dwType.offset
+_MIB_OFF_SPD = _MIB_IFROW.dwSpeed.offset
+_MIB_OFF_OPER = _MIB_IFROW.dwOperStatus.offset
+_MIB_OFF_IN = _MIB_IFROW.dwInOctets.offset
+_MIB_OFF_OUT = _MIB_IFROW.dwOutOctets.offset
+_MIB_OFF_DLEN = _MIB_IFROW.dwDescrLen.offset
+_MIB_OFF_BDESCR = _MIB_IFROW.bDescr.offset
+
+
+def _get_net_dlls() -> tuple[Any, Any]:
+    global _NET_DLLS
+    if _NET_DLLS is not None:
+        return _NET_DLLS
+    with _NET_DLL_LOCK:
+        if _NET_DLLS is not None:
+            return _NET_DLLS
+        wininet = ctypes.WinDLL("wininet", use_last_error=True)
+        wininet.InternetGetConnectedState.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD]
+        wininet.InternetGetConnectedState.restype = wintypes.BOOL
+        iphlp = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        iphlp.GetIfTable.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
+        iphlp.GetIfTable.restype = wintypes.DWORD
+        _NET_DLLS = (wininet, iphlp)
+        return _NET_DLLS
 
 
 def read_win32_network_state() -> dict[str, Any] | None:
     """Zero-screenshot, zero-outbound-packet Windows network connectivity & interface telemetry reader.
 
-    Uses only Microsoft-signed `iphlpapi.dll` (`GetIfTable`), `wininet.dll` (`InternetGetConnectedState`),
-    and `winreg` (`ProxyEnable` boolean only). Strictly privacy-safe: never transmits packets and never
-    returns IP addresses, MAC addresses, Wi-Fi SSIDs, proxy server URLs, or credentials.
+    Uses pre-bound Microsoft-signed `iphlpapi.dll` (single-call TLS `GetIfTable` + direct `memoryview`
+    `struct.unpack_from`), `wininet.dll` (`InternetGetConnectedState`), and `winreg` (`ProxyEnable`
+    boolean only). Strictly privacy-safe: never transmits packets and never returns IP addresses,
+    MAC addresses, Wi-Fi SSIDs, proxy server URLs, or credentials.
     """
     if not IS_WINDOWS:
         return None
     try:
         import winreg
 
-        wininet = ctypes.WinDLL("wininet", use_last_error=True)
-        wininet.InternetGetConnectedState.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD]
-        wininet.InternetGetConnectedState.restype = wintypes.BOOL
+        wininet, iphlp = _get_net_dlls()
+        st = getattr(_NET_TLS, "state", None)
+        if st is None:
+            buf = ctypes.create_string_buffer(65536)
+            sz = wintypes.DWORD(65536)
+            flags = wintypes.DWORD(0)
+            st = [buf, sz, ctypes.byref(sz), flags, ctypes.byref(flags)]
+            _NET_TLS.state = st
+        buf, sz, p_sz, flags, p_flags = st
 
-        flags = wintypes.DWORD(0)
-        is_online = bool(wininet.InternetGetConnectedState(ctypes.byref(flags), 0))
+        flags.value = 0
+        is_online = bool(wininet.InternetGetConnectedState(p_flags, 0))
         fval = int(flags.value)
         via_modem = bool(fval & 0x01)
         via_lan = bool(fval & 0x02)
         via_proxy_flag = bool(fval & 0x04)
         is_offline_mode = bool(fval & 0x20)
 
-        iphlp = ctypes.WinDLL("iphlpapi", use_last_error=True)
-        iphlp.GetIfTable.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
-        iphlp.GetIfTable.restype = wintypes.DWORD
-
         active_count = 0
         types_seen: set[str] = set()
         max_speed_bps = 0
         has_traffic = False
 
-        sz = wintypes.DWORD(0)
-        iphlp.GetIfTable(None, ctypes.byref(sz), False)
-        if sz.value >= 4:
-            buf = ctypes.create_string_buffer(sz.value)
-            if int(iphlp.GetIfTable(buf, ctypes.byref(sz), False)) == 0:
-                num = int(ctypes.c_uint32.from_buffer(buf, 0).value)
-                row_sz = ctypes.sizeof(_MIB_IFROW)
-                max_rows = min(num, max(0, (sz.value - 4) // row_sz))
-                for i in range(max_rows):
-                    row = _MIB_IFROW.from_buffer(buf, 4 + i * row_sz)
-                    # IF_OPER_STATUS_CONNECTED (4) or IF_OPER_STATUS_OPERATIONAL (5); exclude loopback (24)
-                    if row.dwOperStatus not in (4, 5) or row.dwType == 24:
-                        continue
-                    active_count += 1
-                    dlen = min(256, int(row.dwDescrLen))
-                    descr_low = bytes(row.bDescr[:dlen]).split(b"\x00", 1)[0].decode("utf-8", errors="ignore").lower()
-                    if any(h in descr_low for h in _VPN_DESCR_HINTS):
-                        itype = "vpn"
-                    elif row.dwType == 71:
-                        itype = "wifi"
-                    elif row.dwType == 6:
-                        itype = "ethernet"
-                    elif row.dwType in (53, 131):
-                        itype = "virtual"
-                    else:
-                        itype = "other"
-                    types_seen.add(itype)
-                    spd = int(row.dwSpeed)
-                    if 0 < spd < 0xFFFFFFFF and spd > max_speed_bps:
-                        max_speed_bps = spd
-                    if (int(row.dwInOctets) + int(row.dwOutOctets)) > 0:
-                        has_traffic = True
+        sz.value = len(buf)
+        rc = int(iphlp.GetIfTable(buf, p_sz, False))
+        if rc == 122 and sz.value > len(buf):  # ERROR_INSUFFICIENT_BUFFER
+            buf = ctypes.create_string_buffer(sz.value + 4096)
+            st[0] = buf
+            sz.value = len(buf)
+            rc = int(iphlp.GetIfTable(buf, p_sz, False))
+        if rc == 0 and sz.value >= 4:
+            mv = memoryview(buf)
+            u32 = _MIB_U32
+            row_sz = _MIB_ROW_SZ
+            off_oper = _MIB_OFF_OPER
+            off_type = _MIB_OFF_TYPE
+            off_dlen = _MIB_OFF_DLEN
+            off_bdescr = _MIB_OFF_BDESCR
+            off_spd = _MIB_OFF_SPD
+            off_in = _MIB_OFF_IN
+            off_out = _MIB_OFF_OUT
+            vpn_hints = _VPN_DESCR_HINTS_BYTES
+
+            num = u32(mv, 0)[0]
+            max_rows = min(num, max(0, (sz.value - 4) // row_sz))
+            for i in range(max_rows):
+                base = 4 + i * row_sz
+                # IF_OPER_STATUS_CONNECTED (4) or IF_OPER_STATUS_OPERATIONAL (5); exclude loopback (24)
+                oper = u32(mv, base + off_oper)[0]
+                if oper != 4 and oper != 5:
+                    continue
+                dtype = u32(mv, base + off_type)[0]
+                if dtype == 24:
+                    continue
+                active_count += 1
+                dlen = min(256, u32(mv, base + off_dlen)[0])
+                raw_d = mv[base + off_bdescr : base + off_bdescr + dlen].tobytes().split(b"\x00", 1)[0].lower()
+                if any(h in raw_d for h in vpn_hints):
+                    itype = "vpn"
+                elif dtype == 71:
+                    itype = "wifi"
+                elif dtype == 6:
+                    itype = "ethernet"
+                elif dtype == 53 or dtype == 131:
+                    itype = "virtual"
+                else:
+                    itype = "other"
+                types_seen.add(itype)
+                spd = u32(mv, base + off_spd)[0]
+                if 0 < spd < 0xFFFFFFFF and spd > max_speed_bps:
+                    max_speed_bps = spd
+                if not has_traffic and (u32(mv, base + off_in)[0] or u32(mv, base + off_out)[0]):
+                    has_traffic = True
 
         proxy_enabled = False
         try:
@@ -9883,23 +9934,20 @@ _DRIVE_TYPE_NAMES: dict[int, str] = {
     5: "cdrom",
     6: "ramdisk",
 }
+_DRIVE_LETTERS: tuple[str, ...] = tuple(f"{chr(65 + i)}:" for i in range(26))
+_DRIVE_ROOTS: tuple[str, ...] = tuple(f"{chr(65 + i)}:\\" for i in range(26))
+_DISK_DLL_LOCK = threading.Lock()
+_DISK_K32: Any = None
+_DISK_TLS = threading.local()
 
 
-def read_win32_disk_space(
-    *,
-    drive: str = "",
-    include_removable: bool = False,
-    include_network: bool = False,
-) -> dict[str, Any] | None:
-    """Zero-screenshot, zero-subprocess Windows logical disk space inspector (`kernel32.dll`).
-
-    Uses only Microsoft-signed `kernel32.dll` (`GetLogicalDrives`, `GetDriveTypeW`,
-    `GetDiskFreeSpaceExW`, thread-local `SetThreadErrorMode`). Never queries volume labels,
-    serial numbers, UNC share paths, or user directory names.
-    """
-    if not IS_WINDOWS:
-        return None
-    try:
+def _get_disk_k32() -> Any:
+    global _DISK_K32
+    if _DISK_K32 is not None:
+        return _DISK_K32
+    with _DISK_DLL_LOCK:
+        if _DISK_K32 is not None:
+            return _DISK_K32
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.GetLogicalDrives.argtypes = []
         k32.GetLogicalDrives.restype = wintypes.DWORD
@@ -9914,53 +9962,76 @@ def read_win32_disk_space(
         k32.GetDiskFreeSpaceExW.restype = wintypes.BOOL
         k32.SetThreadErrorMode.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
         k32.SetThreadErrorMode.restype = wintypes.BOOL
+        _DISK_K32 = k32
+        return _DISK_K32
 
+
+def read_win32_disk_space(
+    *,
+    drive: str = "",
+    include_removable: bool = False,
+    include_network: bool = False,
+) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-subprocess Windows logical disk space inspector (`kernel32.dll`).
+
+    Uses pre-bound Microsoft-signed `kernel32.dll` (`GetLogicalDrives`, `GetDriveTypeW`,
+    `GetDiskFreeSpaceExW`, thread-local `SetThreadErrorMode`) with TLS scratch buffers and
+    lowest-set-bit drive enumeration. Never queries volume labels, serial numbers, UNC share
+    paths, or user directory names.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        k32 = _get_disk_k32()
         mask = int(k32.GetLogicalDrives())
         if mask == 0:
             return None
 
-        target_letter = ""
+        target_bit = -1
         if drive:
             d_clean = drive.strip().upper().rstrip("\\/:")
             if len(d_clean) == 1 and "A" <= d_clean <= "Z":
-                target_letter = d_clean
+                target_bit = ord(d_clean) - 65
             else:
                 return None
 
-        old_mode = wintypes.DWORD(0)
-        mode_set = bool(k32.SetThreadErrorMode(0x0001, ctypes.byref(old_mode)))  # SEM_FAILCRITICALERRORS
+        st = getattr(_DISK_TLS, "bufs", None)
+        if st is None:
+            om = wintypes.DWORD(0)
+            dm = wintypes.DWORD(0)
+            av = ctypes.c_uint64(0)
+            to = ctypes.c_uint64(0)
+            fr = ctypes.c_uint64(0)
+            st = (om, ctypes.byref(om), ctypes.byref(dm), av, ctypes.byref(av), to, ctypes.byref(to), fr, ctypes.byref(fr))
+            _DISK_TLS.bufs = st
+        old_mode, p_om, p_dm, avail_b, p_av, total_b, p_to, free_b, p_fr = st
+
+        old_mode.value = 0
+        mode_set = bool(k32.SetThreadErrorMode(0x0001, p_om))  # SEM_FAILCRITICALERRORS
         drives_out: list[dict[str, Any]] = []
         _GIB = float(1024 ** 3)
+        get_dtype = k32.GetDriveTypeW
+        get_free = k32.GetDiskFreeSpaceExW
+        bit_m = (mask & (1 << target_bit)) if target_bit >= 0 else mask
         try:
-            for bit in range(26):
-                if not (mask & (1 << bit)):
-                    continue
-                letter = chr(ord("A") + bit)
-                if target_letter and letter != target_letter:
-                    continue
-                root = f"{letter}:\\"
-                dtype_code = int(k32.GetDriveTypeW(root))
-                dtype = _DRIVE_TYPE_NAMES.get(dtype_code, "other")
-                if not target_letter:
-                    if dtype in ("removable", "cdrom") and not include_removable:
+            while bit_m:
+                lsb = bit_m & -bit_m
+                bit = lsb.bit_length() - 1
+                bit_m ^= lsb
+                root = _DRIVE_ROOTS[bit]
+                dtype = _DRIVE_TYPE_NAMES.get(int(get_dtype(root)), "other")
+                if target_bit < 0:
+                    if (dtype == "removable" or dtype == "cdrom") and not include_removable:
                         continue
                     if dtype == "network" and not include_network:
                         continue
                     if dtype == "other":
                         continue
 
-                avail_b = ctypes.c_uint64(0)
-                total_b = ctypes.c_uint64(0)
-                free_b = ctypes.c_uint64(0)
-                ok = bool(
-                    k32.GetDiskFreeSpaceExW(
-                        root,
-                        ctypes.byref(avail_b),
-                        ctypes.byref(total_b),
-                        ctypes.byref(free_b),
-                    )
-                )
-                if not ok or total_b.value == 0:
+                avail_b.value = 0
+                total_b.value = 0
+                free_b.value = 0
+                if not get_free(root, p_av, p_to, p_fr) or total_b.value == 0:
                     continue
                 tot_v = float(total_b.value)
                 avail_v = float(avail_b.value)
@@ -9969,7 +10040,7 @@ def read_win32_disk_space(
                 used_pct = round(max(0.0, 100.0 - free_pct), 2)
                 drives_out.append(
                     {
-                        "drive": f"{letter}:",
+                        "drive": _DRIVE_LETTERS[bit],
                         "drive_type": dtype,
                         "total_gb": round(tot_v / _GIB, 2),
                         "free_gb": round(avail_v / _GIB, 2),
@@ -9980,7 +10051,7 @@ def read_win32_disk_space(
                 )
         finally:
             if mode_set:
-                k32.SetThreadErrorMode(old_mode.value, ctypes.byref(wintypes.DWORD(0)))
+                k32.SetThreadErrorMode(old_mode.value, p_dm)
 
         tot_sum = round(sum(d["total_gb"] for d in drives_out), 2)
         free_sum = round(sum(d["free_gb"] for d in drives_out), 2)
@@ -11617,4 +11688,135 @@ def read_win32_printer_status(*, max_printers: int = 20) -> dict[str, Any] | Non
         }
     except Exception as exc:
         logger.debug("read_win32_printer_status failed: %s", exc)
+        return None
+
+
+class _STICKYKEYS(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD)]
+
+
+class _FILTERKEYS(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("dwFlags", wintypes.DWORD),
+        ("iWaitMSec", wintypes.DWORD),
+        ("iDelayMSec", wintypes.DWORD),
+        ("iRepeatMSec", wintypes.DWORD),
+        ("iBounceMSec", wintypes.DWORD),
+    ]
+
+
+class _TOGGLEKEYS(ctypes.Structure):
+    _fields_ = [("cbSize", wintypes.UINT), ("dwFlags", wintypes.DWORD)]
+
+
+class _MOUSEKEYS(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("dwFlags", wintypes.DWORD),
+        ("iMaxSpeed", wintypes.DWORD),
+        ("iTimeToMaxSpeed", wintypes.DWORD),
+        ("iCtrlSpeed", wintypes.DWORD),
+        ("dwReserved1", wintypes.DWORD),
+        ("dwReserved2", wintypes.DWORD),
+    ]
+
+
+def read_win32_accessibility_settings() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows accessibility, keyboard-assist & text-scale sentinel.
+
+    Uses only Microsoft-signed `user32.dll` (`SystemParametersInfoW`) and stdlib `winreg`
+    (`Accessibility\\TextScaleFactor`, `CursorSize`, `ScreenMagnifier\\RunningState`).
+    Exposes zero user account names, custom scheme paths, or screen-reader text buffers.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.SystemParametersInfoW.argtypes = [
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        u32.SystemParametersInfoW.restype = wintypes.BOOL
+        spi = u32.SystemParametersInfoW
+
+        sk = _STICKYKEYS(cbSize=ctypes.sizeof(_STICKYKEYS))
+        sticky_on = bool(spi(0x003A, sk.cbSize, ctypes.byref(sk), 0) and (sk.dwFlags & 0x01))
+
+        fk = _FILTERKEYS(cbSize=ctypes.sizeof(_FILTERKEYS))
+        filter_on = bool(spi(0x0032, fk.cbSize, ctypes.byref(fk), 0) and (fk.dwFlags & 0x01))
+
+        tk = _TOGGLEKEYS(cbSize=ctypes.sizeof(_TOGGLEKEYS))
+        toggle_on = bool(spi(0x0034, tk.cbSize, ctypes.byref(tk), 0) and (tk.dwFlags & 0x01))
+
+        mk = _MOUSEKEYS(cbSize=ctypes.sizeof(_MOUSEKEYS))
+        mouse_on = bool(spi(0x0036, mk.cbSize, ctypes.byref(mk), 0) and (mk.dwFlags & 0x01))
+
+        hc = _HIGHCONTRASTW(cbSize=ctypes.sizeof(_HIGHCONTRASTW))
+        hc_on = bool(spi(0x0042, hc.cbSize, ctypes.byref(hc), 0) and (hc.dwFlags & 0x01))
+
+        sr = wintypes.BOOL(0)
+        screen_reader = bool(spi(0x0046, 0, ctypes.byref(sr), 0) and sr.value)
+
+        ss = wintypes.BOOL(0)
+        show_sounds = bool(spi(0x0038, 0, ctypes.byref(ss), 0) and ss.value)
+
+        cw = wintypes.DWORD(1)
+        caret_w = int(cw.value) if spi(0x2006, 0, ctypes.byref(cw), 0) else 1
+
+        anim = wintypes.BOOL(1)
+        reduced_motion = bool(spi(0x1042, 0, ctypes.byref(anim), 0) and not anim.value)
+
+        text_scale = 100
+        cursor_size = 1
+        magnifier_running = False
+        try:
+            import winreg
+
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Accessibility"
+                ) as k:
+                    try:
+                        ts_val = int(winreg.QueryValueEx(k, "TextScaleFactor")[0])
+                        text_scale = max(100, min(225, ts_val))
+                    except OSError:
+                        pass
+                    try:
+                        cs_val = int(winreg.QueryValueEx(k, "CursorSize")[0])
+                        cursor_size = max(1, min(15, cs_val))
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_CURRENT_USER, r"Software\Microsoft\ScreenMagnifier"
+                ) as k:
+                    magnifier_running = bool(int(winreg.QueryValueEx(k, "RunningState")[0]))
+            except OSError:
+                pass
+        except Exception:
+            pass
+
+        kbd_assist_active = sticky_on or filter_on or toggle_on or mouse_on
+        return {
+            "screen_reader_active": screen_reader,
+            "high_contrast_active": hc_on,
+            "sticky_keys_enabled": sticky_on,
+            "filter_keys_enabled": filter_on,
+            "toggle_keys_enabled": toggle_on,
+            "mouse_keys_enabled": mouse_on,
+            "keyboard_assist_active": kbd_assist_active,
+            "show_sounds_enabled": show_sounds,
+            "reduced_motion": reduced_motion,
+            "caret_width_px": max(1, caret_w),
+            "text_scale_percent": text_scale,
+            "cursor_size_level": cursor_size,
+            "magnifier_running": magnifier_running,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_accessibility_settings failed: %s", exc)
         return None
