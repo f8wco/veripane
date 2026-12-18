@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import bisect
 import ctypes
 import logging
 import re
@@ -10558,53 +10559,86 @@ _ZORDER_INTERNAL_TITLES = (
 
 
 def _rect_union_area(rects: list[tuple[int, int, int, int]]) -> int:
-    """Computes exact 2D union area of axis-aligned rectangles `(x1, y1, x2, y2)` via vertical sweep."""
-    if not rects:
+    """Computes exact 2D union area of axis-aligned rectangles `(x1, y1, x2, y2)` via O(N log N) sweep-line."""
+    n = len(rects)
+    if n == 0:
         return 0
-    if len(rects) == 1:
+    if n == 1:
         x1, y1, x2, y2 = rects[0]
-        return max(0, x2 - x1) * max(0, y2 - y1)
-    xs = sorted({x for r in rects for x in (r[0], r[2])})
+        return (x2 - x1) * (y2 - y1) if (x2 > x1 and y2 > y1) else 0
+    if n == 2:
+        ax1, ay1, ax2, ay2 = rects[0]
+        bx1, by1, bx2, by2 = rects[1]
+        a = (ax2 - ax1) * (ay2 - ay1) if (ax2 > ax1 and ay2 > ay1) else 0
+        b = (bx2 - bx1) * (by2 - by1) if (bx2 > bx1 and by2 > by1) else 0
+        ox = (ax2 if ax2 < bx2 else bx2) - (ax1 if ax1 > bx1 else bx1)
+        oy = (ay2 if ay2 < by2 else by2) - (ay1 if ay1 > by1 else by1)
+        return a + b - (ox * oy if (ox > 0 and oy > 0 and a > 0 and b > 0) else 0)
+    events: list[tuple[int, int, int, int]] = []
+    ev_app = events.append
+    for x1, y1, x2, y2 in rects:
+        if x2 > x1 and y2 > y1:
+            ev_app((x1, 1, y1, y2))
+            ev_app((x2, 0, y1, y2))
+    if not events:
+        return 0
+    events.sort()
+    active: list[tuple[int, int]] = []
+    insort = bisect.insort
+    bleft = bisect.bisect_left
     total = 0
-    for i in range(len(xs) - 1):
-        xa = xs[i]
-        xb = xs[i + 1]
-        dx = xb - xa
-        if dx <= 0:
-            continue
-        ys = [(r[1], r[3]) for r in rects if r[0] <= xa and r[2] >= xb and r[3] > r[1]]
-        if not ys:
-            continue
-        ys.sort()
-        cur_s, cur_e = ys[0]
-        covered_y = 0
-        for s, e in ys[1:]:
-            if s <= cur_e:
-                if e > cur_e:
-                    cur_e = e
+    prev_x = events[0][0]
+    covered_y = 0
+    i = 0
+    m = len(events)
+    while i < m:
+        x = events[i][0]
+        dx = x - prev_x
+        if dx > 0 and covered_y > 0:
+            total += dx * covered_y
+        prev_x = x
+        while i < m and events[i][0] == x:
+            _, is_add, y1, y2 = events[i]
+            iv = (y1, y2)
+            if is_add:
+                insort(active, iv)
             else:
-                covered_y += cur_e - cur_s
-                cur_s, cur_e = s, e
-        covered_y += cur_e - cur_s
-        total += dx * covered_y
+                del active[bleft(active, iv)]
+            i += 1
+        if not active:
+            covered_y = 0
+        elif len(active) == 1:
+            covered_y = active[0][1] - active[0][0]
+        else:
+            cur_s, cur_e = active[0]
+            cy = 0
+            for s, e in active[1:]:
+                if s <= cur_e:
+                    if e > cur_e:
+                        cur_e = e
+                else:
+                    cy += cur_e - cur_s
+                    cur_s, cur_e = s, e
+            covered_y = cy + (cur_e - cur_s)
     return total
 
 
-def read_win32_window_zorder(*, max_windows: int = 40) -> dict[str, Any] | None:
-    """Zero-screenshot true top-to-bottom Windows Z-order stack & exact geometry inspector.
+_ZORDER_DLL_LOCK = threading.Lock()
+_ZORDER_DLLS: tuple[Any, Any, Any] | None = None
+_ZORDER_TLS = threading.local()
 
-    Uses only Microsoft-signed `user32.dll` (`GetTopWindow` + `GetWindow(GW_HWNDNEXT)` +
-    `IsWindowVisible` + `IsIconic` + `GetWindowLongW` + `GetWindowRect` + `GetWindowThreadProcessId`),
-    `dwmapi.dll` (`DwmGetWindowAttribute` for cloaking & shadow-free bounds), and `kernel32.dll`
-    (`OpenProcess` + `QueryFullProcessImageNameW`). Never sends input or moves the cursor.
-    """
-    if not IS_WINDOWS:
-        return None
-    try:
+
+def _get_zorder_dlls() -> tuple[Any, Any, Any]:
+    global _ZORDER_DLLS
+    if _ZORDER_DLLS is not None:
+        return _ZORDER_DLLS
+    with _ZORDER_DLL_LOCK:
+        if _ZORDER_DLLS is not None:
+            return _ZORDER_DLLS
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         try:
-            dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+            dwm: Any = ctypes.WinDLL("dwmapi", use_last_error=True)
             dwm.DwmGetWindowAttribute.argtypes = [
                 wintypes.HWND,
                 wintypes.DWORD,
@@ -10650,19 +10684,72 @@ def read_win32_window_zorder(*, max_windows: int = 40) -> dict[str, Any] | None:
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
         k32.CloseHandle.restype = wintypes.BOOL
 
+        _ZORDER_DLLS = (u32, k32, dwm)
+        return _ZORDER_DLLS
+
+
+def _get_zorder_tls() -> tuple[Any, Any, Any, Any, int, Any, Any, Any, Any, Any, Any]:
+    st = getattr(_ZORDER_TLS, "bufs", None)
+    if st is None:
+        tbuf = ctypes.create_unicode_buffer(256)
+        pbuf = ctypes.create_unicode_buffer(512)
+        rc = wintypes.RECT()
+        cl = wintypes.DWORD(0)
+        pid_out = wintypes.DWORD(0)
+        psz = wintypes.DWORD(512)
+        st = (
+            tbuf,
+            pbuf,
+            rc,
+            ctypes.byref(rc),
+            ctypes.sizeof(rc),
+            cl,
+            ctypes.byref(cl),
+            pid_out,
+            ctypes.byref(pid_out),
+            psz,
+            ctypes.byref(psz),
+        )
+        _ZORDER_TLS.bufs = st
+    return st
+
+
+def read_win32_window_zorder(*, max_windows: int = 40) -> dict[str, Any] | None:
+    """Zero-screenshot true top-to-bottom Windows Z-order stack & exact geometry inspector.
+
+    Uses only pre-bound Microsoft-signed `user32.dll`, `dwmapi.dll`, and `kernel32.dll`
+    with thread-local scratch buffers and single-syscall `GetWindowTextW`. Never sends input
+    or moves the cursor.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        u32, k32, dwm = _get_zorder_dlls()
+        tbuf, pbuf, rc, p_rc, sz_rc, cloaked_val, p_cl, pid_out, p_pid, psz, p_psz = _get_zorder_tls()
+
         fg_hwnd = int(u32.GetForegroundWindow() or 0)
         mon_w = max(1, int(u32.GetSystemMetrics(0)))  # SM_CXSCREEN
         mon_h = max(1, int(u32.GetSystemMetrics(1)))  # SM_CYSCREEN
+        inv_w = 1000.0 / mon_w
+        inv_h = 1000.0 / mon_h
 
         limit = max(1, min(120, int(max_windows)))
         windows: list[dict[str, Any]] = []
         pid_cache: dict[int, str] = {}
         seen_hwnds: set[int] = set()
-        tbuf = ctypes.create_unicode_buffer(256)
-        pbuf = ctypes.create_unicode_buffer(512)
-        rc = wintypes.RECT()
-        cloaked_val = wintypes.DWORD(0)
-        pid_out = wintypes.DWORD(0)
+
+        get_win = u32.GetWindow
+        is_vis = u32.IsWindowVisible
+        is_ico = u32.IsIconic
+        get_lng = u32.GetWindowLongW
+        get_txt = u32.GetWindowTextW
+        get_tlen = u32.GetWindowTextLengthW
+        get_rc = u32.GetWindowRect
+        get_pid = u32.GetWindowThreadProcessId
+        dwm_attr = dwm.DwmGetWindowAttribute if dwm is not None else None
+        open_p = k32.OpenProcess
+        qry_p = k32.QueryFullProcessImageNameW
+        cls_h = k32.CloseHandle
 
         hwnd = u32.GetTopWindow(None)
         steps = 0
@@ -10673,52 +10760,45 @@ def read_win32_window_zorder(*, max_windows: int = 40) -> dict[str, Any] | None:
                 break
             seen_hwnds.add(h_int)
 
-            next_hwnd = u32.GetWindow(hwnd, 2)  # GW_HWNDNEXT
+            next_hwnd = get_win(hwnd, 2)  # GW_HWNDNEXT
 
-            if not u32.IsWindowVisible(hwnd) or u32.IsIconic(hwnd):
+            if not is_vis(hwnd) or is_ico(hwnd):
                 hwnd = next_hwnd
                 continue
 
-            ex_style = int(u32.GetWindowLongW(hwnd, -20))  # GWL_EXSTYLE
+            ex_style = int(get_lng(hwnd, -20))  # GWL_EXSTYLE
             is_topmost = bool(ex_style & 0x00000008)  # WS_EX_TOPMOST
-            is_tool = bool(ex_style & 0x00000080) and not bool(ex_style & 0x00040000)
-            if is_tool and not is_topmost:
+            if (ex_style & 0x00000080) and not (ex_style & 0x00040000) and not is_topmost:
                 hwnd = next_hwnd
                 continue
 
-            tlen = int(u32.GetWindowTextLengthW(hwnd))
-            if tlen <= 0:
+            copied = int(get_txt(hwnd, tbuf, 256))
+            if copied <= 0:
                 hwnd = next_hwnd
                 continue
 
-            if dwm is not None:
+            if dwm_attr is not None:
                 cloaked_val.value = 0
-                if dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked_val), 4) == 0 and cloaked_val.value != 0:
+                if dwm_attr(hwnd, 14, p_cl, 4) == 0 and cloaked_val.value != 0:
                     hwnd = next_hwnd
                     continue
 
-            got_rc = False
-            if dwm is not None:
-                if dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rc), ctypes.sizeof(rc)) == 0:
-                    got_rc = True
-            if not got_rc:
-                got_rc = bool(u32.GetWindowRect(hwnd, ctypes.byref(rc)))
-            if not got_rc:
+            got_rc = dwm_attr is not None and dwm_attr(hwnd, 9, p_rc, sz_rc) == 0
+            if not got_rc and not get_rc(hwnd, p_rc):
                 hwnd = next_hwnd
                 continue
 
             x1, y1, x2, y2 = int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)
-            rw, rh = x2 - x1, y2 - y1
-            if rw < 40 or rh < 30:
+            if (x2 - x1) < 40 or (y2 - y1) < 30:
                 hwnd = next_hwnd
                 continue
 
-            if tlen < 255:
-                u32.GetWindowTextW(hwnd, tbuf, tlen + 1)
-                title = tbuf.value[:tlen].strip()
+            if copied < 255:
+                title = tbuf.value[:copied].strip()
             else:
+                tlen = int(get_tlen(hwnd))
                 big = ctypes.create_unicode_buffer(tlen + 2)
-                u32.GetWindowTextW(hwnd, big, tlen + 1)
+                get_txt(hwnd, big, tlen + 1)
                 title = big.value[:tlen].strip()
             if not title:
                 hwnd = next_hwnd
@@ -10729,31 +10809,30 @@ def read_win32_window_zorder(*, max_windows: int = 40) -> dict[str, Any] | None:
                 continue
 
             pid_out.value = 0
-            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_out))
+            get_pid(hwnd, p_pid)
             pid_i = int(pid_out.value)
             proc_name = pid_cache.get(pid_i)
             if proc_name is None:
                 proc_name = ""
                 if pid_i:
-                    hproc = k32.OpenProcess(0x1000, False, pid_i)
+                    hproc = open_p(0x1000, False, pid_i)
                     if hproc:
                         try:
-                            psz = wintypes.DWORD(512)
-                            if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(psz)):
-                                full = pbuf.value[: psz.value]
-                                proc_name = full.replace("/", "\\").rsplit("\\", 1)[-1]
+                            psz.value = 512
+                            if qry_p(hproc, 0, pbuf, p_psz):
+                                proc_name = pbuf.value[: psz.value].replace("/", "\\").rsplit("\\", 1)[-1]
                         finally:
-                            k32.CloseHandle(hproc)
+                            cls_h(hproc)
                 pid_cache[pid_i] = proc_name
 
             if proc_name.lower() in ("textinputhost.exe", "shellexperiencehost.exe"):
                 hwnd = next_hwnd
                 continue
 
-            bx1 = max(0, min(1000, int(round(x1 * 1000.0 / mon_w))))
-            by1 = max(0, min(1000, int(round(y1 * 1000.0 / mon_h))))
-            bx2 = max(0, min(1000, int(round(x2 * 1000.0 / mon_w))))
-            by2 = max(0, min(1000, int(round(y2 * 1000.0 / mon_h))))
+            bx1 = max(0, min(1000, int(round(x1 * inv_w))))
+            by1 = max(0, min(1000, int(round(y1 * inv_h))))
+            bx2 = max(0, min(1000, int(round(x2 * inv_w))))
+            by2 = max(0, min(1000, int(round(y2 * inv_h))))
 
             windows.append(
                 {
@@ -11359,4 +11438,183 @@ def read_win32_notification_dnd() -> dict[str, Any] | None:
         }
     except Exception as exc:
         logger.debug("read_win32_notification_dnd failed: %s", exc)
+        return None
+
+
+class _PRINTER_INFO_2W(ctypes.Structure):
+    _fields_ = [
+        ("pServerName", ctypes.c_wchar_p),
+        ("pPrinterName", ctypes.c_wchar_p),
+        ("pShareName", ctypes.c_wchar_p),
+        ("pPortName", ctypes.c_wchar_p),
+        ("pDriverName", ctypes.c_wchar_p),
+        ("pComment", ctypes.c_wchar_p),
+        ("pLocation", ctypes.c_wchar_p),
+        ("pDevMode", ctypes.c_void_p),
+        ("pSepFile", ctypes.c_wchar_p),
+        ("pPrintProcessor", ctypes.c_wchar_p),
+        ("pDatatype", ctypes.c_wchar_p),
+        ("pParameters", ctypes.c_wchar_p),
+        ("pSecurityDescriptor", ctypes.c_void_p),
+        ("Attributes", wintypes.DWORD),
+        ("Priority", wintypes.DWORD),
+        ("DefaultPriority", wintypes.DWORD),
+        ("StartTime", wintypes.DWORD),
+        ("UntilTime", wintypes.DWORD),
+        ("Status", wintypes.DWORD),
+        ("cJobs", wintypes.DWORD),
+        ("AveragePPM", wintypes.DWORD),
+    ]
+
+
+_PRINTER_UNC_RX = re.compile(r"\\\\[^\\/\s]+\\[^\\/\s]+")
+_PRINTER_IPV4_RX = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+_PRINTER_STATUS_FLAGS: tuple[tuple[int, str], ...] = (
+    (0x00000001, "paused"),
+    (0x00000002, "error"),
+    (0x00000004, "pending_deletion"),
+    (0x00000008, "paper_jam"),
+    (0x00000010, "paper_out"),
+    (0x00000020, "manual_feed"),
+    (0x00000040, "paper_problem"),
+    (0x00000080, "offline"),
+    (0x00000100, "io_active"),
+    (0x00000200, "busy"),
+    (0x00000400, "printing"),
+    (0x00000800, "output_bin_full"),
+    (0x00001000, "not_available"),
+    (0x00020000, "toner_low"),
+    (0x00040000, "no_toner"),
+    (0x00080000, "page_punt"),
+    (0x00100000, "user_intervention"),
+    (0x00200000, "out_of_memory"),
+    (0x00400000, "door_open"),
+)
+_PRINTER_ERROR_MASK = (
+    0x00000002
+    | 0x00000008
+    | 0x00000010
+    | 0x00000040
+    | 0x00001000
+    | 0x00040000
+    | 0x00080000
+    | 0x00100000
+    | 0x00200000
+    | 0x00400000
+)
+
+
+def _sanitize_printer_name(raw_name: str) -> str:
+    """Strips UNC network host/share paths and IPv4 addresses from printer display names."""
+    s = str(raw_name or "").strip()
+    if not s:
+        return ""
+    s = _PRINTER_UNC_RX.sub("[REDACTED_UNC]", s)
+    s = _PRINTER_IPV4_RX.sub("[REDACTED_IP]", s)
+    return s[:120]
+
+
+def read_win32_printer_status(*, max_printers: int = 20) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-UNC/IP/job-title Windows printer & spooler queue sentinel.
+
+    Uses only Microsoft-signed `winspool.drv` (`GetDefaultPrinterW` + `EnumPrintersW` Level 2).
+    Never reads server/share/port/location strings or print-job document titles/owners; strips
+    any UNC `\\\\server\\share` or IPv4 substrings from printer names.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        ws = ctypes.WinDLL("winspool.drv", use_last_error=True)
+        ws.GetDefaultPrinterW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(wintypes.DWORD)]
+        ws.GetDefaultPrinterW.restype = wintypes.BOOL
+        ws.EnumPrintersW.argtypes = [
+            wintypes.DWORD,
+            ctypes.c_wchar_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        ws.EnumPrintersW.restype = wintypes.BOOL
+
+        def_sz = wintypes.DWORD(260)
+        def_buf = ctypes.create_unicode_buffer(260)
+        has_def = bool(ws.GetDefaultPrinterW(def_buf, ctypes.byref(def_sz)))
+        if not has_def and def_sz.value > 260 and def_sz.value < 4096:
+            def_buf = ctypes.create_unicode_buffer(def_sz.value)
+            has_def = bool(ws.GetDefaultPrinterW(def_buf, ctypes.byref(def_sz)))
+        raw_def_name = def_buf.value.strip() if has_def else ""
+        san_def_name = _sanitize_printer_name(raw_def_name)
+
+        flags = 0x00000002 | 0x00000004  # PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS
+        needed = wintypes.DWORD(0)
+        returned = wintypes.DWORD(0)
+        ws.EnumPrintersW(flags, None, 2, None, 0, ctypes.byref(needed), ctypes.byref(returned))
+
+        printers_all: list[dict[str, Any]] = []
+        if needed.value > 0:
+            raw_buf = ctypes.create_string_buffer(needed.value)
+            if ws.EnumPrintersW(flags, None, 2, raw_buf, needed.value, ctypes.byref(needed), ctypes.byref(returned)):
+                arr = ctypes.cast(raw_buf, ctypes.POINTER(_PRINTER_INFO_2W))
+                for i in range(int(returned.value)):
+                    p = arr[i]
+                    raw_nm = str(p.pPrinterName or "").strip()
+                    san_nm = _sanitize_printer_name(raw_nm)
+                    if not san_nm:
+                        continue
+                    attrs = int(p.Attributes)
+                    status = int(p.Status)
+                    jobs = max(0, int(p.cJobs))
+                    is_def = bool(raw_def_name and raw_nm.lower() == raw_def_name.lower())
+                    is_local = bool(attrs & 0x00000040)
+                    is_net = bool(attrs & 0x00000010)
+                    is_shared = bool(attrs & 0x00000008)
+                    low_nm = san_nm.lower()
+                    is_fax = bool(attrs & 0x00004000) or ("fax" in low_nm)
+                    is_virtual = any(tok in low_nm for tok in ("pdf", "xps", "onenote"))
+                    is_offline = bool(attrs & 0x00000400) or bool(status & 0x00000080)
+                    is_paused = bool(status & 0x00000001)
+                    has_err = bool(status & _PRINTER_ERROR_MASK)
+                    is_ready = (not is_offline) and (not is_paused) and (not has_err)
+                    sflags = [lbl for bit, lbl in _PRINTER_STATUS_FLAGS if status & bit]
+                    if is_offline and "offline" not in sflags:
+                        sflags.append("offline")
+                    if not sflags:
+                        sflags = ["ready"] if is_ready else ["unavailable"]
+                    printers_all.append(
+                        {
+                            "name": san_nm,
+                            "is_default": is_def,
+                            "is_local": is_local,
+                            "is_network": is_net,
+                            "is_shared": is_shared,
+                            "is_fax": is_fax,
+                            "is_virtual_pdf_or_xps": is_virtual,
+                            "is_offline": is_offline,
+                            "is_paused": is_paused,
+                            "has_error": has_err,
+                            "is_ready": is_ready,
+                            "status_flags": sflags,
+                            "jobs_count": jobs,
+                        }
+                    )
+
+        printers_all.sort(key=lambda x: (0 if x["is_default"] else 1, x["name"].lower()))
+        cap = max(1, min(50, int(max_printers)))
+        def_ready = any(p["is_default"] and p["is_ready"] for p in printers_all)
+        return {
+            "default_printer_configured": bool(san_def_name),
+            "default_printer_name": san_def_name,
+            "default_printer_ready": def_ready,
+            "printer_count": len(printers_all),
+            "ready_count": sum(1 for p in printers_all if p["is_ready"]),
+            "offline_count": sum(1 for p in printers_all if p["is_offline"]),
+            "error_count": sum(1 for p in printers_all if p["has_error"]),
+            "virtual_count": sum(1 for p in printers_all if p["is_virtual_pdf_or_xps"]),
+            "total_queued_jobs": sum(int(p["jobs_count"]) for p in printers_all),
+            "printers": printers_all[:cap],
+        }
+    except Exception as exc:
+        logger.debug("read_win32_printer_status failed: %s", exc)
         return None

@@ -23,6 +23,7 @@ Privacy & safety invariants:
 from __future__ import annotations
 
 import asyncio
+import bisect
 import re
 import time
 from dataclasses import dataclass, field
@@ -8701,35 +8702,67 @@ async def execute_read_screen_orientation(
 
 
 def _zorder_rect_union_area(rects: list[tuple[int, int, int, int]]) -> int:
-    """Exact 2D union area of clipped axis-aligned rectangles `(x1, y1, x2, y2)` via vertical sweep."""
-    if not rects:
+    """Exact 2D union area of clipped axis-aligned rectangles `(x1, y1, x2, y2)` via O(N log N) sweep-line."""
+    n = len(rects)
+    if n == 0:
         return 0
-    if len(rects) == 1:
+    if n == 1:
         x1, y1, x2, y2 = rects[0]
-        return max(0, x2 - x1) * max(0, y2 - y1)
-    xs = sorted({x for r in rects for x in (r[0], r[2])})
+        return (x2 - x1) * (y2 - y1) if (x2 > x1 and y2 > y1) else 0
+    if n == 2:
+        ax1, ay1, ax2, ay2 = rects[0]
+        bx1, by1, bx2, by2 = rects[1]
+        a = (ax2 - ax1) * (ay2 - ay1) if (ax2 > ax1 and ay2 > ay1) else 0
+        b = (bx2 - bx1) * (by2 - by1) if (bx2 > bx1 and by2 > by1) else 0
+        ox = (ax2 if ax2 < bx2 else bx2) - (ax1 if ax1 > bx1 else bx1)
+        oy = (ay2 if ay2 < by2 else by2) - (ay1 if ay1 > by1 else by1)
+        return a + b - (ox * oy if (ox > 0 and oy > 0 and a > 0 and b > 0) else 0)
+    events: list[tuple[int, int, int, int]] = []
+    ev_app = events.append
+    for x1, y1, x2, y2 in rects:
+        if x2 > x1 and y2 > y1:
+            ev_app((x1, 1, y1, y2))
+            ev_app((x2, 0, y1, y2))
+    if not events:
+        return 0
+    events.sort()
+    active: list[tuple[int, int]] = []
+    insort = bisect.insort
+    bleft = bisect.bisect_left
     total = 0
-    for i in range(len(xs) - 1):
-        xa = xs[i]
-        xb = xs[i + 1]
-        dx = xb - xa
-        if dx <= 0:
-            continue
-        ys = [(r[1], r[3]) for r in rects if r[0] <= xa and r[2] >= xb and r[3] > r[1]]
-        if not ys:
-            continue
-        ys.sort()
-        cur_s, cur_e = ys[0]
-        covered_y = 0
-        for s, e in ys[1:]:
-            if s <= cur_e:
-                if e > cur_e:
-                    cur_e = e
+    prev_x = events[0][0]
+    covered_y = 0
+    i = 0
+    m = len(events)
+    while i < m:
+        x = events[i][0]
+        dx = x - prev_x
+        if dx > 0 and covered_y > 0:
+            total += dx * covered_y
+        prev_x = x
+        while i < m and events[i][0] == x:
+            _, is_add, y1, y2 = events[i]
+            iv = (y1, y2)
+            if is_add:
+                insort(active, iv)
             else:
-                covered_y += cur_e - cur_s
-                cur_s, cur_e = s, e
-        covered_y += cur_e - cur_s
-        total += dx * covered_y
+                del active[bleft(active, iv)]
+            i += 1
+        if not active:
+            covered_y = 0
+        elif len(active) == 1:
+            covered_y = active[0][1] - active[0][0]
+        else:
+            cur_s, cur_e = active[0]
+            cy = 0
+            for s, e in active[1:]:
+                if s <= cur_e:
+                    if e > cur_e:
+                        cur_e = e
+                else:
+                    cy += cur_e - cur_s
+                    cur_s, cur_e = s, e
+            covered_y = cy + (cur_e - cur_s)
     return total
 
 
@@ -10298,6 +10331,369 @@ async def execute_read_notification_dnd(
         reason=(
             f"read_notification_dnd: state={n_state}, focus_assist={fa_mode}, "
             f"dnd={dnd}, toasts={toasts_on}, screensaver={ss_run} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 61st Zero-Coordinate Semantic Primitive: `kind: "read_printer_status"`
+# ---------------------------------------------------------------------------
+
+_PRINTER_UNC_SAN_RX = re.compile(r"\\\\[^\\/\s]+\\[^\\/\s]+")
+_PRINTER_IPV4_SAN_RX = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
+
+
+def _sanitize_printer_label(name: str) -> str:
+    s = str(name or "").strip()
+    if not s:
+        return ""
+    s = _PRINTER_UNC_SAN_RX.sub("[REDACTED_UNC]", s)
+    s = _PRINTER_IPV4_SAN_RX.sub("[REDACTED_IP]", s)
+    return s[:120]
+
+
+@dataclass(frozen=True)
+class ReadPrinterStatusSpec:
+    """Zero-screenshot, zero-UNC/IP/job-title Windows printer & spooler queue sentinel."""
+
+    name_filter: str = ""
+    max_printers: int = 20
+    expect_default_printer: bool | None = None
+    expect_default_ready: bool | None = None
+    expect_min_ready_count: int | None = None
+    expect_max_queued_jobs: int | None = None
+    expect_no_errors: bool | None = None
+    expect_printer_present: str = ""
+
+
+@dataclass
+class ReadPrinterStatusOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    default_printer_configured: bool = False
+    default_printer_name: str = ""
+    default_printer_ready: bool = False
+    printer_count: int = 0
+    ready_count: int = 0
+    offline_count: int = 0
+    error_count: int = 0
+    virtual_count: int = 0
+    total_queued_jobs: int = 0
+    printers: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "default_printer_configured": self.default_printer_configured,
+            "default_printer_name": self.default_printer_name,
+            "default_printer_ready": self.default_printer_ready,
+            "printer_count": self.printer_count,
+            "ready_count": self.ready_count,
+            "offline_count": self.offline_count,
+            "error_count": self.error_count,
+            "virtual_count": self.virtual_count,
+            "total_queued_jobs": self.total_queued_jobs,
+            "printers": self.printers,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_PRINTER_STATUS_ALLOWED = frozenset(
+    {
+        "kind",
+        "name_filter",
+        "max_printers",
+        "expect_default_printer",
+        "expect_default_ready",
+        "expect_min_ready_count",
+        "expect_max_queued_jobs",
+        "expect_no_errors",
+        "expect_printer_present",
+    }
+)
+
+
+def parse_read_printer_status_spec(raw: dict[str, Any], *, index: int = 0) -> ReadPrinterStatusSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if raw.get("kind") != "read_printer_status":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_printer_status'")
+    extra = sorted(set(raw.keys()) - _READ_PRINTER_STATUS_ALLOWED)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _opt_str(key: str, max_len: int) -> str:
+        v = raw.get(key, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{key}': string required")
+        s = v.strip()
+        if len(s) > max_len:
+            raise ValueError(f"Validation failed at '{prefix}.{key}': max length {max_len} exceeded")
+        return s
+
+    def _opt_int(key: str, lo: int, hi: int) -> int | None:
+        v = raw.get(key)
+        if v is None:
+            return None
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
+        return int(v)
+
+    max_p = raw.get("max_printers", 20)
+    if not isinstance(max_p, int) or isinstance(max_p, bool) or max_p < 1 or max_p > 50:
+        raise ValueError(f"Validation failed at '{prefix}.max_printers': integer in [1, 50] required")
+
+    opt_bools: dict[str, bool | None] = {}
+    for bk in ("expect_default_printer", "expect_default_ready", "expect_no_errors"):
+        bv = raw.get(bk)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
+        opt_bools[bk] = bv
+
+    return ReadPrinterStatusSpec(
+        name_filter=_opt_str("name_filter", 120),
+        max_printers=int(max_p),
+        expect_default_printer=opt_bools["expect_default_printer"],
+        expect_default_ready=opt_bools["expect_default_ready"],
+        expect_min_ready_count=_opt_int("expect_min_ready_count", 0, 50),
+        expect_max_queued_jobs=_opt_int("expect_max_queued_jobs", 0, 10000),
+        expect_no_errors=opt_bools["expect_no_errors"],
+        expect_printer_present=_opt_str("expect_printer_present", 120),
+    )
+
+
+def _default_native_printer_status(max_printers: int = 20) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_printer_status
+
+        return read_win32_printer_status(max_printers=max_printers)
+    except Exception:
+        return None
+
+
+async def execute_read_printer_status(
+    spec: ReadPrinterStatusSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_printer_status_fn: Callable[[int], dict[str, Any] | None] | None = None,
+) -> ReadPrinterStatusOutcome:
+    """Zero-screenshot, zero-UNC/IP/job-title Windows printer & spooler queue sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadPrinterStatusOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_printer_status: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadPrinterStatusOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_printer_status blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_printer_status_fn
+        if native_printer_status_fn is not None
+        else _default_native_printer_status
+    )
+    fetch_cap = min(50, max(spec.max_printers, 20))
+    raw = await asyncio.to_thread(reader, fetch_cap)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadPrinterStatusOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="printer_status_unavailable",
+            reason=f"read_printer_status: Windows Print Spooler unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    def_name = _sanitize_printer_label(str(raw.get("default_printer_name") or ""))
+    def_cfg = bool(raw.get("default_printer_configured", bool(def_name)))
+    raw_list = raw.get("printers") if isinstance(raw.get("printers"), list) else []
+    nf_low = spec.name_filter.lower()
+
+    san_printers: list[dict[str, Any]] = []
+    for p in raw_list:
+        if not isinstance(p, dict):
+            continue
+        nm = _sanitize_printer_label(str(p.get("name") or ""))
+        if not nm:
+            continue
+        if nf_low and nf_low not in nm.lower():
+            continue
+        is_off = bool(p.get("is_offline", False))
+        is_pau = bool(p.get("is_paused", False))
+        has_err = bool(p.get("has_error", False))
+        is_rdy = bool(p.get("is_ready", (not is_off) and (not is_pau) and (not has_err)))
+        sflags = [str(f) for f in (p.get("status_flags") or [])][:8]
+        if not sflags:
+            sflags = ["ready"] if is_rdy else ["unavailable"]
+        san_printers.append(
+            {
+                "name": nm,
+                "is_default": bool(p.get("is_default", False)),
+                "is_local": bool(p.get("is_local", False)),
+                "is_network": bool(p.get("is_network", False)),
+                "is_shared": bool(p.get("is_shared", False)),
+                "is_fax": bool(p.get("is_fax", False)),
+                "is_virtual_pdf_or_xps": bool(p.get("is_virtual_pdf_or_xps", False)),
+                "is_offline": is_off,
+                "is_paused": is_pau,
+                "has_error": has_err,
+                "is_ready": is_rdy,
+                "status_flags": sflags,
+                "jobs_count": max(0, int(p.get("jobs_count") or 0)),
+            }
+        )
+
+    p_cnt = len(san_printers) if nf_low else max(len(san_printers), int(raw.get("printer_count") or 0))
+    rdy_cnt = sum(1 for p in san_printers if p["is_ready"])
+    off_cnt = sum(1 for p in san_printers if p["is_offline"])
+    err_cnt = sum(1 for p in san_printers if p["has_error"])
+    virt_cnt = sum(1 for p in san_printers if p["is_virtual_pdf_or_xps"])
+    jobs_sum = sum(int(p["jobs_count"]) for p in san_printers)
+    def_rdy = (
+        any(p["is_default"] and p["is_ready"] for p in san_printers)
+        if san_printers
+        else bool(raw.get("default_printer_ready", False))
+    )
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "default_printer_configured": def_cfg,
+        "default_printer_name": def_name,
+        "default_printer_ready": def_rdy,
+        "printer_count": p_cnt,
+        "ready_count": rdy_cnt,
+        "offline_count": off_cnt,
+        "error_count": err_cnt,
+        "virtual_count": virt_cnt,
+        "total_queued_jobs": jobs_sum,
+        "printers": san_printers[: spec.max_printers],
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_default_printer is not None and def_cfg != spec.expect_default_printer:
+        return ReadPrinterStatusOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="printer_default_presence_mismatch",
+            reason=f"read_printer_status expected default_printer_configured={spec.expect_default_printer}, got {def_cfg} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_default_ready is not None and def_rdy != spec.expect_default_ready:
+        return ReadPrinterStatusOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="printer_default_ready_mismatch",
+            reason=f"read_printer_status expected default_printer_ready={spec.expect_default_ready}, got {def_rdy} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_ready_count is not None and rdy_cnt < spec.expect_min_ready_count:
+        return ReadPrinterStatusOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="printer_ready_count_below_min",
+            reason=f"read_printer_status expected ready_count >= {spec.expect_min_ready_count}, got {rdy_cnt} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_max_queued_jobs is not None and jobs_sum > spec.expect_max_queued_jobs:
+        return ReadPrinterStatusOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="printer_queued_jobs_exceeded",
+            reason=f"read_printer_status expected total_queued_jobs <= {spec.expect_max_queued_jobs}, got {jobs_sum} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_no_errors is not None:
+        has_any_err = err_cnt > 0
+        if spec.expect_no_errors and has_any_err:
+            return ReadPrinterStatusOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="printer_errors_detected",
+                reason=f"read_printer_status expected 0 printer errors, got {err_cnt} ({elapsed:.2f} ms)",
+                **common,
+            )
+        if (not spec.expect_no_errors) and not has_any_err:
+            return ReadPrinterStatusOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="printer_expected_error_absent",
+                reason=f"read_printer_status expected printer error, got 0 ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    if spec.expect_printer_present:
+        ep_low = spec.expect_printer_present.lower()
+        if not any(ep_low in p["name"].lower() for p in san_printers):
+            return ReadPrinterStatusOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="printer_not_found",
+                reason=f"read_printer_status: printer matching {spec.expect_printer_present!r} not found ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    return ReadPrinterStatusOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_printer_status: {p_cnt} printer(s) ({rdy_cnt} ready, {off_cnt} offline, {err_cnt} error), "
+            f"default={def_name or 'none'} (ready={def_rdy}), jobs={jobs_sum} in {elapsed:.2f} ms"
         ),
         **common,
     )
