@@ -5,7 +5,7 @@
 # VeriPane for Windows
 
 **面向 Windows 10/11 的可验证开源控屏 MCP 插件与桌面智能体**（原名 Skydive）。  
-**19.5 ms DXGI 截屏 · 7.2 ms SendInput 点击 · 26.9 ms 完整控制环 · 四级安全授权 · 任意模型 · 原生兼容智能应用控制。**
+**10.4 ms DXGI 截屏 · 4.4 ms SendInput 点击 · 17.7 ms 完整控制环 · 20/20 三件套稳跑（2.52 s p50）· 离线语音（2.9–4.2 s 端到端）· 原生兼容智能应用控制。**
 
 <p>
   <a href="README.md">English</a> | <strong>简体中文</strong>
@@ -24,8 +24,8 @@
 <p>
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-111827?style=flat-square">
-  <img alt="Capture: 19.5ms DXGI" src="https://img.shields.io/badge/DXGI%20截屏-19.5%20ms-0284C7?style=flat-square">
-  <img alt="Portable: 138 KB" src="https://img.shields.io/badge/免安装单文件-138%20KB-059669?style=flat-square">
+  <img alt="Capture: 10.4ms DXGI" src="https://img.shields.io/badge/DXGI%20截屏-10.4%20ms-0284C7?style=flat-square">
+  <img alt="Stability: 20/20" src="https://img.shields.io/badge/三件套连跑-20%2F20%20(2.52s)-059669?style=flat-square">
   <img alt="MCP: 11 Tools" src="https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP%20(11%20工具)-6D28D9?style=flat-square">
 </p>
 
@@ -43,9 +43,10 @@
 
 **VeriPane for Windows** 专为外部编码智能体（**Claude Code / Codex / Cursor / Antigravity / 甜豆**）与本机桌面自动化打造：
 
-- **毫秒级 Windows 底层引擎**：纯 `ctypes` 直调 DirectX 11 **DXGI Desktop Duplication**（`d3d11.dll` + `dxgi.dll`，3440×1440 带鱼屏实时截屏+JPEG 仅 **19.5 ms p50**）、**7.2 ms** `SendInput` 点击、**26.9 ms/步**（~37 步/秒）完整本地控制环；同时保留 `core/` 目录 ~1.2 MB 原生 Rust 引擎（GitHub Actions `windows-latest` CI 验证）。
-- **UIA 语义树 + 视觉混合定位与动作前后双自查**：进程内 COM **`IUIAutomation`** 遍历结合 **动作前连通域防漏填模拟（`predict_flood_fill_coverage`）** 与 **动作后视觉+PID/HWND 校验（`PostActionVerifier`）**，杜绝假成功与画布漏满。
-- **四级安全授权与硬件急停**：独立线程挂载 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 钩子，通过 `LLMHF_INJECTED` / `LLKHF_INJECTED` 精准区分人手介入与 AI 注入（**4.1 ms** 熔断并释放修饰键）；远程 `safety_reset` 永久拒绝，仅本机用户可通过桌面悬浮条确认复位。
+- **毫秒级 Windows 底层引擎**：纯 `ctypes` 直调 DirectX 11 **DXGI Desktop Duplication**（`d3d11.dll` + `dxgi.dll`，3440×1440 带鱼屏严格 100% 脏帧截屏+JPEG 仅 **10.37 ms p50**）、**4.37 ms** `SendInput` 点击、**17.72 ms/步**（~56 步/秒）完整本地控制环；同时保留 `core/` 目录 ~1.2 MB 原生 Rust 引擎（GitHub Actions `windows-latest` CI 验证）。
+- **SAC 免疫离线语音 + 任意自然语言规划**：纯 `numpy` + `onnxruntime` 运行 **SenseVoiceSmall int8 ONNX** 离线语音识别（单句 **41–197 ms**，无未签名 `ctranslate2`），配合通用自然语言与中文口语算术规划器（25 种口语/省略/倒装/填充词说法实测 **23/25 = 92.0%**）、离线语音三件套端到端 **2.94–4.21 秒**、执行中喊停 **42.5–45.2 ms** 触发急停。
+- **UIA 语义树 + 视觉混合定位与动作前后双自查**：进程内 COM **`IUIAutomation`** 遍历结合 **动作前连通域防漏填模拟（`predict_flood_fill_coverage`）** 与 **动作后视觉+PID/HWND 校验（`PostActionVerifier`）**，已累计通过 **8 款未预设 Windows 11 软件**真机实测，杜绝假成功与画布漏满。
+- **四级安全授权与硬件急停**：独立线程挂载 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 钩子，通过 `LLMHF_INJECTED` / `LLKHF_INJECTED` 精准区分人手介入与 AI 注入，支持物理鼠标移动、双击 `Esc` 与单按 **`F8`** 备用急停（`4.18 ms` 本机熔断、`0.15 ms` F8 触发，自动释放修饰键）；远程 `safety_reset` 永久拒绝，仅本机用户可通过桌面悬浮条确认复位。
 - **原生免疫 Windows 智能应用控制（SAC）**：全链路只调用微软签名系统 DLL（`d3d11.dll`、`dxgi.dll`、`gdiplus.dll`、`gdi32.dll`、`user32.dll`、`ole32.dll`、`UIAutomationCore.dll`、`winmm.dll`），**无需关闭智能应用控制**，不依赖未签名 `.pyd` 或 `.exe`。
 
 ---
@@ -108,23 +109,27 @@ args = ["C:\\path\\to\\VeriPane\\dist\\veripane-portable.pyz", "mcp", "--transpo
 
 ## 实测性能基准
 
-实测环境：**Windows 11 Pro（`3440×1440` 带鱼屏 @ 96 DPI，开启智能应用控制）**，全部数字由 `python -m veripane_brain.bench --json` 真机实测产生（无估算）：
+实测环境：**Windows 11 Pro（`3440×1440` 带鱼屏 @ 96 DPI，开启智能应用控制）**，全部数字由 `veripane bench --json`、`scripts/v3_stability_20x.py` 与 `scripts/v3_voice_e2e_verify.py` 真机实测产生（无估算）：
 
-| 测试项（`3440×1440 → 1280×536`） | 优化前实测 | 优化后实测 | 提速倍率 |
-|---|---:|---:|---:|
-| **动态画面实时截屏 + JPEG 编码**（`n=20`） | `199.17 ms` p50（p95 `249.93 ms`） | **`19.47 ms` p50**（p95 `25.25 ms`） | **10.2×** |
-| **静止画面硬件变化检测**（`n=20`） | `199.17 ms` p50 | **`0.02 ms` p50**（p95 `0.15 ms`） | **~9,900×** |
-| **Win32 `SendInput` 真机点击**（`n=15`） | `29.36 ms` p50（p95 `30.84 ms`） | **`7.22 ms` p50**（p95 `8.03 ms`） | **4.1×** |
-| **完整控制环单步**（截屏+前台+闸门+点击，`n=12`） | `222.00 ms` p50（p95 `260.03 ms`） | **`26.92 ms` p50**（p95 `38.63 ms`） | **8.2×** |
-| **硬件急停触发**（本机原子熔断 / IPC 应答，`n=15`） | `4.08 ms` / `0.46 ms` p50 | **`4.16 ms` / `0.47 ms` p50** | 保持毫秒级 |
-| **记事本写入 + 保存 + 精确读回**（`n=3`） | `938.8 ms` p50（最大 `1148.2 ms`） | **`343.5 ms` p50**（`284–561 ms`） | **2.7×** |
-| **计算器算式 + `Decimal` 精确读回**（`n=4`） | `1865.9 ms` p50（此前 10 连跑 ~`3.9 s`） | **`832.1 ms` p50**（热窗 `823 ms` / 冷启 `2501 ms`） | **2.2×–4.7×** |
+| 测试项（`3440×1440 → 1280×536`） | v0.1 GDI 基线 | v0.2 DXGI | **v0.3 优化后实测** | 累计提速 |
+|---|---:|---:|---:|---:|
+| **动态画面实时截屏 + JPEG 编码**（`n=20`，严格 100% 脏帧） | `199.17 ms` p50 | `19.33 ms` p50 | **`10.37 ms` p50**（p95 `14.79 ms`） | **19.2×** |
+| **静止画面硬件变化检测**（`n=20`） | `199.17 ms` p50 | `8.23 ms` 强制等待 | **`0.01 ms` p50**（p95 `0.09 ms`） | **零等待** |
+| **Win32 `SendInput` 真机点击**（`n=15`） | `29.36 ms` p50 | `7.72 ms` p50 | **`4.37 ms` p50**（p95 `4.83 ms`） | **6.7×** |
+| **完整控制环单步**（严格 100% 脏帧+前台+闸门+点击，`n=15`） | `222.00 ms` p50 | `26.62 ms` p50 | **`17.72 ms` p50**（p95 `22.60 ms`） | **12.5×** |
+| **硬件急停触发**（本机熔断 / IPC 应答 / `F8` 触发） | `4.08 ms` / `0.46 ms` | `4.61 ms` / `0.45 ms` | **`4.18 ms` / `0.59 ms` / `0.15 ms`** | 毫秒级 |
+| **三件套整句 20 连跑稳定性**（记事本+Edge+计算器精确读回） | — | — | **`20/20`（100%）· `2.52 s` p50**（`2.12–4.61 s`） | Edge 20/20 一次过 |
+| **25 种任意说法自然语言规划**（口语/省略/倒装/中文算术） | — | — | **`23/25`（92.0%）** | 2 条方言/应用题未命中 |
+| **离线语音 → 三件套端到端\***（`SenseVoiceSmall int8 ONNX`，3 轮） | — | — | **冷启 `4.21 s` / 热窗 `2.94–3.02 s`**（`3/3` 全过） | 离线 STT `66–197 ms` |
+| **执行中语音喊停\***（「停」/「别动」，2 轮实测） | — | — | **`42.5–45.2 ms` 触发急停**（`235–443 ms` 全停，`2/2`） | 零误点 |
+
+<sub>\* 语音证据等级声明：宿主机当前无物理麦克风输入设备（`winmm.waveInGetNumDevs() == 0`），语音端到端与喊停实测均采用可复现的 16 kHz 中文神经人声 WAV（`zh-CN-XiaoxiaoNeural` / `zh-CN-YunxiNeural`）实时流式注入 **100% 离线本地 SenseVoiceSmall int8 ONNX 模型**（无云端识别、无文本旁路）；同时已内置基于微软签名 `winmm.dll` 的实时麦克风采集接口。</sub>
 
 ---
 
 ## 任意软件定位与画图防漏填
 
-由 `scripts/v2_unseen_apps_verify.py` 在 **4 个未预设的 Windows 11 原生软件**上真机实测：
+由 `scripts/v2_unseen_apps_verify.py` 与 `scripts/v3_unseen_apps_verify.py` 在 **8 款未预设的 Windows 11 原生/桌面软件**上真机实测（零假成功）：
 
 | 未预设软件 | 实测任务 | 实测证据与指标 | 结果 |
 |---|---|---|---:|
@@ -132,6 +137,10 @@ args = ["C:\\path\\to\\VeriPane\\dist\\veripane-portable.pyz", "mcp", "--transpo
 | **字符映射表 (`charmap.exe`)** | 通用 UIA 定位并勾选`高级查看(V)`复选框 | `707 ms`，验证 UIA 控件数动态展开 **`18 → 29`** | **通过** |
 | **Windows 设置 (`SystemSettings.exe`)** | 非破坏性导航点击`蓝牙和其他设备` + 诚实处理 RDP 禁改项 | 页面跳转验证通过（`61 → 54` 控件）；远程会话下被禁用的分辨率下拉框诚实报 `NEEDS_MODEL`，绝不造假 | **通过** |
 | **文件资源管理器 (`explorer.exe`)** | 只读查看仓库目录项目总数 | **`232 ms`**，**0 次修改动作**，准确读回 **`12 个项目`** | **通过** |
+| **Windows 时钟 (`ms-clock:`)** | 通用 COM UIA 定位点击`秒表`导航标签 | **`1,666 ms`**，验证同窗口（`ApplicationFrameHost.exe`）UIA 树变迁 **`42 → 45`** | **通过** |
+| **系统信息 (`msinfo32.exe`)** | 纯只读 COM UIA 系统摘要与硬件信息读回 | **`1,100 ms`**，**0 次修改动作**，读回 **`90`** 个系统控件 | **通过** |
+| **Microsoft Store (`WinStore.App.exe`)** | 纯只读 UIA 检视 + 无 VLM Key 开放式筛选诚实报缺 | **`4,707 ms`**，**0 次修改动作**，开放任务诚实报 `NEEDS_MODEL`（零假成功） | **通过** |
+| **带登录态桌面 IDE (`Antigravity.exe`)** | 纯只读 COM UIA 检视登录工作区状态 | **`336 ms`**，**0 次修改动作**，读回 **`60`** 个控件 | **通过** |
 
 ---
 

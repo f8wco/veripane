@@ -20,6 +20,8 @@ pub const LLMHF_LOWER_IL_INJECTED_FLAG: u32 = 0x0000_0002;
 pub const LLKHF_INJECTED_FLAG: u32 = 0x0000_0010;
 /// Win32 VK_ESCAPE virtual key code.
 pub const VK_ESCAPE_CODE: u32 = 0x1B;
+/// Win32 VK_F8 backup emergency-stop virtual key code.
+pub const VK_F8_CODE: u32 = 0x77;
 
 #[derive(Debug, Clone)]
 pub struct SafetySignal {
@@ -115,6 +117,11 @@ impl HumanOverrideDetector {
         let is_injected = (flags & LLKHF_INJECTED_FLAG) != 0;
         if is_injected || !is_key_down {
             return None;
+        }
+
+        if vk_code == VK_F8_CODE {
+            self.last_esc_down_ms = None;
+            return Some(SafetyReason::F8Hotkey);
         }
 
         if vk_code == VK_ESCAPE_CODE {
@@ -371,6 +378,17 @@ mod tests {
         assert_eq!(
             det.on_key_event(VK_ESCAPE_CODE, 0, true, 2900),
             Some(SafetyReason::DoubleEscape)
+        );
+    }
+
+    #[test]
+    fn f8_hotkey_triggers_only_when_physical() {
+        let mut det = HumanOverrideDetector::new(14, 1000);
+        assert_eq!(det.on_key_event(VK_F8_CODE, LLKHF_INJECTED_FLAG, true, 100), None);
+        assert_eq!(det.on_key_event(VK_F8_CODE, 0, false, 150), None);
+        assert_eq!(
+            det.on_key_event(VK_F8_CODE, 0, true, 200),
+            Some(SafetyReason::F8Hotkey)
         );
     }
 }

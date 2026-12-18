@@ -355,14 +355,14 @@ class InputExecutor:
             for i in range(action.clicks):
                 self._check_stop()
                 _send_mouse_abs(ax, ay)
-                _sleep_ms(2.5)
+                _sleep_ms(1.0)
                 self._check_stop()
                 _send_mouse_abs(ax, ay, down_f)
-                _sleep_ms(3.5)
+                _sleep_ms(1.8)
                 self._check_stop()
                 _send_mouse_abs(ax, ay, up_f)
                 if i + 1 < action.clicks:
-                    _sleep_ms(35.0)
+                    _sleep_ms(30.0)
             return f"clicked {action.button} x{action.clicks} at physical ({px},{py})"
 
         if isinstance(action, DragAction):
@@ -430,7 +430,7 @@ class InputExecutor:
                     raise _EmergencyAbort()
                 _send_key_vk(vk, key_up=False)
                 pressed.append(vk)
-                _sleep_ms(4.0)
+                _sleep_ms(6.0 if vk in _MODIFIER_VKS else 4.0)
             _sleep_ms(6.0)
             for vk in reversed(pressed):
                 _send_key_vk(vk, key_up=True)
@@ -443,7 +443,7 @@ class InputExecutor:
             if vk is None:
                 raise ValueError(f"Unknown key: '{action.key}'")
             _send_key_vk(vk, key_up=False)
-            _sleep_ms(4.0)
+            _sleep_ms(3.5)
             _send_key_vk(vk, key_up=True)
             return f"pressed key '{action.key}'"
 

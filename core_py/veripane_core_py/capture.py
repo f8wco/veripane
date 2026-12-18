@@ -50,7 +50,8 @@ class CachedFrame:
     frame_id: int
     timestamp_ms: int
     backend: str
-    image: Any  # Full-resolution RGB np.ndarray (HxWx3 uint8) or PIL Image
+    image: Any  # RGB or BGRA np.ndarray (HxWx3/4 uint8) or PIL Image
+    is_bgra: bool = False
 
 
 @dataclass(frozen=True)
@@ -178,6 +179,12 @@ class _DxgiDesktopDuplicator:
         self.height = 0
         self._last_bgra: np.ndarray | None = None
         self._d3d11: Any = None
+        self._scale_idx_cache: dict[tuple[int, int, int], tuple[np.ndarray, np.ndarray, int, int]] = {}
+        self._fn_acquire: Any = None
+        self._fn_release_frame: Any = None
+        self._fn_copy_res: Any = None
+        self._fn_map: Any = None
+        self._fn_unmap: Any = None
         self.ready = False
         if IS_WINDOWS:
             self._init()
@@ -268,6 +275,32 @@ class _DxgiDesktopDuplicator:
                     or not self.dupl.value
                 ):
                     return
+                # Pre-bind hot COM vtable callables once (avoids per-frame ctypes.WINFUNCTYPE creation)
+                dupl_vt = ctypes.cast(self.dupl, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                ctx_vt = ctypes.cast(self.ctx, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                self._fn_acquire = ctypes.WINFUNCTYPE(
+                    ctypes.c_long,
+                    ctypes.c_void_p,
+                    wintypes.UINT,
+                    ctypes.POINTER(_DXGI_OUTDUPL_FRAME_INFO),
+                    ctypes.POINTER(ctypes.c_void_p),
+                )(dupl_vt[8])
+                self._fn_release_frame = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p)(dupl_vt[14])
+                self._fn_copy_res = ctypes.WINFUNCTYPE(
+                    None, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p
+                )(ctx_vt[47])
+                self._fn_map = ctypes.WINFUNCTYPE(
+                    ctypes.c_long,
+                    ctypes.c_void_p,
+                    ctypes.c_void_p,
+                    wintypes.UINT,
+                    wintypes.UINT,
+                    wintypes.UINT,
+                    ctypes.POINTER(_D3D11_MAPPED_SUBRESOURCE),
+                )(ctx_vt[14])
+                self._fn_unmap = ctypes.WINFUNCTYPE(
+                    None, ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT
+                )(ctx_vt[15])
                 self.ready = True
             finally:
                 _com_release(out1)
@@ -280,10 +313,27 @@ class _DxgiDesktopDuplicator:
 
     def close(self) -> None:
         self.ready = False
+        self._fn_acquire = None
+        self._fn_release_frame = None
+        self._fn_copy_res = None
+        self._fn_map = None
+        self._fn_unmap = None
         _com_release(self.staging)
         _com_release(self.dupl)
         _com_release(self.ctx)
         _com_release(self.dev)
+
+    def _get_scale_indices(self, w: int, h: int, scale_width: int) -> tuple[np.ndarray, np.ndarray, int, int]:
+        key = (w, h, scale_width)
+        cached = self._scale_idx_cache.get(key)
+        if cached is not None:
+            return cached
+        eh = max(1, int(round(h * (scale_width / w))))
+        ys = np.linspace(0, h - 1, eh, dtype=np.intp)
+        xs = np.linspace(0, w - 1, scale_width, dtype=np.intp)
+        val = (ys, xs, scale_width, eh)
+        self._scale_idx_cache[key] = val
+        return val
 
     def _acquire_once(
         self, timeout_ms: int, scale_width: int
@@ -292,20 +342,12 @@ class _DxgiDesktopDuplicator:
 
         status: "frame" | "timeout" | "lost" | "empty_first"
         """
-        if not self.ready:
+        if not self.ready or self._fn_acquire is None:
             return ("lost", None, None, 0, 0)
 
         info = _DXGI_OUTDUPL_FRAME_INFO()
         res = ctypes.c_void_p()
-        hr = _com_vcall(
-            self.dupl,
-            8,
-            ctypes.c_long,
-            [wintypes.UINT, ctypes.POINTER(_DXGI_OUTDUPL_FRAME_INFO), ctypes.POINTER(ctypes.c_void_p)],
-            timeout_ms,
-            ctypes.byref(info),
-            ctypes.byref(res),
-        )
+        hr = self._fn_acquire(self.dupl, timeout_ms, ctypes.byref(info), ctypes.byref(res))
         u_hr = hr & 0xFFFFFFFF
         if u_hr == _DXGI_ERROR_WAIT_TIMEOUT:
             return ("timeout", None, None, self.width, self.height)
@@ -313,6 +355,15 @@ class _DxgiDesktopDuplicator:
             if u_hr == _DXGI_ERROR_ACCESS_LOST:
                 self._init()
             return ("lost", None, None, 0, 0)
+
+        # Pointer-only DWM update (zero pixel delta): skip expensive GPU staging copy when cached frame exists!
+        if info.AccumulatedFrames == 0 and self._last_bgra is not None:
+            _com_release(res)
+            try:
+                self._fn_release_frame(self.dupl)
+            except Exception:
+                pass
+            return ("timeout", None, None, self.width, self.height)
 
         tex = ctypes.c_void_p()
         try:
@@ -329,16 +380,13 @@ class _DxgiDesktopDuplicator:
             ):
                 return ("lost", None, None, 0, 0)
 
-            desc = _D3D11_TEXTURE2D_DESC()
-            _com_vcall(tex, 10, None, [ctypes.POINTER(_D3D11_TEXTURE2D_DESC)], ctypes.byref(desc))
-            w, h = int(desc.Width), int(desc.Height)
-            self.width, self.height = w, h
-
-            # First frame after DuplicateOutput with AccumulatedFrames==0 can be blank before DWM presents
-            if info.AccumulatedFrames == 0 and self._last_bgra is None:
-                return ("empty_first", None, None, w, h)
-
-            if not self.staging.value:
+            if self.width == 0 or self.height == 0 or not self.staging.value:
+                desc = _D3D11_TEXTURE2D_DESC()
+                _com_vcall(tex, 10, None, [ctypes.POINTER(_D3D11_TEXTURE2D_DESC)], ctypes.byref(desc))
+                w, h = int(desc.Width), int(desc.Height)
+                self.width, self.height = w, h
+                if info.AccumulatedFrames == 0 and self._last_bgra is None:
+                    return ("empty_first", None, None, w, h)
                 sdesc = _D3D11_TEXTURE2D_DESC(w, h, 1, 1, desc.Format, 1, 0, 3, 0, 0x20000, 0)
                 if (
                     _com_vcall(
@@ -357,60 +405,43 @@ class _DxgiDesktopDuplicator:
                     != 0
                 ):
                     return ("lost", None, None, 0, 0)
+            else:
+                w, h = self.width, self.height
 
-            _com_vcall(self.ctx, 47, None, [ctypes.c_void_p, ctypes.c_void_p], self.staging, tex)
+            self._fn_copy_res(self.ctx, self.staging, tex)
             mapped = _D3D11_MAPPED_SUBRESOURCE()
-            hr_m = _com_vcall(
-                self.ctx,
-                14,
-                ctypes.c_long,
-                [
-                    ctypes.c_void_p,
-                    wintypes.UINT,
-                    wintypes.UINT,
-                    wintypes.UINT,
-                    ctypes.POINTER(_D3D11_MAPPED_SUBRESOURCE),
-                ],
-                self.staging,
-                0,
-                1,
-                0,
-                ctypes.byref(mapped),
-            )
+            hr_m = self._fn_map(self.ctx, self.staging, 0, 1, 0, ctypes.byref(mapped))
             if hr_m != 0 or not mapped.pData:
                 return ("lost", None, None, 0, 0)
             try:
-                buf = (ctypes.c_uint8 * (mapped.RowPitch * h)).from_address(mapped.pData)
-                view = np.ctypeslib.as_array(buf).reshape((h, mapped.RowPitch // 4, 4))[:, :w, :]
+                stride_px = mapped.RowPitch // 4
+                # View staging texture as 32-bit pixels (4x fewer elements to index & gather!)
+                buf_u32 = (ctypes.c_uint32 * (stride_px * h)).from_address(mapped.pData)
+                view_u32 = np.ctypeslib.as_array(buf_u32).reshape((h, stride_px))
                 if scale_width > 0 and w > scale_width:
-                    eh = max(1, int(round(h * (scale_width / w))))
-                    ys = np.linspace(0, h - 1, eh, dtype=np.int32)
-                    xs = np.linspace(0, w - 1, scale_width, dtype=np.int32)
-                    scaled = np.ascontiguousarray(view[ys][:, xs])
+                    ys, xs, ew, eh = self._get_scale_indices(w, h, scale_width)
+                    sampled_rows = view_u32[ys]
+                    scaled_u32 = np.ascontiguousarray(sampled_rows[:, xs])
+                    scaled = scaled_u32.view(np.uint8).reshape((eh, ew, 4))
                 else:
-                    scaled = np.ascontiguousarray(view)
+                    scaled_u32 = np.ascontiguousarray(view_u32[:, :w])
+                    scaled = scaled_u32.view(np.uint8).reshape((h, w, 4))
                 self._last_bgra = scaled
                 return ("frame", None, scaled, w, h)
             finally:
-                _com_vcall(self.ctx, 15, None, [ctypes.c_void_p, wintypes.UINT], self.staging, 0)
+                self._fn_unmap(self.ctx, self.staging, 0)
         finally:
             _com_release(tex)
             _com_release(res)
             try:
-                _com_vcall(self.dupl, 14, ctypes.c_long, [])
+                self._fn_release_frame(self.dupl)
             except Exception:
                 pass
 
     def capture_scaled_bgra(
         self, *, scale_width: int, force: bool
     ) -> tuple[str, np.ndarray | None, int, int]:
-        """Captures scaled BGRA frame.
-
-        Returns `(status, scaled_bgra, phys_w, phys_h)` where status is:
-        - `"new"`: fresh GPU frame acquired
-        - `"unchanged"`: desktop has not changed since last DXGI present (zero GPU copy!)
-        - `"fallback"`: DXGI unavailable or lost; caller should use GDI fallback
-        """
+        """Captures scaled BGRA frame with zero-wait static detection and single-copy GPU readback."""
         if not self.ready:
             return ("fallback", None, 0, 0)
 
@@ -424,14 +455,9 @@ class _DxgiDesktopDuplicator:
                     return ("fallback", None, 0, 0)
             return ("fallback", None, 0, 0)
 
-        # Drain any queued DWM present so post-action forced frames always capture latest desktop pixels
-        st, _, scaled, w, h = self._acquire_once(timeout_ms=8 if force else 0, scale_width=scale_width)
+        # Instant non-blocking acquire (0ms timeout): zero 8ms stall on static desktops, zero double GPU copies!
+        st, _, scaled, w, h = self._acquire_once(timeout_ms=0, scale_width=scale_width)
         if st == "frame" and scaled is not None:
-            # Drain one additional queued frame if DWM presented back-to-back during an action
-            if force:
-                st2, _, scaled2, w2, h2 = self._acquire_once(timeout_ms=0, scale_width=scale_width)
-                if st2 == "frame" and scaled2 is not None:
-                    scaled, w, h = scaled2, w2, h2
             return ("new", scaled, w, h)
         if st == "timeout":
             if force and self._last_bgra is not None:
@@ -534,11 +560,12 @@ def compute_sampled_diff_ratio(
     """Fast vectorized numpy pixel-change ratio for static-screen silence."""
     if prev_rgb.shape != curr_rgb.shape or curr_rgb.size == 0:
         return 1.0
-    p = prev_rgb[::stride, ::stride, :3].astype(np.int16)
-    c = curr_rgb[::stride, ::stride, :3].astype(np.int16)
-    diff = np.abs(p - c)
-    changed = np.any(diff > channel_tol, axis=2)
-    return float(np.mean(changed))
+    p_sub = prev_rgb[::stride, ::stride, :3]
+    c_sub = curr_rgb[::stride, ::stride, :3]
+    if np.array_equal(p_sub, c_sub):
+        return 0.0
+    diff = np.abs(p_sub.astype(np.int16) - c_sub.astype(np.int16))
+    return float(np.mean(np.any(diff > channel_tol, axis=2)))
 
 
 def encode_stream_jpeg(img: Any, scale_width: int, quality: int) -> tuple[int, int, str]:
@@ -559,7 +586,11 @@ def encode_highres_crop_png(
     monitor: MonitorInfo,
     box_norm: tuple[int, int, int, int],
 ) -> tuple[tuple[int, int, int, int], str]:
-    arr = as_rgb_array(cached.image)
+    raw_img = cached.image
+    if cached.is_bgra and isinstance(raw_img, np.ndarray) and raw_img.ndim == 3 and raw_img.shape[2] >= 3:
+        arr = np.ascontiguousarray(raw_img[:, :, [2, 1, 0]])
+    else:
+        arr = as_rgb_array(raw_img)
     ih, iw, _ = arr.shape
     x1, y1, x2, y2 = norm_box_to_monitor_local_px(box_norm, monitor)
     # If cached image is scaled down relative to monitor, remap coordinates proportionally
@@ -711,7 +742,7 @@ class ScreenCapturer:
             elif self._prev_bgra is None:
                 dirty_ratio = 1.0
             else:
-                dirty_ratio = compute_sampled_diff_ratio(self._prev_bgra, scaled_bgra, stride=4)
+                dirty_ratio = compute_sampled_diff_ratio(self._prev_bgra, scaled_bgra, stride=8)
 
             if not force and dirty_ratio < self.min_dirty_ratio:
                 return None
@@ -729,15 +760,15 @@ class ScreenCapturer:
             ts = now_epoch_ms()
             latency_ms = (time.perf_counter() - t0) * 1000.0
 
-            # Keep cached frame RGB reference lazily updated only when new pixels arrived
+            # Zero-copy lazy BGRA reference in FrameStore (only swizzled to RGB if ROI crop is requested!)
             if not unchanged_fast or self.store.latest() is None:
-                rgb_cached = np.ascontiguousarray(scaled_bgra[:, :, [2, 1, 0]])
                 self.store.update(
                     CachedFrame(
                         frame_id=self._frame_seq,
                         timestamp_ms=ts,
                         backend=self.backend_name,
-                        image=rgb_cached,
+                        image=scaled_bgra,
+                        is_bgra=True,
                     )
                 )
 

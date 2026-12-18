@@ -18,6 +18,12 @@ from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
 from veripane_brain.ipc_client import CoreIpcClient
 from veripane_brain.memory import ActionMemoryStore
 from veripane_brain.models.base import VisionModelAdapter
+from veripane_brain.nl_planner import (
+    SubTaskSpec,
+    eval_math_expression,
+    extract_math_expression,
+    parse_natural_goal,
+)
 from veripane_brain.pipeline import VeriPanePipeline
 from veripane_brain.protocol import (
     Action,
@@ -33,13 +39,6 @@ from veripane_brain.protocol import (
 from veripane_brain.vision_brain import LocalVisualGroundingAdapter
 
 logger = logging.getLogger(__name__)
-
-
-@dataclass
-class SubTaskSpec:
-    kind: str  # "notepad_write" | "edge_search" | "calculator_eval" | "unseen_visual" | "unsupported"
-    raw_goal: str
-    params: dict = field(default_factory=dict)
 
 
 @dataclass
@@ -70,99 +69,6 @@ class CrossAppResult:
     skipped_count: int = 0
     subtasks: list[SubTaskOutcome] = field(default_factory=list)
     readback_summary: str = ""
-
-
-# ---- Quote-aware decomposition (Fixes #06, #07, #24) ----
-
-_QUOTE_SPAN_RX = re.compile(r"「[^」]*」|『[^』]*』|\"[^\"]*\"|'[^']*'")
-
-
-def _mask_quotes(text: str) -> tuple[str, dict[str, str]]:
-    spans: dict[str, str] = {}
-
-    def _repl(m: re.Match[str]) -> str:
-        key = f"__Q{len(spans)}__"
-        spans[key] = m.group(0)
-        return key
-
-    masked = _QUOTE_SPAN_RX.sub(_repl, text)
-    return (masked, spans)
-
-
-def _unmask_quotes(text: str, spans: dict[str, str]) -> str:
-    out = text
-    for k, v in spans.items():
-        out = out.replace(k, v)
-    return out
-
-
-def _strip_outer_quotes(s: str) -> str:
-    s = s.strip()
-    pairs = [("「", "」"), ("『", "』"), ('"', '"'), ("'", "'")]
-    for lo, hi in pairs:
-        if len(s) >= 2 and s.startswith(lo) and s.endswith(hi):
-            return s[1:-1]
-    return s
-
-
-def extract_math_expression(clause: str) -> str | None:
-    """Extracts a complete arithmetic expression (preserving leading minus, parentheses, decimals).
-
-    Returns None when no valid arithmetic expression exists (NEVER substitutes a fake default!).
-    """
-    normalized = clause.replace("×", "*").replace("÷", "/").replace("−", "-").replace("–", "-")
-    # Reject explicit unsupported math functions (sqrt / sin / log / etc.) instead of silently truncating
-    if re.search(r"平方根|开方|sqrt|sin|cos|tan|log|\^", normalized, re.IGNORECASE):
-        return None
-
-    # Find longest contiguous arithmetic expression containing at least one operator
-    candidates = re.findall(r"(?<!\d)-?\s*(?:\(?\s*-?\d+(?:\.\d+)?\s*\)?(?:\s*[\+\-\*\/]\s*\(?\s*-?\d+(?:\.\d+)?\s*\)?)+)", normalized)
-    if not candidates:
-        return None
-    expr = max(candidates, key=len)
-    expr = re.sub(r"\s+", "", expr)
-    # Validate balanced parentheses & safe AST
-    if eval_math_expression(expr) is None:
-        return None
-    return expr
-
-
-def eval_math_expression(expr: str) -> Decimal | None:
-    """Safely evaluates an arithmetic expression with exact Decimal math via AST."""
-    if not expr or not re.fullmatch(r"[0-9\.\+\-\*\/\(\)]+", expr):
-        return None
-    try:
-        tree = ast.parse(expr, mode="eval")
-    except SyntaxError:
-        return None
-
-    def _eval(node: ast.AST) -> Decimal:
-        if isinstance(node, ast.Expression):
-            return _eval(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-            return Decimal(str(node.value))
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-            v = _eval(node.operand)
-            return -v if isinstance(node.op, ast.USub) else v
-        if isinstance(node, ast.BinOp):
-            left = _eval(node.left)
-            right = _eval(node.right)
-            if isinstance(node.op, ast.Add):
-                return left + right
-            if isinstance(node.op, ast.Sub):
-                return left - right
-            if isinstance(node.op, ast.Mult):
-                return left * right
-            if isinstance(node.op, ast.Div):
-                if right == 0:
-                    raise ZeroDivisionError("division by zero")
-                return left / right
-        raise ValueError("Unsupported AST node")
-
-    try:
-        return _eval(tree)
-    except Exception:
-        return None
 
 
 def numbers_match_expected(actual_str: str, expected: Decimal) -> bool:
@@ -289,102 +195,8 @@ def is_edge_search_verified(initial_title: str, final_title: str, query: str) ->
 
 
 def decompose_cross_app_goal(sentence: str) -> list[SubTaskSpec]:
-    """Quote-safe single-sentence cross-app task decomposer (Fixes #06, #07)."""
-    text = (sentence or "").strip()
-    if not text:
-        return []
-
-    masked, spans = _mask_quotes(text)
-
-    # Split ONLY on separators outside quoted spans!
-    clauses_masked = [
-        c.strip()
-        for c in re.split(
-            r"[；;。\n]|(?:，|,)\s*(?=再|然后|接着|并|用|打开|在|and\s+then|then\s+)",
-            masked,
-        )
-        if c.strip()
-    ]
-    if len(clauses_masked) == 1:
-        parts = [p.strip() for p in re.split(r"[，,]", masked) if p.strip()]
-        app_hits = sum(
-            1
-            for p in parts
-            if re.search(r"记事本|notepad|edge|浏览器|搜|计算器|calc|画图|mspaint|paint", p, re.IGNORECASE)
-        )
-        if app_hits >= 2:
-            clauses_masked = parts
-
-    specs: list[SubTaskSpec] = []
-    for mc in clauses_masked:
-        full_clause = _unmask_quotes(mc, spans)
-        low_unquoted = mc.lower()
-
-        # Check outer (unquoted!) app keywords in explicit priority:
-        # 1. Edge browser search (outer intent mentions Edge/浏览器 + search verb)
-        if any(k in low_unquoted for k in ("edge", "浏览器", "bing")) and any(
-            k in low_unquoted for k in ("搜", "search", "查")
-        ):
-            qm = re.search(r"(__Q\d+__)", mc)
-            if qm:
-                query = _strip_outer_quotes(spans[qm.group(1)])
-            else:
-                m2 = re.search(
-                    r"(?:搜索|搜|search(?:\s+for)?)\s*(.+?)(?:并读回|并关闭|$)",
-                    full_clause,
-                    re.IGNORECASE,
-                )
-                query = _strip_outer_quotes(m2.group(1).strip(" ，,。.")) if m2 else ""
-            if query:
-                specs.append(SubTaskSpec(kind="edge_search", raw_goal=full_clause, params={"query": query}))
-            else:
-                specs.append(SubTaskSpec(kind="unsupported", raw_goal=full_clause, params={"reason": "Missing search query"}))
-            continue
-
-        # 2. Notepad write & readback (outer intent mentions 记事本/notepad)
-        if any(k in low_unquoted for k in ("记事本", "notepad")):
-            qm = re.search(r"(__Q\d+__)", mc)
-            if qm:
-                content = _strip_outer_quotes(spans[qm.group(1)])
-            else:
-                m2 = re.search(
-                    r"(?:写入并读回|写入|写|输入|打字|type|write)\s*(?:入|一段)?\s*(.+?)(?:并读回|并保存|$)",
-                    full_clause,
-                    re.IGNORECASE,
-                )
-                content = _strip_outer_quotes(m2.group(1).strip(" ，,。.")) if m2 else ""
-            if content:
-                specs.append(SubTaskSpec(kind="notepad_write", raw_goal=full_clause, params={"text": content}))
-            else:
-                specs.append(SubTaskSpec(kind="unseen_visual", raw_goal=full_clause, params={}))
-            continue
-
-        # 3. Calculator arithmetic (outer intent mentions 计算器/calc OR explicit arithmetic verb)
-        if any(k in low_unquoted for k in ("计算器", "calculator", "calc")) or re.search(
-            r"(?:算|计算)\s*-?\(?\d", full_clause
-        ):
-            expr = extract_math_expression(full_clause)
-            if expr is not None:
-                specs.append(SubTaskSpec(kind="calculator_eval", raw_goal=full_clause, params={"expr": expr}))
-            else:
-                specs.append(
-                    SubTaskSpec(
-                        kind="unsupported",
-                        raw_goal=full_clause,
-                        params={
-                            "reason": (
-                                f"No supported arithmetic expression found in {full_clause!r} "
-                                f"(refusing to substitute a default expression)"
-                            )
-                        },
-                    )
-                )
-            continue
-
-        # 4. Any other app or read-only inspection -> Vision + UIA pipeline
-        specs.append(SubTaskSpec(kind="unseen_visual", raw_goal=full_clause, params={}))
-
-    return specs
+    """General quote-safe natural-language cross-app decomposer."""
+    return parse_natural_goal(sentence)
 
 
 def _win32_helpers():
@@ -398,6 +210,7 @@ def _win32_helpers():
             get_window_info,
             get_window_rect,
             is_window_alive,
+            post_close_window,
             read_clipboard_text,
             write_clipboard_text,
         )
@@ -410,6 +223,7 @@ def _win32_helpers():
             "get_window_info": get_window_info,
             "get_window_rect": get_window_rect,
             "is_window_alive": is_window_alive,
+            "post_close_window": post_close_window,
             "read_clipboard_text": read_clipboard_text,
             "write_clipboard_text": write_clipboard_text,
         }
@@ -632,6 +446,35 @@ class CrossAppOrchestrator:
             return await self._fast_edge_search(spec, session_id=session_id, path_label=path_label)
         return await self._run_vision_subtask(spec, session_id=session_id, mode="control")
 
+    async def _ensure_foreground(
+        self,
+        w32: dict,
+        hwnd: int,
+        *,
+        expected_proc: str = "",
+        retries: int = 4,
+        settle_ms: int = 160,
+    ) -> tuple[bool, int]:
+        """Reliably brings `hwnd` to foreground with verification & retry (eliminates Edge/Notepad focus timeouts)."""
+        exp_low = expected_proc.lower()
+        for attempt in range(1, retries + 1):
+            if self.ipc.emergency_stop:
+                return (False, attempt)
+            w32["focus_window"](hwnd)
+            deadline = time.perf_counter() + (settle_ms / 1000.0)
+            while time.perf_counter() < deadline:
+                if self.ipc.emergency_stop:
+                    return (False, attempt)
+                fg = w32["get_foreground_window_info"]()
+                if fg is not None and (
+                    int(fg.hwnd) == int(hwnd)
+                    or (exp_low and exp_low in (fg.process_name or "").lower())
+                ):
+                    return (True, attempt)
+                await asyncio.sleep(0.015)
+            await asyncio.sleep(0.03)
+        return (False, retries)
+
     async def _fast_calculator(
         self, spec: SubTaskSpec, *, session_id: str, path_label: str
     ) -> SubTaskOutcome:
@@ -693,10 +536,12 @@ class CrossAppOrchestrator:
             if hwnd is None:
                 deadline = time.perf_counter() + 6.0
                 while time.perf_counter() < deadline:
+                    if self.ipc.emergency_stop:
+                        return SubTaskOutcome("calculator_eval", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason="EMERGENCY_STOP triggered during Calculator launch")
                     hwnd = _find_calc_hwnd()
                     if hwnd is not None:
                         break
-                    await asyncio.sleep(0.03)
+                    await asyncio.sleep(0.025)
 
             if hwnd is None:
                 return SubTaskOutcome(
@@ -709,16 +554,11 @@ class CrossAppOrchestrator:
                     blocked_reason="Calculator window did not appear",
                 )
 
-            w32["focus_window"](hwnd)
-            # Event-driven foreground check instead of flat 320ms sleep
-            fg_deadline = time.perf_counter() + (0.35 if launched_here else 0.15)
-            while time.perf_counter() < fg_deadline:
-                cur_fg = w32["get_window_info"](hwnd)
-                if cur_fg is not None:
-                    break
-                await asyncio.sleep(0.02)
+            await self._ensure_foreground(w32, hwnd, expected_proc="calculator", retries=4, settle_ms=140)
+            if self.ipc.emergency_stop:
+                return SubTaskOutcome("calculator_eval", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason="EMERGENCY_STOP triggered during Calculator focus")
             if launched_here:
-                await asyncio.sleep(0.12)
+                await asyncio.sleep(0.10)
 
             rc = w32["get_window_rect"](hwnd)
             assert rc is not None
@@ -934,19 +774,22 @@ class CrossAppOrchestrator:
 
         temp_file = self.work_dir / f"_veripane_fast_note_{int(time.time()*1000)}.txt"
         temp_file.write_text("", encoding="utf-8")
+        existing_np = set(w32["find_visible_windows"](process_name="Notepad.exe"))
         proc = subprocess.Popen(["notepad.exe", str(temp_file)])
         hwnd = None
         try:
             deadline = time.perf_counter() + 5.0
             while time.perf_counter() < deadline:
-                wins = (
-                    w32["find_visible_windows"](title_substr=temp_file.stem)
-                    or w32["find_visible_windows"](process_name="Notepad.exe")
-                )
+                if self.ipc.emergency_stop:
+                    return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason="EMERGENCY_STOP triggered during Notepad launch")
+                by_title = w32["find_visible_windows"](title_substr=temp_file.stem)
+                all_np = w32["find_visible_windows"](process_name="Notepad.exe")
+                new_np = [h for h in all_np if h not in existing_np]
+                wins = by_title or new_np or all_np
                 if wins:
                     hwnd = wins[0]
                     break
-                await asyncio.sleep(0.025)
+                await asyncio.sleep(0.020)
 
             if hwnd is None:
                 return SubTaskOutcome(
@@ -959,8 +802,12 @@ class CrossAppOrchestrator:
                     blocked_reason="Notepad window did not appear",
                 )
 
-            w32["focus_window"](hwnd)
-            await asyncio.sleep(0.09)
+            fg_ok, fg_attempts = await self._ensure_foreground(
+                w32, hwnd, expected_proc="notepad.exe", retries=4, settle_ms=140
+            )
+            if self.ipc.emergency_stop:
+                return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason="EMERGENCY_STOP triggered during Notepad focus")
+
             rc = w32["get_window_rect"](hwnd)
             assert rc is not None
             fg = w32["get_window_info"](hwnd)
@@ -978,43 +825,68 @@ class CrossAppOrchestrator:
                 )
             )
 
-            ok, msg, tier = await self._audit_and_execute(ClickAction(x=cx_n, y=cy_n), foreground=fg, session_id=session_id)
-            if not ok:
-                return SubTaskOutcome("notepad_write", spec.raw_goal, False, path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="blocked", auth_tier=tier, blocked_reason=msg)
-
             gate_dec = self.gatekeeper.evaluate(action=TypeTextAction(text=content), foreground=fg, session_id=session_id)
             if gate_dec.verdict != GateVerdict.ALLOW:
                 return SubTaskOutcome("notepad_write", spec.raw_goal, False, path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="blocked", auth_tier=gate_dec.tier.value, blocked_reason=gate_dec.reason)
 
-            prev_clip = w32["read_clipboard_text"]()
-            if w32["write_clipboard_text"](content):
-                await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "v"]))
-                await asyncio.sleep(0.04)
-                if prev_clip:
-                    w32["write_clipboard_text"](prev_clip)
-            else:
-                await self.ipc.execute_action(TypeTextAction(text=content))
-
-            await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "s"]))
             expected_norm = content.replace("\r\n", "\n")
             saved = ""
-            save_deadline = time.perf_counter() + 0.60
-            while time.perf_counter() < save_deadline:
-                await asyncio.sleep(0.025)
-                try:
-                    cur = temp_file.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
-                    if cur:
-                        saved = cur
-                        if saved == expected_norm:
+            attempts = 0
+            prev_clip = w32["read_clipboard_text"]()
+            try:
+                for attempt in range(1, 3):
+                    attempts = attempt
+                    if self.ipc.emergency_stop:
+                        return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason="EMERGENCY_STOP triggered during Notepad write")
+                    if attempt > 1:
+                        await self._ensure_foreground(w32, hwnd, expected_proc="notepad.exe", retries=3, settle_ms=140)
+                    ok, msg, tier = await self._audit_and_execute(ClickAction(x=cx_n, y=cy_n), foreground=fg, session_id=session_id)
+                    if not ok:
+                        return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted" if self.ipc.emergency_stop else path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="aborted" if self.ipc.emergency_stop else "blocked", auth_tier=tier, blocked_reason=msg)
+                    if attempt > 1:
+                        await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "a"]))
+                        await asyncio.sleep(0.035)
+                        await self.ipc.execute_action(KeyPressAction(key="backspace"))
+                        await asyncio.sleep(0.025)
+
+                    if w32["write_clipboard_text"](content):
+                        res_paste = await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "v"]))
+                        await asyncio.sleep(0.055)
+                        if res_paste.blocked_by_emergency_stop:
+                            return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason=res_paste.message)
+                    else:
+                        res_type = await self.ipc.execute_action(TypeTextAction(text=content))
+                        if res_type.blocked_by_emergency_stop:
+                            return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason=res_type.message)
+
+                    await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "s"]))
+                    save_deadline = time.perf_counter() + 0.55
+                    while time.perf_counter() < save_deadline:
+                        if self.ipc.emergency_stop:
                             break
-                except Exception:
-                    pass
-            await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "w"]))
+                        await asyncio.sleep(0.020)
+                        try:
+                            cur = temp_file.read_text(encoding="utf-8-sig").replace("\r\n", "\n")
+                            if cur:
+                                saved = cur
+                                if saved == expected_norm:
+                                    break
+                        except Exception:
+                            pass
+                    if saved == expected_norm:
+                        break
+                    logger.info("Notepad attempt %d mismatch (got=%r); retrying once", attempt, saved)
+            finally:
+                # Restore user clipboard ONLY after Notepad paste+save has completely finished!
+                if prev_clip:
+                    w32["write_clipboard_text"](prev_clip)
+
+            if not self.ipc.emergency_stop:
+                await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "w"]))
             await self.ipc.clear_overlay()
 
             ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            # Item #17: Strict exact equality (not loose substring!)
-            passed = saved == expected_norm
+            passed = (not self.ipc.emergency_stop) and (saved == expected_norm)
             if passed:
                 self.memory.record_success(
                     skill_key="notepad_write",
@@ -1028,12 +900,23 @@ class CrossAppOrchestrator:
                 kind="notepad_write",
                 goal=spec.raw_goal,
                 passed=passed,
-                path_used=path_label,
-                status="completed" if passed else "failed",
+                path_used="aborted" if self.ipc.emergency_stop else path_label,
+                status="aborted" if self.ipc.emergency_stop else ("completed" if passed else "failed"),
                 duration_ms=ms,
                 readback=saved,
-                details={"expected": expected_norm, "saved": saved, "exact_match": passed},
-                blocked_reason="" if passed else f"Saved content mismatch: expected {expected_norm!r}, got {saved!r}",
+                details={
+                    "expected": expected_norm,
+                    "saved": saved,
+                    "exact_match": passed,
+                    "attempts": attempts,
+                    "focus_ok": fg_ok,
+                    "focus_attempts": fg_attempts,
+                },
+                blocked_reason=(
+                    "EMERGENCY_STOP active"
+                    if self.ipc.emergency_stop
+                    else ("" if passed else f"Saved content mismatch: expected {expected_norm!r}, got {saved!r}")
+                ),
             )
         finally:
             if proc.poll() is None:
@@ -1087,37 +970,86 @@ class CrossAppOrchestrator:
         if not edge_path.exists():
             return SubTaskOutcome("edge_search", spec.raw_goal, False, path_label, 0.0, status="failed", blocked_reason="msedge.exe not found")
 
-        profile_dir = tempfile.mkdtemp(prefix="veripane_edge_fast_")
-        proc = subprocess.Popen(
-            [
-                str(edge_path),
-                f"--user-data-dir={profile_dir}",
-                "--no-first-run",
-                "--no-default-browser-check",
-                "--disable-sync",
-                "--new-window",
-                "--window-position=180,120",
-                "--window-size=1100,760",
-                "about:blank",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        hwnd = None
+        warm_profile = self.work_dir / "edge_fast_profile"
+        warm_profile.mkdir(parents=True, exist_ok=True)
+
+        def _launch_edge_window() -> tuple[subprocess.Popen, set[int]]:
+            before = set(w32["find_visible_windows"](process_name="msedge.exe"))
+            p = subprocess.Popen(
+                [
+                    str(edge_path),
+                    f"--user-data-dir={warm_profile}",
+                    "--no-first-run",
+                    "--no-default-browser-check",
+                    "--disable-sync",
+                    "--disable-features=msEdgeFRE,msImplicitSignIn",
+                    "--new-window",
+                    "--window-position=180,120",
+                    "--window-size=1100,760",
+                    "about:blank",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+            return (p, before)
+
+        async def _wait_for_new_edge(before: set[int], timeout_s: float = 6.0) -> int | None:
+            dl = time.perf_counter() + timeout_s
+            while time.perf_counter() < dl:
+                if self.ipc.emergency_stop:
+                    return None
+                all_e = w32["find_visible_windows"](process_name="msedge.exe")
+                new_e = [h for h in all_e if h not in before]
+                if new_e:
+                    return new_e[0]
+                blank_e = w32["find_visible_windows"](title_substr="about:blank", process_name="msedge.exe")
+                if blank_e:
+                    return blank_e[0]
+                await asyncio.sleep(0.04)
+            return None
+
+        proc: subprocess.Popen | None = None
+        hwnd: int | None = None
+        launch_attempts = 0
+        nav_attempts = 0
+        focus_recoveries = 0
+        initial_title = "about:blank"
+        final_title = ""
+        navigated = False
+
         try:
-            deadline = time.perf_counter() + 8.0
-            while time.perf_counter() < deadline:
-                wins = w32["find_visible_windows"](title_substr="about:blank", process_name="msedge.exe")
-                if wins:
-                    hwnd = wins[0]
+            for launch_try in range(1, 3):
+                launch_attempts = launch_try
+                if self.ipc.emergency_stop:
+                    return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", auth_tier=AuthTier.TIER_1_SESSION_GRANT.value, blocked_reason="EMERGENCY_STOP triggered before Edge launch")
+                proc, before_hwnds = _launch_edge_window()
+                hwnd = await _wait_for_new_edge(before_hwnds, timeout_s=6.0)
+                if hwnd is not None:
                     break
-                await asyncio.sleep(0.10)
+                logger.warning("Edge launch attempt %d did not surface a window; retrying", launch_try)
 
             if hwnd is None:
-                return SubTaskOutcome("edge_search", spec.raw_goal, False, path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="failed", blocked_reason="Edge window did not appear")
+                return SubTaskOutcome(
+                    "edge_search",
+                    spec.raw_goal,
+                    False,
+                    "aborted" if self.ipc.emergency_stop else path_label,
+                    round((time.perf_counter() - t0) * 1000.0, 1),
+                    status="aborted" if self.ipc.emergency_stop else "failed",
+                    auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
+                    blocked_reason="EMERGENCY_STOP active" if self.ipc.emergency_stop else "Edge window did not appear after 2 launch attempts",
+                )
 
-            w32["focus_window"](hwnd)
-            await asyncio.sleep(0.28)
+            fg_ok, fg_tries = await self._ensure_foreground(
+                w32, hwnd, expected_proc="msedge.exe", retries=5, settle_ms=180
+            )
+            if fg_tries > 1:
+                focus_recoveries += 1
+            if self.ipc.emergency_stop:
+                return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", auth_tier=AuthTier.TIER_1_SESSION_GRANT.value, blocked_reason="EMERGENCY_STOP triggered during Edge focus")
+            # Brief Chromium renderer/omnibox settle so first Ctrl+L never drops
+            await asyncio.sleep(0.16)
+
             rc = w32["get_window_rect"](hwnd)
             assert rc is not None
             fg = w32["get_window_info"](hwnd)
@@ -1126,6 +1058,9 @@ class CrossAppOrchestrator:
             x1n, y1n = w32["physical_to_norm"](rc[0], rc[1], mon)
             x2n, y2n = w32["physical_to_norm"](rc[2], rc[3], mon)
             cx_n, cy_n = w32["physical_to_norm"]((rc[0] + rc[2]) // 2, (rc[1] + rc[3]) // 2, mon)
+            addr_x_n, addr_y_n = w32["physical_to_norm"](
+                rc[0] + int((rc[2] - rc[0]) * 0.42), rc[1] + 54, mon
+            )
 
             await self.ipc.set_overlay(
                 OverlayState(
@@ -1136,41 +1071,81 @@ class CrossAppOrchestrator:
                 )
             )
 
-            await self._audit_and_execute(ClickAction(x=cx_n, y=cy_n), foreground=fg, session_id=session_id)
-            await self._audit_and_execute(HotkeyAction(keys=["ctrl", "l"]), foreground=fg, session_id=session_id)
-            await asyncio.sleep(0.08)
+            for attempt in range(1, 3):
+                nav_attempts = attempt
+                if self.ipc.emergency_stop:
+                    break
+                if attempt > 1 or not fg_ok:
+                    fg_ok, tries2 = await self._ensure_foreground(
+                        w32, hwnd, expected_proc="msedge.exe", retries=5, settle_ms=180
+                    )
+                    if tries2 > 1 or attempt > 1:
+                        focus_recoveries += 1
 
-            prev_clip = w32["read_clipboard_text"]()
-            if w32["write_clipboard_text"](query):
-                await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "v"]))
-                await asyncio.sleep(0.06)
+                click_pt = (cx_n, cy_n) if attempt == 1 else (addr_x_n, addr_y_n)
+                ok_c, msg_c, tier_c = await self._audit_and_execute(
+                    ClickAction(x=click_pt[0], y=click_pt[1]), foreground=fg, session_id=session_id
+                )
+                if not ok_c:
+                    return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted" if self.ipc.emergency_stop else path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="aborted" if self.ipc.emergency_stop else "blocked", auth_tier=tier_c, blocked_reason=msg_c)
+
+                if attempt > 1:
+                    await self.ipc.execute_action(KeyPressAction(key="esc"))
+                    await asyncio.sleep(0.03)
+
+                ok_l, msg_l, tier_l = await self._audit_and_execute(
+                    HotkeyAction(keys=["ctrl", "l"]), foreground=fg, session_id=session_id
+                )
+                if not ok_l:
+                    return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted" if self.ipc.emergency_stop else path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="aborted" if self.ipc.emergency_stop else "blocked", auth_tier=tier_l, blocked_reason=msg_l)
+                await asyncio.sleep(0.05)
+
+                prev_clip = w32["read_clipboard_text"]()
+                if w32["write_clipboard_text"](query):
+                    res_v = await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "v"]))
+                    await asyncio.sleep(0.06)
+                    if res_v.blocked_by_emergency_stop:
+                        if prev_clip:
+                            w32["write_clipboard_text"](prev_clip)
+                        break
+                else:
+                    res_t = await self.ipc.execute_action(TypeTextAction(text=query))
+                    if res_t.blocked_by_emergency_stop:
+                        break
+
+                ok_e, msg_e, tier_e = await self._audit_and_execute(
+                    KeyPressAction(key="enter"), foreground=fg, session_id=session_id
+                )
                 if prev_clip:
                     w32["write_clipboard_text"](prev_clip)
-            else:
-                await self.ipc.execute_action(TypeTextAction(text=query))
+                if not ok_e:
+                    return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted" if self.ipc.emergency_stop else path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="aborted" if self.ipc.emergency_stop else "blocked", auth_tier=tier_e, blocked_reason=msg_e)
 
-            await self._audit_and_execute(KeyPressAction(key="enter"), foreground=fg, session_id=session_id)
-
-            final_title = ""
-            navigated = False
-            nav_deadline = time.perf_counter() + 7.0
-            while time.perf_counter() < nav_deadline:
-                cur = w32["get_window_info"](hwnd)
-                if cur is not None:
-                    final_title = cur.window_title
-                    # Item #10: Strict search-result verification (no generic/error titles!)
-                    if is_edge_search_verified(initial_title, final_title, query):
-                        navigated = True
+                nav_timeout = 4.5 if attempt == 1 else 6.0
+                nav_deadline = time.perf_counter() + nav_timeout
+                while time.perf_counter() < nav_deadline:
+                    if self.ipc.emergency_stop:
                         break
-                await asyncio.sleep(0.15)
+                    cur = w32["get_window_info"](hwnd)
+                    if cur is not None:
+                        final_title = cur.window_title
+                        if is_edge_search_verified(initial_title, final_title, query):
+                            navigated = True
+                            break
+                    await asyncio.sleep(0.08)
 
-            await self._audit_and_execute(
-                HotkeyAction(keys=["alt", "f4"]), foreground=fg, session_id=session_id, allow_internal_close=True
-            )
+                if navigated or self.ipc.emergency_stop:
+                    break
+                logger.warning(
+                    "Edge search attempt %d timed out (title=%r); recovering focus & retrying",
+                    attempt,
+                    final_title,
+                )
+
             await self.ipc.clear_overlay()
-
             ms = round((time.perf_counter() - t0) * 1000.0, 1)
-            if navigated:
+            passed = navigated and not self.ipc.emergency_stop
+            if passed:
                 self.memory.record_success(
                     skill_key="edge_search",
                     app_name="msedge.exe",
@@ -1182,26 +1157,40 @@ class CrossAppOrchestrator:
             return SubTaskOutcome(
                 kind="edge_search",
                 goal=spec.raw_goal,
-                passed=navigated,
-                path_used=path_label,
-                status="completed" if navigated else "failed",
+                passed=passed,
+                path_used="aborted" if self.ipc.emergency_stop else path_label,
+                status="aborted" if self.ipc.emergency_stop else ("completed" if passed else "failed"),
                 duration_ms=ms,
                 readback=final_title,
                 auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
-                details={"query": query, "initial_title": initial_title, "final_title": final_title},
-                blocked_reason="" if navigated else f"Search navigation not verified (title={final_title!r})",
+                details={
+                    "query": query,
+                    "initial_title": initial_title,
+                    "final_title": final_title,
+                    "launch_attempts": launch_attempts,
+                    "nav_attempts": nav_attempts,
+                    "focus_recoveries": focus_recoveries,
+                },
+                blocked_reason=(
+                    "EMERGENCY_STOP active"
+                    if self.ipc.emergency_stop
+                    else ("" if passed else f"Search navigation not verified after {nav_attempts} attempt(s) (title={final_title!r})")
+                ),
             )
         finally:
-            if proc.poll() is None:
+            if hwnd is not None and w32 is not None:
                 try:
-                    proc.terminate()
-                    proc.wait(timeout=2)
+                    w32["post_close_window"](hwnd)
+                    close_dl = time.perf_counter() + 0.6
+                    while time.perf_counter() < close_dl and w32["is_window_alive"](hwnd):
+                        await asyncio.sleep(0.03)
                 except Exception:
-                    try:
-                        proc.kill()
-                    except Exception:
-                        pass
-            shutil.rmtree(profile_dir, ignore_errors=True)
+                    pass
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.wait(timeout=0.4)
+                except Exception:
+                    pass
 
     async def _run_vision_subtask(
         self, spec: SubTaskSpec, *, session_id: str, mode: str

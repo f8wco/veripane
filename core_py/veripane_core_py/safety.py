@@ -19,6 +19,7 @@ from veripane_core_py.win32_types import (
     MSLLHOOKSTRUCT,
     THREAD_PRIORITY_HIGHEST,
     VK_ESCAPE,
+    VK_F8,
     WH_KEYBOARD_LL,
     WH_MOUSE_LL,
     WM_KEYDOWN,
@@ -106,6 +107,9 @@ class HumanOverrideDetector:
             return None
 
         self.physical_events += 1
+        if vk_code == VK_F8:
+            self._last_esc_down_ms = None
+            return "f8_hotkey"
         if vk_code == VK_ESCAPE:
             if self._last_esc_down_ms is not None:
                 if (now_ms - self._last_esc_down_ms) <= self.double_esc_window_ms:

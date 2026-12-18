@@ -7,7 +7,14 @@ from pydantic import BaseModel, Field, TypeAdapter
 PROTOCOL_VERSION = 1
 
 MouseButton = Literal["left", "right", "middle"]
-SafetyReason = Literal["human_mouse_override", "double_escape", "manual_stop", "reset"]
+SafetyReason = Literal[
+    "human_mouse_override",
+    "double_escape",
+    "f8_hotkey",
+    "voice_stop",
+    "manual_stop",
+    "reset",
+]
 OverlayMode = Literal["control", "guide", "paused", "confirm"]
 AnnotationKind = Literal["box", "circle", "target"]
 

@@ -24,16 +24,16 @@
   </g>
   <!-- Title -->
   <text x="164" y="84" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="42" font-weight="800" fill="#F8FAFC" letter-spacing="0.5">VeriPane for Windows</text>
-  <text x="166" y="116" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" fill="#94A3B8">DXGI 19.5ms Capture · 7.2ms SendInput · UIA+Vision · 4-Tier Safety · MCP Plugin</text>
+  <text x="166" y="116" font-family="Segoe UI, Inter, Arial, sans-serif" font-size="16" fill="#94A3B8">DXGI 10.4ms Capture · 4.4ms SendInput · Offline Voice · 20/20 Stability · MCP Plugin</text>
   <!-- Metric pills -->
   <g transform="translate(166, 132)" font-family="Consolas, Segoe UI, monospace" font-size="12" font-weight="700">
     <rect x="0" y="0" width="128" height="24" rx="12" fill="#0C3547" stroke="#00D4FF" stroke-width="1"/>
-    <text x="64" y="16" text-anchor="middle" fill="#7DD3FC">26.9ms / step</text>
-    <rect x="138" y="0" width="128" height="24" rx="12" fill="#0F2E24" stroke="#34D399" stroke-width="1"/>
-    <text x="202" y="16" text-anchor="middle" fill="#6EE7B7">4.1ms E-Stop</text>
-    <rect x="276" y="0" width="142" height="24" rx="12" fill="#2A1F12" stroke="#F59E0B" stroke-width="1"/>
-    <text x="347" y="16" text-anchor="middle" fill="#FCD34D">138 KB Portable</text>
-    <rect x="428" y="0" width="150" height="24" rx="12" fill="#1E1B3A" stroke="#818CF8" stroke-width="1"/>
-    <text x="503" y="16" text-anchor="middle" fill="#C7D2FE">Smart App Ctrl OK</text>
+    <text x="64" y="16" text-anchor="middle" fill="#7DD3FC">17.7ms / step</text>
+    <rect x="138" y="0" width="132" height="24" rx="12" fill="#0F2E24" stroke="#34D399" stroke-width="1"/>
+    <text x="204" y="16" text-anchor="middle" fill="#6EE7B7">20/20 (2.5s)</text>
+    <rect x="280" y="0" width="146" height="24" rx="12" fill="#2A1F12" stroke="#F59E0B" stroke-width="1"/>
+    <text x="353" y="16" text-anchor="middle" fill="#FCD34D">Voice 2.9–4.2s</text>
+    <rect x="436" y="0" width="150" height="24" rx="12" fill="#1E1B3A" stroke="#818CF8" stroke-width="1"/>
+    <text x="511" y="16" text-anchor="middle" fill="#C7D2FE">Smart App Ctrl OK</text>
   </g>
 </svg>

@@ -347,7 +347,35 @@ def focus_window(hwnd: int) -> bool:
         return False
     if user32.IsIconic(hwnd):
         user32.ShowWindow(hwnd, SW_RESTORE)
-    return bool(user32.SetForegroundWindow(hwnd))
+    if user32.SetForegroundWindow(hwnd) and int(user32.GetForegroundWindow() or 0) == int(hwnd):
+        return True
+    # Windows foreground lock fallback: briefly attach thread input to current foreground thread
+    try:
+        fg_hwnd = user32.GetForegroundWindow()
+        cur_tid = int(kernel32.GetCurrentThreadId()) if kernel32 is not None else 0
+        fg_tid = int(user32.GetWindowThreadProcessId(fg_hwnd, None)) if fg_hwnd else 0
+        attached = False
+        if cur_tid and fg_tid and cur_tid != fg_tid:
+            attached = bool(user32.AttachThreadInput(cur_tid, fg_tid, True))
+        try:
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+        finally:
+            if attached:
+                user32.AttachThreadInput(cur_tid, fg_tid, False)
+    except Exception:
+        pass
+    return int(user32.GetForegroundWindow() or 0) == int(hwnd)
+
+
+def post_close_window(hwnd: int) -> bool:
+    """Sends WM_CLOSE directly to a specific HWND without relying on foreground Alt+F4."""
+    if not IS_WINDOWS or user32 is None or not hwnd:
+        return False
+    try:
+        return bool(user32.PostMessageW(hwnd, 0x0010, 0, 0))
+    except Exception:
+        return False
 
 
 def _walk_com_uia_tree(hwnd: int, monitor: MonitorInfo, max_elements: int) -> list[UiaElementInfo]:

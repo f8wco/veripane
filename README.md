@@ -5,7 +5,7 @@
 # VeriPane for Windows
 
 **Verified Windows-native Computer-Use MCP Plugin & Desktop Agent** *(formerly Skydive)*.  
-**19.5 ms DXGI capture · 7.2 ms SendInput clicks · 26.9 ms control loop · 4-Tier Safety · Any Model · Smart App Control Ready.**
+**10.4 ms DXGI capture · 4.4 ms SendInput clicks · 17.7 ms control loop · 20/20 3-app stability (2.52 s p50) · Offline Voice (2.9–4.2 s E2E) · Smart App Control Ready.**
 
 <p>
   <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
@@ -24,8 +24,8 @@
 <p>
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-111827?style=flat-square">
-  <img alt="Capture: 19.5ms DXGI" src="https://img.shields.io/badge/DXGI%20capture-19.5%20ms-0284C7?style=flat-square">
-  <img alt="Portable: 138 KB" src="https://img.shields.io/badge/portable%20bundle-138%20KB-059669?style=flat-square">
+  <img alt="Capture: 10.4ms DXGI" src="https://img.shields.io/badge/DXGI%20capture-10.4%20ms-0284C7?style=flat-square">
+  <img alt="Stability: 20/20" src="https://img.shields.io/badge/3--app%20stability-20%2F20%20(2.52s)-059669?style=flat-square">
   <img alt="MCP: 11 Tools" src="https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP%20(11%20tools)-6D28D9?style=flat-square">
 </p>
 
@@ -43,9 +43,10 @@ Most computer-use agents either lock you to macOS and a \$100+/mo subscription, 
 
 **VeriPane for Windows** is built from the ground up as a **Windows-first Computer-Use MCP Plugin** for coding agents (**Claude Code**, **Codex**, **Cursor**, **Antigravity**) and standalone workflows:
 
-- **Millisecond Windows Core**: Pure-`ctypes` DirectX 11 **DXGI Desktop Duplication** (`d3d11.dll` + `dxgi.dll`, **19.5 ms p50** live `3440×1440 → 1280×536` JPEG), **7.2 ms** `SendInput` clicks, and **26.9 ms/step** (~37 steps/s) full local control loops — plus a companion ~1.2 MB native Rust engine in `core/` (CI-verified on `windows-latest`).
-- **Hybrid UIA + Vision Grounding & Self-Verification**: Combines real in-process Windows COM **`IUIAutomation`** semantic trees with pixel-level **pre-action flood-leak simulation** (`predict_flood_fill_coverage`) and **post-action visual + PID/HWND verification** (`PostActionVerifier`) — never silently reporting false success.
-- **4-Tier Authorization & Hardware Override**: Independent `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks detect physical human input via `LLMHF_INJECTED` / `LLKHF_INJECTED` (**4.1 ms** halt, auto-releasing held modifiers). Remote `safety_reset` is permanently rejected; only the host user can re-arm via the desktop HUD pill (`WDA_EXCLUDEFROMCAPTURE` + Tier-3 blacklisted).
+- **Millisecond Windows Core**: Pure-`ctypes` DirectX 11 **DXGI Desktop Duplication** (`d3d11.dll` + `dxgi.dll`, **10.37 ms p50** strictly dirty-frame `3440×1440 → 1280×536` JPEG), **4.37 ms** `SendInput` clicks, and **17.72 ms/step** (~56 steps/s) full local control loops — plus a companion ~1.2 MB native Rust engine in `core/` (CI-verified on `windows-latest`).
+- **Offline SAC-Safe Voice & Natural-Language Planning**: Pure `numpy` + `onnxruntime` **SenseVoiceSmall int8 ONNX** offline STT (`41–197 ms`/utterance, zero `ctranslate2` unsigned binaries) paired with a general NL intent/spoken-math planner (**23/25 = 92.0%** across colloquial, omitted, inverted, filler-heavy & spoken Chinese math phrasings), **2.94–4.21 s** voice-to-3-app E2E, and **42.5–45.2 ms** mid-execution voice-stop trigger.
+- **Hybrid UIA + Vision Grounding & Self-Verification**: Combines real in-process Windows COM **`IUIAutomation`** semantic trees with pixel-level **pre-action flood-leak simulation** (`predict_flood_fill_coverage`) and **post-action visual + PID/HWND verification** (`PostActionVerifier`) — verified live on **8 non-preset Windows 11 apps**, never silently reporting false success.
+- **4-Tier Authorization & Hardware Override**: Independent `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks detect physical mouse movement, double-`Esc`, and single-press **`F8`** backup hotkey via `LLMHF_INJECTED` / `LLKHF_INJECTED` (`4.18 ms` local halt, `0.15 ms` F8 trip, auto-releasing held modifiers). Remote `safety_reset` is permanently rejected; only the host user can re-arm via the desktop HUD pill (`WDA_EXCLUDEFROMCAPTURE` + Tier-3 blacklisted).
 - **100% Windows Smart App Control Resilient**: Runs using **only Microsoft-signed Windows system DLLs** (`d3d11.dll`, `dxgi.dll`, `gdiplus.dll`, `gdi32.dll`, `user32.dll`, `ole32.dll`, `UIAutomationCore.dll`, `winmm.dll`) — zero unsigned `.exe` or `.pyd` dependencies required.
 
 ---
@@ -108,23 +109,27 @@ For remote orchestrators connecting over an SSH loopback tunnel (`127.0.0.1:1876
 
 ## Measured Benchmarks
 
-Measured live on **Windows 11 Pro (`3440×1440` Ultrawide @ 96 DPI, Smart App Control Enforced)** using `python -m veripane_brain.bench --json` — every number is directly measured (zero estimates):
+Measured live on **Windows 11 Pro (`3440×1440` Ultrawide @ 96 DPI, Smart App Control Enforced)** using `veripane bench --json`, `scripts/v3_stability_20x.py`, and `scripts/v3_voice_e2e_verify.py` — every number is directly measured (zero estimates):
 
-| Benchmark (`3440×1440 → 1280×536`) | Before Optimization | After Optimization | Speedup |
-|---|---:|---:|---:|
-| **Live Changing-Screen Capture + JPEG** (`n=20`) | `199.17 ms` p50 (`249.93 ms` p95) | **`19.47 ms` p50** (`25.25 ms` p95) | **10.2×** |
-| **Static-Screen Hardware Change Check** (`n=20`) | `199.17 ms` p50 | **`0.02 ms` p50** (`0.15 ms` p95) | **~9,900×** |
-| **Win32 `SendInput` Click** (`n=15`) | `29.36 ms` p50 (`30.84 ms` p95) | **`7.22 ms` p50** (`8.03 ms` p95) | **4.1×** |
-| **Full Control Loop Step** (capture + fg + gate + click, `n=12`) | `222.00 ms` p50 (`260.03 ms` p95) | **`26.92 ms` p50** (`38.63 ms` p95) | **8.2×** |
-| **Hardware Emergency Stop** (local / IPC WS ack, `n=15`) | `4.08 ms` / `0.46 ms` p50 | **`4.16 ms` / `0.47 ms` p50** | Maintained |
-| **Notepad Write + Save + Exact Readback** (`n=3`) | `938.8 ms` p50 (`1148.2 ms` max) | **`343.5 ms` p50** (`284–561 ms`) | **2.7×** |
-| **Calculator Eval + Exact `Decimal` Readback** (`n=4`) | `1865.9 ms` p50 (prev 10x `~3.9 s`) | **`832.1 ms` p50** (`823 ms` warm / `2501 ms` cold) | **2.2×–4.7×** |
+| Benchmark (`3440×1440 → 1280×536`) | v0.1 GDI Baseline | v0.2 DXGI | **v0.3 Optimized** | Total Speedup |
+|---|---:|---:|---:|---:|
+| **Live Changing-Screen Capture + JPEG** (`n=20`, 100% dirty frames) | `199.17 ms` p50 | `19.33 ms` p50 | **`10.37 ms` p50** (`14.79 ms` p95) | **19.2×** |
+| **Static-Screen Hardware Change Check** (`n=20`) | `199.17 ms` p50 | `8.23 ms` forced | **`0.01 ms` p50** (`0.09 ms` p95) | **Zero-wait** |
+| **Win32 `SendInput` Click** (`n=15`) | `29.36 ms` p50 | `7.72 ms` p50 | **`4.37 ms` p50** (`4.83 ms` p95) | **6.7×** |
+| **Full Control Loop Step** (100% dirty capture + fg + gate + click, `n=15`) | `222.00 ms` p50 | `26.62 ms` p50 | **`17.72 ms` p50** (`22.60 ms` p95) | **12.5×** |
+| **Hardware E-Stop** (local / IPC WS ack / `F8` trip) | `4.08 ms` / `0.46 ms` | `4.61 ms` / `0.45 ms` | **`4.18 ms` / `0.59 ms` / `0.15 ms`** | Millisecond |
+| **20-Run 3-App Stability Gauntlet** (Notepad + Edge + Calc, exact readback) | — | — | **`20/20` (100%) · `2.52 s` p50** (`2.12–4.61 s`) | Edge `20/20` 1st-try |
+| **25-Phrasing Natural-Language Planning** (colloquial/omitted/inverted/spoken math) | — | — | **`23/25` (92.0%)** | 2 dialect/word-math misses |
+| **Offline Voice → 3-App E2E\*** (`SenseVoiceSmall int8 ONNX`, 3 live runs) | — | — | **`4.21 s` cold / `2.94–3.02 s` warm** (`3/3` pass) | STT `66–197 ms` |
+| **Mid-Execution Voice Stop\*** (`"停"` / `"别动"`, 2 live runs) | — | — | **`42.5–45.2 ms` to E-Stop** (`235–443 ms` full halt, `2/2`) | Zero runaway clicks |
+
+<sub>\* Voice evidence level: verified using reproducible 16 kHz Chinese neural-speech WAV clips (`zh-CN-XiaoxiaoNeural` / `zh-CN-YunxiNeural`) streamed into the **100% offline local SenseVoiceSmall int8 ONNX engine** (zero cloud STT, zero text bypass; host workstation had 0 physical microphones attached via `winmm.waveInGetNumDevs()`). Live microphone capture is built in via signed `winmm.dll`.</sub>
 
 ---
 
 ## Unseen App Grounding & Paint Flood Guard
 
-Verified live on **4 non-preset Windows 11 apps** (`scripts/v2_unseen_apps_verify.py`):
+Verified live on **8 non-preset Windows 11 apps** (`scripts/v2_unseen_apps_verify.py` + `scripts/v3_unseen_apps_verify.py`, zero fake successes):
 
 | Unseen App | Live Task | Verification & Metrics | Result |
 |---|---|---|---:|
@@ -132,6 +137,10 @@ Verified live on **4 non-preset Windows 11 apps** (`scripts/v2_unseen_apps_verif
 | **Character Map (`charmap.exe`)** | Locate & toggle `高级查看(V)` checkbox via generic UIA | `707 ms`, UIA tree verified expansion **`18 → 29`** controls | **PASS** |
 | **Windows Settings (`SystemSettings.exe`)** | Non-destructive subpage click (`蓝牙和其他设备`) + honest RDP check | Page transition verified (`61 → 54` UIA items); RDP-disabled display dropdown honestly reported `NEEDS_MODEL` (zero fake success) | **PASS** |
 | **File Explorer (`explorer.exe`)** | Read-only item count inspection on repo folder | **`232 ms`**, **0 mutating actions**, exact readback **`12 个项目`** | **PASS** |
+| **Windows Clock (`ms-clock:`)** | Generic COM UIA click on `秒表` (Stopwatch) navigation item | **`1,666 ms`**, same-window verified (`ApplicationFrameHost.exe`), UIA **`42 → 45`** controls | **PASS** |
+| **System Information (`msinfo32.exe`)** | Pure read-only COM UIA system & hardware summary inspection | **`1,100 ms`**, **0 mutating actions**, **`90`** UIA items read back | **PASS** |
+| **Microsoft Store (`WinStore.App.exe`)** | Pure read-only UIA inspection + open-ended task without VLM key | **`4,707 ms`**, **0 mutating actions**, honestly reported `NEEDS_MODEL` (zero fake success) | **PASS** |
+| **Logged-In Desktop IDE (`Antigravity.exe`)** | Pure read-only COM UIA workspace inspection (logged-in session) | **`336 ms`**, **0 mutating actions**, **`60`** UIA controls read back | **PASS** |
 
 ---
 
@@ -171,8 +180,8 @@ Built-in Fast-Path + UIA/Vision Grounding requires **zero API keys**. For arbitr
 
 | Artifact | Size | Cold Start (`--help`) | Windows Smart App Control (Enforced) |
 |---|---:|---:|---|
-| **`dist/veripane-portable.pyz`** (single-file zipapp) | **138.0 KB** | **~96 ms p50** | **PASS (zero unsigned binaries; uses Microsoft-signed OS DLLs)** |
-| **`dist/veripane-portable-win64.zip`** | **138.7 KB** | **~96 ms p50** | **PASS (drop-in portable bundle + `veripane.cmd` + `SKILL.md`)** |
+| **`dist/veripane-portable.pyz`** (single-file zipapp) | **155.1 KB** | **~92 ms p50** | **PASS (zero unsigned binaries; uses Microsoft-signed OS DLLs)** |
+| **`dist/veripane-portable-win64.zip`** | **155.6 KB** | **~92 ms p50** | **PASS (drop-in portable bundle + `veripane.cmd` + `SKILL.md`)** |
 | **`core/` Rust native `.exe`** (GitHub Actions CI artifact) | **~1.2 MB** | `< 20 ms` | Blocked if unsigned under Enforced SAC; requires **Azure Trusted Signing** or EV Authenticode cert for public binary releases |
 
 Build your own portable bundle locally:

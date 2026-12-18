@@ -27,6 +27,8 @@ pub struct VirtualDesktopInfo {
 pub enum SafetyReason {
     HumanMouseOverride,
     DoubleEscape,
+    F8Hotkey,
+    VoiceStop,
     ManualStop,
     Reset,
 }

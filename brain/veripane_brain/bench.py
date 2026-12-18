@@ -89,14 +89,18 @@ async def run_benchmarks(
     cap_changing_dirty_hits = 0
     last_pkt = warm
     try:
-        for _ in range(capture_runs):
-            await asyncio.sleep(0.025)  # Ensure fresh DWM GPU frame present on screen
+        attempts = 0
+        max_attempts = capture_runs * 3
+        while len(cap_changing_samples) < capture_runs and attempts < max_attempts:
+            attempts += 1
+            await asyncio.sleep(0.028)  # Ensure fresh DWM GPU frame present on screen
             t0 = time.perf_counter()
             pkt = capturer.capture_next(force=True)
-            cap_changing_samples.append((time.perf_counter() - t0) * 1000.0)
+            dt = (time.perf_counter() - t0) * 1000.0
             if pkt is not None:
                 last_pkt = pkt
                 if pkt.dirty_ratio > 0:
+                    cap_changing_samples.append(dt)
                     cap_changing_dirty_hits += 1
     finally:
         try:
