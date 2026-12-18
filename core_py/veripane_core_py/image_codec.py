@@ -42,8 +42,12 @@ _kernel32: Any = None
 
 _PIXEL_FORMAT_32BPP_ARGB = 0x0026200A
 _PIXEL_FORMAT_32BPP_RGB = 0x00022009
+_PIXEL_FORMAT_24BPP_RGB = 0x00021808
 _GMEM_MOVEABLE = 0x0002
 _IMAGE_LOCK_MODE_READ = 1
+_IMAGE_LOCK_MODE_USER_INPUT_BUF = 4
+_INTERPOLATION_MODE_BILINEAR = 3
+_PIXEL_OFFSET_MODE_HALF = 4
 
 
 class _GUID(ctypes.Structure):
@@ -216,6 +220,18 @@ def _ensure_gdiplus() -> bool:
             _gdiplus.GdipBitmapLockBits.restype = ctypes.c_int
             _gdiplus.GdipBitmapUnlockBits.argtypes = [ctypes.c_void_p, ctypes.POINTER(_BitmapData)]
             _gdiplus.GdipBitmapUnlockBits.restype = ctypes.c_int
+            _gdiplus.GdipGetImageGraphicsContext.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            _gdiplus.GdipGetImageGraphicsContext.restype = ctypes.c_int
+            _gdiplus.GdipDeleteGraphics.argtypes = [ctypes.c_void_p]
+            _gdiplus.GdipDeleteGraphics.restype = ctypes.c_int
+            _gdiplus.GdipSetInterpolationMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            _gdiplus.GdipSetInterpolationMode.restype = ctypes.c_int
+            _gdiplus.GdipSetPixelOffsetMode.argtypes = [ctypes.c_void_p, ctypes.c_int]
+            _gdiplus.GdipSetPixelOffsetMode.restype = ctypes.c_int
+            _gdiplus.GdipDrawImageRectI.argtypes = [
+                ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int
+            ]
+            _gdiplus.GdipDrawImageRectI.restype = ctypes.c_int
 
             tok = ctypes.c_void_p()
             inp = _GdiplusStartupInput(1, None, False, False)
@@ -243,8 +259,68 @@ def as_rgb_array(img: Any) -> np.ndarray:
     return np.ascontiguousarray(arr, dtype=np.uint8)
 
 
+def _resize_rgb_gdiplus(arr: np.ndarray, tw: int, th: int) -> np.ndarray | None:
+    """Zero-channel-swap bilinear resize via Microsoft-signed gdiplus.dll (channel-order invariant!)."""
+    if not _ensure_gdiplus():
+        return None
+    h, w, _ = arr.shape
+    src_row = w * 3
+    src_stride = (src_row + 3) & ~3
+    if src_stride == src_row and arr.flags.c_contiguous:
+        src_buf = arr
+    else:
+        src_buf = np.zeros((h, src_stride), dtype=np.uint8)
+        src_buf[:, :src_row] = arr.reshape(h, src_row)
+
+    dst_row = tw * 3
+    dst_stride = (dst_row + 3) & ~3
+    if dst_stride == dst_row:
+        dst_buf = np.empty((th, tw, 3), dtype=np.uint8)
+    else:
+        dst_buf = np.empty((th, dst_stride), dtype=np.uint8)
+
+    src_bmp = ctypes.c_void_p()
+    dst_bmp = ctypes.c_void_p()
+    gfx = ctypes.c_void_p()
+    try:
+        if (
+            _gdiplus.GdipCreateBitmapFromScan0(
+                w, h, src_stride, _PIXEL_FORMAT_24BPP_RGB, src_buf.ctypes.data, ctypes.byref(src_bmp)
+            )
+            != 0
+            or not src_bmp.value
+        ):
+            return None
+        if (
+            _gdiplus.GdipCreateBitmapFromScan0(
+                tw, th, dst_stride, _PIXEL_FORMAT_24BPP_RGB, dst_buf.ctypes.data, ctypes.byref(dst_bmp)
+            )
+            != 0
+            or not dst_bmp.value
+        ):
+            return None
+        if _gdiplus.GdipGetImageGraphicsContext(dst_bmp, ctypes.byref(gfx)) != 0 or not gfx.value:
+            return None
+        _gdiplus.GdipSetInterpolationMode(gfx, _INTERPOLATION_MODE_BILINEAR)
+        _gdiplus.GdipSetPixelOffsetMode(gfx, _PIXEL_OFFSET_MODE_HALF)
+        if _gdiplus.GdipDrawImageRectI(gfx, src_bmp, 0, 0, tw, th) != 0:
+            return None
+        if dst_stride == dst_row:
+            return dst_buf
+        return np.ascontiguousarray(dst_buf[:, :dst_row].reshape((th, tw, 3)))
+    except Exception:
+        return None
+    finally:
+        if gfx.value:
+            _gdiplus.GdipDeleteGraphics(gfx)
+        if dst_bmp.value:
+            _gdiplus.GdipDisposeImage(dst_bmp)
+        if src_bmp.value:
+            _gdiplus.GdipDisposeImage(src_bmp)
+
+
 def resize_rgb(rgb: np.ndarray, new_w: int, new_h: int) -> np.ndarray:
-    """Fast vectorized bilinear resize of HxWx3 uint8 RGB arrays (no Pillow required)."""
+    """Fast bilinear resize of HxWx3 uint8 RGB arrays (PIL -> native Windows GDI+ -> separable NumPy)."""
     arr = as_rgb_array(rgb)
     h, w, _ = arr.shape
     tw = max(1, int(new_w))
@@ -256,18 +332,27 @@ def resize_rgb(rgb: np.ndarray, new_w: int, new_h: int) -> np.ndarray:
         pil_img = _PIL_Image.fromarray(arr, mode="RGB")
         return np.asarray(pil_img.resize((tw, th), _PIL_Image.Resampling.BILINEAR), dtype=np.uint8)
 
-    y_coords = np.linspace(0.0, max(0, h - 1), th, dtype=np.float32)
-    x_coords = np.linspace(0.0, max(0, w - 1), tw, dtype=np.float32)
-    y0 = np.floor(y_coords).astype(np.int32)
-    x0 = np.floor(x_coords).astype(np.int32)
-    y1 = np.minimum(y0 + 1, h - 1)
-    x1 = np.minimum(x0 + 1, w - 1)
-    wy = (y_coords - y0)[:, None, None]
-    wx = (x_coords - x0)[None, :, None]
+    if IS_WINDOWS:
+        gdip_out = _resize_rgb_gdiplus(arr, tw, th)
+        if gdip_out is not None:
+            return gdip_out
 
-    top = arr[y0][:, x0] * (1.0 - wx) + arr[y0][:, x1] * wx
-    bot = arr[y1][:, x0] * (1.0 - wx) + arr[y1][:, x1] * wx
-    out = top * (1.0 - wy) + bot * wy
+    # Separable 1D H-then-V bilinear fallback (shrinks smaller axis first to avoid 4x full-frame gathers)
+    x_coords = np.linspace(0.0, max(0, w - 1), tw, dtype=np.float32)
+    x0 = np.floor(x_coords).astype(np.int32)
+    x1 = np.minimum(x0 + 1, w - 1)
+    wx = (x_coords - x0)[None, :, None]
+    y_coords = np.linspace(0.0, max(0, h - 1), th, dtype=np.float32)
+    y0 = np.floor(y_coords).astype(np.int32)
+    y1 = np.minimum(y0 + 1, h - 1)
+    wy = (y_coords - y0)[:, None, None]
+
+    if tw * h <= w * th:
+        horiz = arr[:, x0, :] * (1.0 - wx) + arr[:, x1, :] * wx
+        out = horiz[y0, :, :] * (1.0 - wy) + horiz[y1, :, :] * wy
+    else:
+        vert = arr[y0, :, :] * (1.0 - wy) + arr[y1, :, :] * wy
+        out = vert[:, x0, :] * (1.0 - wx) + vert[:, x1, :] * wx
     return np.clip(np.rint(out), 0, 255).astype(np.uint8)
 
 
@@ -370,28 +455,30 @@ def _decode_gdiplus(raw_bytes: bytes) -> np.ndarray:
         h = wintypes.UINT()
         _gdiplus.GdipGetImageWidth(bmp, ctypes.byref(w))
         _gdiplus.GdipGetImageHeight(bmp, ctypes.byref(h))
-        if w.value == 0 or h.value == 0:
+        wi, hi = int(w.value), int(h.value)
+        if wi == 0 or hi == 0:
             raise ValueError("Decoded image has zero dimension")
 
+        # Zero-copy decode straight into pre-allocated contiguous NumPy BGRA buffer via UserInputBuf!
+        bgra = np.empty((hi, wi, 4), dtype=np.uint8)
         bdata = _BitmapData()
-        rc = _RectI(0, 0, int(w.value), int(h.value))
+        bdata.Width = wi
+        bdata.Height = hi
+        bdata.Stride = wi * 4
+        bdata.PixelFormat = _PIXEL_FORMAT_32BPP_ARGB
+        bdata.Scan0 = bgra.ctypes.data
+        rc = _RectI(0, 0, wi, hi)
         st_lock = _gdiplus.GdipBitmapLockBits(
-            bmp, ctypes.byref(rc), _IMAGE_LOCK_MODE_READ, _PIXEL_FORMAT_32BPP_ARGB, ctypes.byref(bdata)
+            bmp,
+            ctypes.byref(rc),
+            _IMAGE_LOCK_MODE_READ | _IMAGE_LOCK_MODE_USER_INPUT_BUF,
+            _PIXEL_FORMAT_32BPP_ARGB,
+            ctypes.byref(bdata),
         )
-        if st_lock != 0 or not bdata.Scan0:
+        if st_lock != 0:
             raise ValueError(f"GdipBitmapLockBits failed (status={st_lock})")
-        try:
-            stride = int(bdata.Stride)
-            abs_stride = abs(stride)
-            raw_buf = ctypes.string_at(bdata.Scan0, abs_stride * int(h.value))
-        finally:
-            _gdiplus.GdipBitmapUnlockBits(bmp, ctypes.byref(bdata))
-
-        rows = np.frombuffer(raw_buf, dtype=np.uint8).reshape((int(h.value), abs_stride))
-        if stride < 0:
-            rows = rows[::-1]
-        bgra = rows[:, : int(w.value) * 4].reshape((int(h.value), int(w.value), 4))
-        return np.ascontiguousarray(bgra[:, :, [2, 1, 0]])
+        _gdiplus.GdipBitmapUnlockBits(bmp, ctypes.byref(bdata))
+        return np.ascontiguousarray(bgra[:, :, 2::-1])
     finally:
         if bmp.value:
             _gdiplus.GdipDisposeImage(bmp)
@@ -416,11 +503,7 @@ def encode_jpeg_bgra(bgra: np.ndarray, quality: int = 80) -> bytes:
                 raise RuntimeError(f"GdipCreateBitmapFromScan0 failed (status={st})")
             if _ole32.CreateStreamOnHGlobal(None, True, ctypes.byref(stream)) != 0 or not stream.value:
                 raise RuntimeError("CreateStreamOnHGlobal failed")
-            qv = wintypes.ULONG(q)
-            ep = _EncoderParameters(
-                1,
-                (_EncoderParameter(_ENCODER_QUALITY, 1, 4, ctypes.addressof(qv)),),
-            )
+            ep = _get_jpeg_encoder_params(q)
             st_save = _gdiplus.GdipSaveImageToStream(
                 bmp, stream, ctypes.byref(_CLSID_JPEG), ctypes.byref(ep)
             )

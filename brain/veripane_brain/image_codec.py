@@ -41,6 +41,7 @@ _kernel32: Any = None
 _PIXEL_FORMAT_32BPP_ARGB = 0x0026200A
 _GMEM_MOVEABLE = 0x0002
 _IMAGE_LOCK_MODE_READ = 1
+_IMAGE_LOCK_MODE_USER_INPUT_BUF = 4
 
 
 class _GUID(ctypes.Structure):
@@ -351,30 +352,26 @@ def _decode_gdiplus_bgra(raw_bytes: bytes) -> np.ndarray:
         if wi == 0 or hi == 0:
             raise ValueError("Decoded image has zero dimension")
 
+        # Zero-copy decode straight into pre-allocated contiguous NumPy BGRA buffer via UserInputBuf!
+        out = np.empty((hi, wi, 4), dtype=np.uint8)
         bdata = _BitmapData()
+        bdata.Width = wi
+        bdata.Height = hi
+        bdata.Stride = wi * 4
+        bdata.PixelFormat = _PIXEL_FORMAT_32BPP_ARGB
+        bdata.Scan0 = out.ctypes.data
         rc = _RectI(0, 0, wi, hi)
         st_lock = _gdiplus.GdipBitmapLockBits(
-            bmp, ctypes.byref(rc), _IMAGE_LOCK_MODE_READ, _PIXEL_FORMAT_32BPP_ARGB, ctypes.byref(bdata)
+            bmp,
+            ctypes.byref(rc),
+            _IMAGE_LOCK_MODE_READ | _IMAGE_LOCK_MODE_USER_INPUT_BUF,
+            _PIXEL_FORMAT_32BPP_ARGB,
+            ctypes.byref(bdata),
         )
-        if st_lock != 0 or not bdata.Scan0:
+        if st_lock != 0:
             raise ValueError(f"GdipBitmapLockBits failed (status={st_lock})")
-        try:
-            stride = int(bdata.Stride)
-            row_bytes = wi * 4
-            if stride == row_bytes:
-                # Single fast memcpy straight into writable contiguous BGRA buffer!
-                out = np.empty((hi, wi, 4), dtype=np.uint8)
-                ctypes.memmove(out.ctypes.data, bdata.Scan0, hi * row_bytes)
-                return out
-            abs_stride = abs(stride)
-            raw_buf = ctypes.string_at(bdata.Scan0, abs_stride * hi)
-        finally:
-            _gdiplus.GdipBitmapUnlockBits(bmp, ctypes.byref(bdata))
-
-        rows = np.frombuffer(raw_buf, dtype=np.uint8).reshape((hi, abs_stride))
-        if stride < 0:
-            rows = rows[::-1]
-        return np.ascontiguousarray(rows[:, :row_bytes].reshape((hi, wi, 4)))
+        _gdiplus.GdipBitmapUnlockBits(bmp, ctypes.byref(bdata))
+        return out
     finally:
         if bmp.value:
             _gdiplus.GdipDisposeImage(bmp)

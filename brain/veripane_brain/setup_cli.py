@@ -644,6 +644,21 @@ def main(argv: list[str] | None = None) -> int:
     )
     p_rep.add_argument("--json", action="store_true", help="Output structured JSON summary")
 
+    p_rec = sub.add_parser(
+        "record",
+        help="Record live desktop actions into a zero-coordinate, privacy-redacted VeriPane JSON playbook (stop with F8 or double-Esc)",
+    )
+    p_rec.add_argument("--out", required=True, help="Destination path for recorded JSON playbook")
+    p_rec.add_argument("--duration", type=float, default=30.0, help="Max recording duration in seconds (default: 30)")
+    p_rec.add_argument("--max-events", type=int, default=120, help="Max raw events to capture (default: 120)")
+    p_rec.add_argument("--name", default="recorded_flow", help="Playbook name metadata")
+    p_rec.add_argument(
+        "--include-injected",
+        action="store_true",
+        help="Also capture software-injected events (default: capture human hardware input only)",
+    )
+    p_rec.add_argument("--json", action="store_true", help="Output structured JSON summary")
+
     p_mcp = sub.add_parser("mcp", help="Launch VeriPane MCP server (forwards remaining args)")
     p_mcp.add_argument("mcp_args", nargs=argparse.REMAINDER)
 
@@ -807,6 +822,27 @@ def main(argv: list[str] | None = None) -> int:
             if rep.get("exported_playbook_path"):
                 print(f"  playbook: {rep['exported_playbook_path']} ({rep['exported_action_count']} safe actions)")
         return 0
+
+    if args.cmd == "record":
+        from veripane_brain.recorder import record_live_session
+
+        res = record_live_session(
+            duration_sec=max(0.2, min(600.0, float(args.duration))),
+            max_events=max(1, min(2000, int(args.max_events))),
+            output_path=args.out,
+            name=str(args.name or "recorded_flow"),
+            include_injected=bool(args.include_injected),
+        )
+        summary = res.to_summary_dict()
+        if args.json:
+            print(json.dumps(summary, ensure_ascii=False, indent=2))
+        else:
+            print(
+                f"VeriPane Record ({res.stop_reason}, {res.duration_sec}s): "
+                f"{res.emitted_action_count} actions ({res.semantic_upgrade_count} semantic zero-coord upgrades, "
+                f"{res.redacted_event_count} Tier-3 redacted, {res.parameterized_secret_count} secrets parameterized) -> {res.output_path}"
+            )
+        return 0 if res.ok else 1
 
     if args.cmd == "mcp":
         from veripane_brain.mcp_server import main as mcp_main

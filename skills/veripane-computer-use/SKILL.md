@@ -114,6 +114,7 @@ When visual layout inspection IS needed (e.g., Paint canvas, unlabeled icons, di
 Run reusable parameterized JSON action batches (`{{var}}` placeholders via `--var KEY=VALUE` or playbook `"vars"` defaults) directly from the terminal or CI (defaults strictly to safe **Dry-Run**; pass `--live` for real Win32 input and `--trace-out report.html` to export a self-contained offline waterfall trace):
 
 ```powershell
+.\veripane.cmd record --out .\my_flow.json --duration 30 --json
 .\veripane.cmd run .\playbook.json --var app=charmap --var query=alpha --json
 .\veripane.cmd run .\playbook.json --live --var app=charmap --trace-out .\trace.html --json
 .\veripane.cmd audit-replay .\logs\mcp_audit.jsonl --html .\audit_timeline.html --export-playbook .\replay.json --json

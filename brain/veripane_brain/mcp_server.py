@@ -1565,7 +1565,7 @@ class VeriPanePluginRuntime:
                     encoded_height=int(pkt.encoded_height),
                     capture_latency_ms=float(pkt.capture_latency_ms),
                     mime_type=str(pkt.mime_type),
-                    image_base64=base64.b64encode(pkt.image_bytes).decode("ascii"),
+                    image_base64=str(pkt.image_base64),
                 )
             finally:
                 capturer.close()
