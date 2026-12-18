@@ -79,12 +79,15 @@ from veripane_brain.wait_conditions import (
 )
 from veripane_brain.win_ocr import WinOcrEngine, ocr_boxes_to_uia_elements
 from veripane_brain.window_manager import (
+    CloseWindowSpec,
     FocusWindowSpec,
     LaunchAppSpec,
     WindowEntry,
+    execute_close_window,
     execute_focus_window,
     execute_launch_app,
     list_desktop_windows,
+    parse_close_window_spec,
     parse_focus_window_spec,
     parse_launch_app_spec,
 )
@@ -346,6 +349,19 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "focus": {"type": "boolean", "default": True},
             },
         },
+        {
+            "title": "CloseWindowAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "close_window"},
+                "hwnd": {"type": "integer", "minimum": 1, "description": "Exact HWND from screen_observe(include_windows=True) or launch_app."},
+                "process_name": {"type": "string", "description": "Target process name or alias (e.g. 'charmap.exe', 'notepad', 'calculator')."},
+                "title_contains": {"type": "string", "description": "Case-insensitive window title substring filter."},
+                "wait_ms": {"type": "integer", "minimum": 100, "maximum": 10000, "default": 2000},
+                "allow_missing": {"type": "boolean", "default": False, "description": "Succeed with status='already_closed' if no matching window is open."},
+            },
+        },
     ]
 }
 
@@ -471,6 +487,8 @@ class VeriPanePluginRuntime:
         ocr_engine: Any | None = None,
         window_lister: Any | None = None,
         window_focuser: Any | None = None,
+        window_closer: Any | None = None,
+        window_alive_fn: Any | None = None,
         app_spawner: Any | None = None,
     ) -> None:
         self.config = config
@@ -494,6 +512,8 @@ class VeriPanePluginRuntime:
         self._win_ocr: Any = ocr_engine if ocr_engine is not None else WinOcrEngine()
         self._window_lister: Any = window_lister
         self._window_focuser: Any = window_focuser
+        self._window_closer: Any = window_closer
+        self._window_alive_fn: Any = window_alive_fn
         self._app_spawner: Any = app_spawner
 
         self._embedded_server: Any = None
@@ -1298,6 +1318,7 @@ class VeriPanePluginRuntime:
             | WaitUntilSpec
             | FocusWindowSpec
             | LaunchAppSpec
+            | CloseWindowSpec
             | ClickTextSpec
             | TypeIntoSpec
             | ScrollUntilSpec
@@ -1309,6 +1330,7 @@ class VeriPanePluginRuntime:
                 "wait_until",
                 "focus_window",
                 "launch_app",
+                "close_window",
                 "click_text",
                 "type_into",
                 "scroll_until",
@@ -1322,6 +1344,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_focus_window_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
+                    elif kind_s == "close_window":
+                        parsed_actions.append(parse_close_window_spec(raw, index=idx))
                     elif kind_s == "click_text":
                         parsed_actions.append(parse_click_text_spec(raw, index=idx))
                     elif kind_s == "type_into":
@@ -1504,6 +1528,7 @@ class VeriPanePluginRuntime:
         _self_grounding_types = (
             FocusWindowSpec,
             LaunchAppSpec,
+            CloseWindowSpec,
             ClickTextSpec,
             TypeIntoSpec,
             ScrollUntilSpec,
@@ -1705,6 +1730,76 @@ class VeriPanePluginRuntime:
                     top_error_code = launch_out.error_code
                     top_reason = launch_out.reason
                     if launch_out.blocked_by_emergency_stop or launch_out.status in ("denied", "confirmation_required"):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                if next_act is not None and not isinstance(next_act, _self_grounding_types):
+                    uia = await ipc.request_uia(max_elements=60)
+                else:
+                    uia = None
+                continue
+
+            if isinstance(act, CloseWindowSpec):
+                dispatched_count += 1
+                mon_info_c = ipc.hello.monitor if ipc.hello else None
+                wins_close = await self._list_open_windows(mon_info_c, max_windows=50)
+                close_out = await execute_close_window(
+                    act,
+                    windows=wins_close,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    close_fn=self._window_closer,
+                    is_alive_fn=self._window_alive_fn,
+                )
+                step_rec_c: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": close_out.ok,
+                    "executed": close_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": close_out.blocked_by_emergency_stop,
+                    "tier": close_out.tier,
+                    "rule_id": close_out.rule_id,
+                    "message": close_out.reason,
+                    "close_result": close_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": "close_window_verified_gone" if close_out.ok else close_out.status,
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                if close_out.status == "confirmation_required":
+                    confirmation_required = True
+                    confirmation_status = "confirmation_required_not_prompted"
+                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                    confirmation_countdown_ms = close_out.countdown_ms
+                    step_rec_c["confirmation_required"] = True
+                    step_rec_c["confirmation_status"] = confirmation_status
+                    step_rec_c["confirmation_id"] = confirmation_id
+                    step_rec_c["countdown_ms"] = confirmation_countdown_ms
+                results.append(step_rec_c)
+                if not close_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if close_out.status in ("denied", "confirmation_required")
+                        else "close_window"
+                    )
+                    failed_tier = close_out.tier
+                    failed_rule_id = close_out.rule_id
+                    top_status = close_out.status
+                    top_error_code = close_out.error_code
+                    top_reason = close_out.reason
+                    if close_out.blocked_by_emergency_stop or close_out.status in ("denied", "confirmation_required"):
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -3033,8 +3128,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/scroll_until/click_text/type_into/wait_until/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 7 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `scroll_until`, `click_text`, `type_into`, `wait_until`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/type_into/wait_until/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 8 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `type_into`, `wait_until`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

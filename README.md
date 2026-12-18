@@ -5,7 +5,7 @@
 # VeriPane for Windows
 
 **Verified Windows-native Computer-Use MCP Plugin & Desktop Agent** *(formerly Skydive)*.  
-**10.4 ms DXGI capture · 4.4 ms SendInput clicks · 0.99 s warm 3-app E2E (0.81 s best) · 128 ms Calculator UIA · Offline Dual-Polarity Windows OCR (33.6 ms) · Smart App Control Ready.**
+**9.2 ms DXGI capture · 3.9 ms SendInput clicks · 0.92 s warm 3-app E2E (0.69 s best) · 128 ms Calculator UIA · Offline Dual-Polarity Windows OCR (33.6 ms) · Smart App Control Ready.**
 
 <p>
   <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
@@ -24,7 +24,7 @@
 <p>
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-111827?style=flat-square">
-  <img alt="Capture: 10.4ms DXGI" src="https://img.shields.io/badge/DXGI%20capture-10.4%20ms-0284C7?style=flat-square">
+  <img alt="Capture: 9.2ms DXGI" src="https://img.shields.io/badge/DXGI%20capture-9.2%20ms-0284C7?style=flat-square">
   <img alt="Stability: 20/20" src="https://img.shields.io/badge/3--app%20stability-20%2F20%20(2.52s)-059669?style=flat-square">
   <img alt="MCP: 11 Tools" src="https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP%20(11%20tools)-6D28D9?style=flat-square">
 </p>
@@ -43,9 +43,9 @@ Most computer-use agents either lock you to macOS and a \$100+/mo subscription, 
 
 **VeriPane for Windows** is built from the ground up as a **Windows-first Computer-Use MCP Plugin** for coding agents (**Claude Code**, **Codex**, **Cursor**, **Antigravity**) and standalone workflows:
 
-- **Millisecond Windows Core**: Pure-`ctypes` DirectX 11 **DXGI Desktop Duplication** (`d3d11.dll` + `dxgi.dll`, **10.37 ms p50** strictly dirty-frame `3440×1440 → 1280×536` JPEG), **4.37 ms** `SendInput` clicks, and **17.72 ms/step** (~56 steps/s) full local control loops — plus a companion ~1.2 MB native Rust engine in `core/` (CI-verified on `windows-latest`).
+- **Sub-10ms Windows Core**: Pure-`ctypes` DirectX 11 **DXGI Desktop Duplication** (`d3d11.dll` + `dxgi.dll`) with single-pass 2D `uint32` gather (**9.23–9.70 ms p50** strictly dirty-frame `3440×1440 → 1280×536` JPEG, **1.70× faster downscale**), **3.98 ms** `SendInput` clicks, **0.54 ms** window lookup (**1.94× faster**), and **13.65 ms/step** (~73 steps/s) full local control loops — plus a companion ~1.2 MB native Rust engine in `core/` (CI-verified on `windows-latest`) and reproducible **`veripane bench --json`** v2 suite covering Capture, Window List, COM UIA, SoM, Verifier, Windows OCR, SendInput, and E-Stop.
 - **Offline SAC-Safe Voice & Natural-Language Planning**: Pure `numpy` + `onnxruntime` **SenseVoiceSmall int8 ONNX** offline STT (`41–197 ms`/utterance, zero `ctranslate2` unsigned binaries) paired with a general NL intent/spoken-math planner (**25/25 = 100.0%** across colloquial, omitted, inverted, filler-heavy & spoken Chinese math phrasings), **2.94–4.21 s** voice-to-3-app E2E, and **42.5–45.2 ms** mid-execution voice-stop trigger.
-- **Complete 7-Primitive Zero-Coordinate Stack (`launch_app`, `focus_window`, `scroll_until`, `click_text`, `type_into`, `wait_until`, `read_text`) & `veripane run` CLI**: Execute cold-desktop multi-step workflows in a **single MCP call** with zero coordinates and zero image tokens (`launch_app` cold-start `268 ms` / reuse `4.7 ms` with Tier-3/2/1 binary guards, **`scroll_until`** with scale-independent end-of-page stop, **`read_text`** with Tier-3 privacy redaction, **`click_text`** `28.2 ms`, **`type_into`** `35.2 ms`) — backed by Electron/List-optimized Hybrid Shallow-First COM UIA (**2.36× faster** on `msinfo32.exe`, **1.27× faster** on Electron), sub-ms `list_desktop_windows` (`0.87 ms`) overlapped concurrently in `screen_observe`, native-resolution **Parallel Dual-Polarity `Windows.Media.Ocr`** (`64.7 ms`), `2.97×–5.66×` faster BGRA **`PostActionVerifier`** (`11.7 ms`), and declarative **`veripane run <playbook.json>`** CLI (safe Dry-Run by default).
+- **Complete 8-Primitive Zero-Coordinate Lifecycle (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `type_into`, `wait_until`, `read_text`) & `veripane run` CLI**: Execute cold-desktop-to-clean-close workflows in a **single MCP call** with zero coordinates and zero image tokens (`launch_app` cold-start `276 ms` / reuse `4.7 ms`, **`close_window`** targeted `WM_CLOSE` in **`38.8 ms`** with `allow_missing` & full Tier-3/1 gating, **`scroll_until`** with scale-independent end-of-page stop, **`read_text`** with Tier-3 privacy redaction, **`click_text`** `28.2 ms`, **`type_into`** `35.2 ms`) — backed by Electron/List-optimized Hybrid Shallow-First COM UIA (**2.36× faster** on `msinfo32.exe`, **1.27× faster** on Electron), sub-ms `list_desktop_windows` (`0.87 ms`) overlapped concurrently in `screen_observe`, native-resolution **Parallel Dual-Polarity `Windows.Media.Ocr`** (`64.7 ms`), `2.97×–5.66×` faster BGRA **`PostActionVerifier`** (`7.35–11.7 ms`), and declarative **`veripane run <playbook.json>`** CLI (safe Dry-Run by default).
 - **4-Tier Authorization & Hardware Override**: Independent `WH_MOUSE_LL` / `WH_KEYBOARD_LL` hooks detect physical mouse movement, double-`Esc`, and single-press **`F8`** backup hotkey via `LLMHF_INJECTED` / `LLKHF_INJECTED` (`4.18 ms` local halt, `0.15 ms` F8 trip, auto-releasing held modifiers). Remote `safety_reset` is permanently rejected; only the host user can re-arm via the non-focus-stealing desktop HUD pill (`WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` + Tier-3 blacklisted).
 - **100% Windows Smart App Control Resilient**: Runs using **only Microsoft-signed Windows system DLLs** (`d3d11.dll`, `dxgi.dll`, `gdiplus.dll`, `gdi32.dll`, `user32.dll`, `ole32.dll`, `UIAutomationCore.dll`, `winmm.dll`) — zero unsigned `.exe` or `.pyd` dependencies required.
 

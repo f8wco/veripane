@@ -1,10 +1,11 @@
-"""Desktop window inventory & gatekeeper-protected window switching (`kind: "focus_window"`).
+"""Desktop window inventory & gatekeeper-protected window lifecycle (`launch_app`, `focus_window`, `close_window`).
 
 Lets external AI agents inspect all visible/minimized top-level Windows (with multi-monitor
 awareness and automatic Tier-3 title redaction) via `screen_observe(include_windows=True)` and
-deterministically switch foreground focus inside `desktop_perform_actions` without blind
-Alt+Tab guessing — while enforcing full 4-tier safety gating (Tier-3 hard deny, Tier-1 session
-requirement for guarded apps, and real-time `EMERGENCY_STOP` checks).
+deterministically launch, focus, or gracefully close target windows inside `desktop_perform_actions`
+without blind Alt+Tab / Alt+F4 guessing — while enforcing full 4-tier safety gating (Tier-3 hard
+deny, Tier-2 confirmation on high-risk binaries/args, Tier-1 session requirement for guarded apps,
+and real-time `EMERGENCY_STOP` checks).
 """
 
 from __future__ import annotations
@@ -941,4 +942,295 @@ async def execute_launch_app(
         pid=spawned_pid,
         executable=exe,
         target=matched_entry.to_public_dict(),
+    )
+
+
+@dataclass(frozen=True)
+class CloseWindowSpec:
+    hwnd: int | None = None
+    process_name: str = ""
+    title_contains: str = ""
+    wait_ms: int = 2000
+    allow_missing: bool = False
+
+
+@dataclass
+class CloseWindowOutcome:
+    ok: bool
+    status: str  # "closed" | "already_closed" | "dry_run" | "window_not_found" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "close_failed" | "close_timeout"
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    countdown_ms: int = 0
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    target: dict[str, Any] | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "elapsed_ms": self.elapsed_ms,
+            "target": self.target,
+        }
+
+
+def parse_close_window_spec(raw: dict[str, Any], *, index: int = 0) -> CloseWindowSpec:
+    """Strictly validates a `close_window` action item before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "hwnd", "process_name", "title_contains", "wait_ms", "allow_missing"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    hwnd_raw = raw.get("hwnd")
+    hwnd: int | None = None
+    if hwnd_raw is not None:
+        if not isinstance(hwnd_raw, int) or isinstance(hwnd_raw, bool) or hwnd_raw <= 0:
+            raise ValueError(f"Validation failed at '{prefix}.hwnd': must be a positive integer")
+        hwnd = int(hwnd_raw)
+
+    proc_raw = raw.get("process_name", "")
+    if proc_raw is None:
+        proc_raw = ""
+    if not isinstance(proc_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.process_name': must be a string")
+    proc_name = proc_raw.strip()
+
+    title_raw = raw.get("title_contains", "")
+    if title_raw is None:
+        title_raw = ""
+    if not isinstance(title_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.title_contains': must be a string")
+    title_contains = title_raw.strip()
+
+    if hwnd is None and not proc_name and not title_contains:
+        raise ValueError(
+            f"Validation failed at '{prefix}': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
+        )
+
+    wait_ms = raw.get("wait_ms", 2000)
+    if not isinstance(wait_ms, int) or isinstance(wait_ms, bool) or wait_ms < 100 or wait_ms > 10000:
+        raise ValueError(
+            f"Validation failed at '{prefix}.wait_ms': must be integer in [100, 10000], got {wait_ms!r}"
+        )
+
+    allow_missing = raw.get("allow_missing", False)
+    if not isinstance(allow_missing, bool):
+        raise ValueError(f"Validation failed at '{prefix}.allow_missing': must be boolean")
+
+    return CloseWindowSpec(
+        hwnd=hwnd,
+        process_name=proc_name,
+        title_contains=title_contains,
+        wait_ms=int(wait_ms),
+        allow_missing=allow_missing,
+    )
+
+
+def _default_win32_close(hwnd: int) -> bool:
+    if not IS_WINDOWS:
+        return False
+    try:
+        from veripane_core_py.uia import post_close_window
+
+        return bool(post_close_window(int(hwnd)))
+    except Exception:
+        return False
+
+
+def _default_win32_is_window_alive(hwnd: int) -> bool:
+    if not IS_WINDOWS:
+        return False
+    try:
+        from veripane_core_py.uia import is_window_alive
+
+        return bool(is_window_alive(int(hwnd)))
+    except Exception:
+        return False
+
+
+async def execute_close_window(
+    spec: CloseWindowSpec,
+    *,
+    windows: list[WindowEntry],
+    gatekeeper: PreActionGatekeeper,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    close_fn: Callable[[int], bool] | None = None,
+    is_alive_fn: Callable[[int], bool] | None = None,
+) -> CloseWindowOutcome:
+    """Gracefully closes a specific desktop window via targeted `WM_CLOSE` after 4-tier gating."""
+    t0 = time.perf_counter()
+    if is_emergency_stopped():
+        return CloseWindowOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked close_window: EMERGENCY_STOP is active",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=True,
+        )
+
+    selector = FocusWindowSpec(
+        hwnd=spec.hwnd,
+        process_name=spec.process_name,
+        title_contains=spec.title_contains,
+    )
+    target = match_window_entry(selector, windows)
+    if target is None:
+        # Defense-in-depth: even when no matching window is open, still enforce Tier-3/Tier-1 gate on explicit process/title selectors!
+        if spec.process_name or spec.title_contains:
+            gk_proc = ""
+            if spec.process_name:
+                _, _, gk_proc = resolve_launch_target(spec.process_name)
+            syn_fg = ForegroundWindowInfo(
+                hwnd=0,
+                pid=0,
+                process_name=gk_proc,
+                window_title=spec.title_contains or gk_proc,
+            )
+            syn_dec = gatekeeper.evaluate(
+                action=ClickAction(x=500, y=500),
+                foreground=syn_fg,
+                session_id=session_id,
+            )
+            if syn_dec.verdict != GateVerdict.ALLOW and syn_dec.tier == AuthTier.TIER_3_NEVER_TOUCH:
+                return CloseWindowOutcome(
+                    ok=False,
+                    status="denied",
+                    error_code=syn_dec.rule_id or "gatekeeper_denied",
+                    tier=syn_dec.tier.value,
+                    rule_id=syn_dec.rule_id,
+                    reason=syn_dec.reason,
+                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                )
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        if spec.allow_missing:
+            return CloseWindowOutcome(
+                ok=True,
+                status="already_closed",
+                reason=(
+                    f"No matching open window found (hwnd={spec.hwnd}, "
+                    f"process_name={spec.process_name!r}, title_contains={spec.title_contains!r}); "
+                    "treated as already closed (allow_missing=True)"
+                ),
+                elapsed_ms=elapsed,
+            )
+        return CloseWindowOutcome(
+            ok=False,
+            status="window_not_found",
+            error_code="window_not_found",
+            reason=(
+                f"No open window matched close selector (hwnd={spec.hwnd}, "
+                f"process_name={spec.process_name!r}, title_contains={spec.title_contains!r})"
+            ),
+            elapsed_ms=elapsed,
+        )
+
+    # Full 4-Tier Gatekeeper check on target window BEFORE posting WM_CLOSE!
+    cand_fg = ForegroundWindowInfo(
+        hwnd=target.hwnd,
+        pid=target.pid,
+        process_name=target.process_name,
+        window_title=target.raw_title or target.window_title,
+    )
+    decision = gatekeeper.evaluate(
+        action=ClickAction(x=500, y=500),
+        foreground=cand_fg,
+        session_id=session_id,
+    )
+    if decision.verdict != GateVerdict.ALLOW:
+        is_confirm = decision.verdict == GateVerdict.REQUIRE_CONFIRMATION
+        return CloseWindowOutcome(
+            ok=False,
+            status="confirmation_required" if is_confirm else "denied",
+            error_code="tier2_confirmation_required" if is_confirm else (decision.rule_id or "gatekeeper_denied"),
+            tier=decision.tier.value,
+            rule_id=decision.rule_id,
+            countdown_ms=decision.countdown_ms,
+            reason=decision.reason,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            target=target.to_public_dict(),
+        )
+
+    if not is_live:
+        return CloseWindowOutcome(
+            ok=True,
+            status="dry_run",
+            tier=decision.tier.value,
+            reason=f"[dry-run] Would send WM_CLOSE to '{target.process_name}' (hwnd={target.hwnd})",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            target=target.to_public_dict(),
+        )
+
+    do_close = close_fn or _default_win32_close
+    check_alive = is_alive_fn or _default_win32_is_window_alive
+
+    posted = await asyncio.to_thread(do_close, target.hwnd)
+    if not posted:
+        if not await asyncio.to_thread(check_alive, target.hwnd):
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            return CloseWindowOutcome(
+                ok=True,
+                status="closed",
+                tier=decision.tier.value,
+                reason=f"Window '{target.process_name}' (hwnd={target.hwnd}) already gone",
+                elapsed_ms=elapsed,
+                target=target.to_public_dict(),
+            )
+        return CloseWindowOutcome(
+            ok=False,
+            status="close_failed",
+            error_code="close_window_post_failed",
+            tier=decision.tier.value,
+            reason=f"PostMessageW(WM_CLOSE) failed for '{target.process_name}' (hwnd={target.hwnd})",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            target=target.to_public_dict(),
+        )
+
+    deadline = t0 + (spec.wait_ms / 1000.0)
+    closed = False
+    while time.perf_counter() < deadline:
+        if is_emergency_stopped():
+            return CloseWindowOutcome(
+                ok=False,
+                status="blocked_by_emergency_stop",
+                error_code="emergency_stop_active",
+                tier=decision.tier.value,
+                reason="Aborted close_window wait: EMERGENCY_STOP activated",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                blocked_by_emergency_stop=True,
+                target=target.to_public_dict(),
+            )
+        if not await asyncio.to_thread(check_alive, target.hwnd):
+            closed = True
+            break
+        await asyncio.sleep(0.04)
+
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+    if not closed:
+        return CloseWindowOutcome(
+            ok=False,
+            status="close_timeout",
+            error_code="close_window_timeout",
+            tier=decision.tier.value,
+            reason=(
+                f"Sent WM_CLOSE to '{target.process_name}' (hwnd={target.hwnd}) but window remained open "
+                f"after {spec.wait_ms} ms (may be waiting on an unsaved-changes prompt)"
+            ),
+            elapsed_ms=elapsed,
+            target=target.to_public_dict(),
+        )
+    return CloseWindowOutcome(
+        ok=True,
+        status="closed",
+        tier=decision.tier.value,
+        reason=f"Gracefully closed '{target.process_name}' (hwnd={target.hwnd}) in {elapsed:.1f} ms",
+        elapsed_ms=elapsed,
+        target=target.to_public_dict(),
     )

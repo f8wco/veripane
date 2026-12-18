@@ -831,23 +831,53 @@ def find_visible_windows(
     if not IS_WINDOWS or user32 is None:
         return []
     found: list[int] = []
+    want_proc = process_name.lower() if process_name else ""
+    want_title = title_substr.lower() if title_substr else ""
+    pid_cache: dict[int, str] = {}
+    rc = RECT()
+    pid_out = wintypes.DWORD(0)
+
+    def _query_proc(pid_val: int) -> str:
+        cached = pid_cache.get(pid_val)
+        if cached is not None:
+            return cached
+        pname = ""
+        if pid_val and kernel32 is not None:
+            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_val)
+            if handle:
+                try:
+                    buf = ctypes.create_unicode_buffer(512)
+                    size = wintypes.DWORD(512)
+                    if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
+                        full = buf.value[: size.value]
+                        pname = full.replace("/", "\\").rsplit("\\", 1)[-1].lower()
+                finally:
+                    kernel32.CloseHandle(handle)
+        pid_cache[pid_val] = pname
+        return pname
 
     @WNDENUMPROC
     def _cb(hwnd, _lp):
         if not user32.IsWindowVisible(hwnd):
             return True
-        info = get_window_info(int(hwnd))
-        if info is None:
+        # Fast-reject tiny/zero-area windows BEFORE calling OpenProcess or GetWindowTextW!
+        if not user32.GetWindowRect(hwnd, ctypes.byref(rc)):
             return True
-        if pid is not None and info.pid != pid:
+        if (rc.right - rc.left) < 80 or (rc.bottom - rc.top) < 60:
             return True
-        if process_name and info.process_name.lower() != process_name.lower():
-            return True
-        if title_substr and title_substr.lower() not in info.window_title.lower():
-            return True
-        rc = get_window_rect(int(hwnd))
-        if rc is None or (rc[2] - rc[0]) < 80 or (rc[3] - rc[1]) < 60:
-            return True
+        if want_title:
+            if user32.GetWindowTextLengthW(hwnd) <= 0:
+                return True
+            if want_title not in _get_window_text(int(hwnd)).lower():
+                return True
+        if pid is not None or want_proc:
+            pid_out.value = 0
+            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_out))
+            pid_i = int(pid_out.value)
+            if pid is not None and pid_i != pid:
+                return True
+            if want_proc and _query_proc(pid_i) != want_proc:
+                return True
         found.append(int(hwnd))
         return True
 

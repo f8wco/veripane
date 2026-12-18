@@ -5,7 +5,7 @@
 # VeriPane for Windows
 
 **面向 Windows 10/11 的可验证开源控屏 MCP 插件与桌面智能体**（原名 Skydive）。  
-**10.4 ms DXGI 截屏 · 4.4 ms SendInput 点击 · 0.99 s 热态三件套端到端（最快 0.81 s）· 128 ms 计算器 UIA 闭环 · 离线双极性 Windows OCR（33.6 ms）· 原生兼容智能应用控制。**
+**9.2 ms DXGI 截屏 · 3.9 ms SendInput 点击 · 0.92 s 热态三件套端到端（最快 0.69 s）· 128 ms 计算器 UIA 闭环 · 离线双极性 Windows OCR（33.6 ms）· 原生兼容智能应用控制。**
 
 <p>
   <a href="README.md">English</a> | <strong>简体中文</strong>
@@ -24,7 +24,7 @@
 <p>
   <img alt="Platform: Windows 10/11" src="https://img.shields.io/badge/Windows-10%2F11%20x64-0078D6?style=flat-square">
   <img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-111827?style=flat-square">
-  <img alt="Capture: 10.4ms DXGI" src="https://img.shields.io/badge/DXGI%20截屏-10.4%20ms-0284C7?style=flat-square">
+  <img alt="Capture: 9.2ms DXGI" src="https://img.shields.io/badge/DXGI%20截屏-9.2%20ms-0284C7?style=flat-square">
   <img alt="Stability: 20/20" src="https://img.shields.io/badge/三件套连跑-20%2F20%20(2.52s)-059669?style=flat-square">
   <img alt="MCP: 11 Tools" src="https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP%20(11%20工具)-6D28D9?style=flat-square">
 </p>
@@ -43,9 +43,9 @@
 
 **VeriPane for Windows** 专为外部编码智能体（**Claude Code / Codex / Cursor / Antigravity / 甜豆**）与本机桌面自动化打造：
 
-- **毫秒级 Windows 底层引擎**：纯 `ctypes` 直调 DirectX 11 **DXGI Desktop Duplication**（`d3d11.dll` + `dxgi.dll`，3440×1440 带鱼屏严格 100% 脏帧截屏+JPEG 仅 **10.37 ms p50**）、**4.37 ms** `SendInput` 点击、**17.72 ms/步**（~56 步/秒）完整本地控制环；同时保留 `core/` 目录 ~1.2 MB 原生 Rust 引擎（GitHub Actions `windows-latest` CI 验证）。
+- **突破 10ms 的 Windows 底层引擎**：纯 `ctypes` 直调 DirectX 11 **DXGI Desktop Duplication**（`d3d11.dll` + `dxgi.dll`）配合单次 2D `uint32` 采样（3440×1440 带鱼屏严格 100% 脏帧截屏+JPEG 降至 **9.23–9.70 ms p50**，缩放 **提速 1.70×**）、**3.98 ms** `SendInput` 点击、**0.54 ms** 窗口检索（**提速 1.94×**）、**13.65 ms/步**（~73 步/秒）完整本地控制环；同时保留 `core/` 目录 ~1.2 MB 原生 Rust 引擎（GitHub Actions `windows-latest` CI 验证）与覆盖全链路 11 项指标的 **`veripane bench --json`** v2 基准套件。
 - **SAC 免疫离线语音 + 任意自然语言规划**：纯 `numpy` + `onnxruntime` 运行 **SenseVoiceSmall int8 ONNX** 离线语音识别（单句 **41–197 ms**，无未签名 `ctranslate2`），配合通用自然语言与中文口语算术规划器（25 种口语/省略/倒装/填充词说法实测 **25/25 = 100.0%**）、离线语音三件套端到端 **2.94–4.21 秒**、执行中喊停 **42.5–45.2 ms** 触发急停。
-- **全链路 7 大零坐标语义操控（`launch_app` / `focus_window` / `scroll_until` / `click_text` / `type_into` / `wait_until` / `read_text`）+ `veripane run` 剧本引擎**：外部 AI 从冷桌面到读回结果可在**单次 MCP 调用**内零坐标、零图像 Token 一条龙完成（**`launch_app`** 冷启 `268 ms` / 复用 `4.7 ms`，严格执行 Tier-3/2/1 进程拦截；**`scroll_until`** 尺寸无关页底止损；**`read_text`** 行内读回 + Tier-3 隐私脱敏；**`click_text`** `28.2 ms`；**`type_into`** `35.2 ms`），底层由混合浅层优先 COM UIA（虚拟化列表 **2.36×**、Electron 应用 **1.27×**）、亚毫秒窗口枚举（`0.87 ms` 并发进 `screen_observe`）、**并行双极性 `Windows.Media.Ocr`**（`64.7 ms`）、提速 `2.97×–5.66×` 的 **`PostActionVerifier`** 及默认安全 Dry-Run 的 **`veripane run <playbook.json>`** CLI 驱动。
+- **全生命周期 8 大零坐标语义操控（`launch_app` / `focus_window` / `close_window` / `scroll_until` / `click_text` / `type_into` / `wait_until` / `read_text`）+ `veripane run` 剧本引擎**：外部 AI 从冷桌面启动、操作、校验读回到干净关窗（0 残留窗口）可在**单次 MCP 调用**内零坐标、零图像 Token 一条龙完成（**`launch_app`** 冷启 `276 ms` / 复用 `4.7 ms`；**`close_window`** 定向 `WM_CLOSE` **`38.8 ms`** 支持 `allow_missing` 与 Tier-3/1 强拦截；**`scroll_until`** 尺寸无关页底止损；**`read_text`** 行内读回 + Tier-3 隐私脱敏；**`click_text`** `28.2 ms`；**`type_into`** `35.2 ms`），底层由混合浅层优先 COM UIA（虚拟化列表 **2.36×**、Electron 应用 **1.27×**）、亚毫秒窗口枚举（`0.87 ms` 并发进 `screen_observe`）、**并行双极性 `Windows.Media.Ocr`**（`64.7 ms`）、提速 `2.97×–5.66×` 的 **`PostActionVerifier`**（`7.35–11.7 ms`）及默认安全 Dry-Run 的 **`veripane run <playbook.json>`** CLI 驱动。
 - **四级安全授权与硬件急停**：独立线程挂载 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 钩子，通过 `LLMHF_INJECTED` / `LLKHF_INJECTED` 精准区分人手介入与 AI 注入，支持物理鼠标移动、双击 `Esc` 与单按 **`F8`** 备用急停（`4.18 ms` 本机熔断、`0.15 ms` F8 触发，自动释放修饰键）；远程 `safety_reset` 永久拒绝，仅本机用户可通过不抢前台焦点的桌面悬浮条确认复位（`WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` + Tier-3 黑名单）。
 - **原生免疫 Windows 智能应用控制（SAC）**：全链路只调用微软签名系统 DLL（`d3d11.dll`、`dxgi.dll`、`gdiplus.dll`、`gdi32.dll`、`user32.dll`、`ole32.dll`、`UIAutomationCore.dll`、`winmm.dll`），**无需关闭智能应用控制**，不依赖未签名 `.pyd` 或 `.exe`。
 
