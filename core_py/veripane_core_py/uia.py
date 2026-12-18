@@ -2404,6 +2404,316 @@ def read_com_uia_text_pattern(
                 _com_release(p)
 
 
+_INTERACTIVE_TREE_TYPES = frozenset(
+    {
+        "Button",
+        "CheckBox",
+        "ComboBox",
+        "Edit",
+        "Hyperlink",
+        "ListItem",
+        "MenuItem",
+        "RadioButton",
+        "Slider",
+        "Spinner",
+        "SplitButton",
+        "TabItem",
+        "TreeItem",
+        "DataItem",
+        "Document",
+    }
+)
+
+
+def read_com_uia_control_tree(
+    hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    max_depth: int = 4,
+    max_nodes: int = 80,
+    include_offscreen: bool = False,
+    interactive_only: bool = False,
+    root_target: str = "",
+    root_control_type: str = "",
+    root_automation_id: str = "",
+) -> dict[str, Any] | None:
+    """Captures a nested hierarchical DOM-style Windows COM UIA tree from `hwnd` using cached child IPC.
+
+    Uses `cache_root_ch` / `cache_ch_full` / `cache_ch_none` so each container's children and all
+    properties (`ControlType`, `Name`, `AutomationId`, `IsEnabled`, `IsOffscreen`, `BoundingRectangle`,
+    `Value`, `ToggleState`) arrive in 1 COM round-trip. Never reads `Value` on `PasswordBox` controls.
+    """
+    if not IS_WINDOWS or int(hwnd) <= 0 or oleaut32 is None:
+        return None
+    ctx = _get_thread_uia()
+    if (
+        not ctx.ready
+        or ctx._fn_elem_from_hwnd_cache is None
+        or not ctx.cache_root_ch.value
+        or not ctx.cache_ch_full.value
+        or not ctx.cache_ch_none.value
+    ):
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p, limit: int = 200) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:limit]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    try:
+        start_el = ctypes.c_void_p()
+        if (
+            ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(start_el)) < 0
+            or not start_el.value
+        ):
+            return None
+        ctx._bind_elem_fns(start_el)
+        to_release.append(start_el)
+
+        fn_upd = ctx._fn_elem_build_updated_cache
+        fn_gch = ctx._fn_elem_cached_children
+        fn_ctrl = ctx._fn_cached_ctrl
+        fn_off = ctx._fn_cached_off
+        fn_rect = ctx._fn_cached_rect
+        fn_name = ctx._fn_cached_name
+        fn_aid = ctx._fn_cached_aid
+        fn_en = ctx._fn_cached_en
+        fn_prop = ctx._fn_cached_prop
+        assert fn_upd and fn_gch and fn_ctrl and fn_off and fn_rect and fn_name and fn_aid and fn_en
+
+        # Optional subtree scoping via root_target / root_control_type / root_automation_id
+        rt_low = root_target.strip().lower()
+        rct_low = root_control_type.strip().lower()
+        raid_low = root_automation_id.strip().lower()
+        if rt_low or rct_low or raid_low:
+            fn_fa = _bind_vfn(
+                start_el, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+            )
+            cond_use = ctx.cond
+            if rct_low:
+                ct_id = _CONTROL_TYPE_ID_BY_LOWER.get(rct_low)
+                if ct_id is None:
+                    return None
+                fn_cpc = _bind_vfn(
+                    ctx.uia, 23, ctypes.c_long, [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)]
+                )
+                var = _COM_VARIANT()
+                var.vt = 3
+                var.lVal = ct_id
+                cond_ct = ctypes.c_void_p()
+                if fn_cpc(ctx.uia, _UIA_PROP_CONTROL_TYPE, var, ctypes.byref(cond_ct)) < 0 or not cond_ct.value:
+                    return None
+                to_release.append(cond_ct)
+                cond_use = cond_ct
+
+            arr_s = ctypes.c_void_p()
+            if fn_fa(start_el, _TREE_SCOPE_SUBTREE, cond_use, ctypes.byref(arr_s)) < 0 or not arr_s.value:
+                return None
+            to_release.append(arr_s)
+            fn_len_s = _bind_vfn(arr_s, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+            fn_get_s = _bind_vfn(
+                arr_s, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+            )
+            ln_s = ctypes.c_int(0)
+            if fn_len_s(arr_s, ctypes.byref(ln_s)) < 0 or ln_s.value <= 0:
+                return None
+
+            found_sub: ctypes.c_void_p | None = None
+            for i in range(min(int(ln_s.value), 200)):
+                cand = ctypes.c_void_p()
+                if fn_get_s(arr_s, i, ctypes.byref(cand)) < 0 or not cand.value:
+                    continue
+                to_release.append(cand)
+                fn_nm_c = _bind_vfn(cand, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+                fn_aid_c = _bind_vfn(
+                    cand, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)]
+                )
+                nm_c = _read_cur_bstr(fn_nm_c, cand, 160).lower()
+                aid_c = _read_cur_bstr(fn_aid_c, cand, 120).lower()
+                if raid_low and raid_low not in aid_c:
+                    continue
+                if rt_low and rt_low not in nm_c and rt_low not in aid_c:
+                    continue
+                upd_sub = ctypes.c_void_p()
+                if fn_upd(cand, ctx.cache_root_ch, ctypes.byref(upd_sub)) >= 0 and upd_sub.value:
+                    to_release.append(upd_sub)
+                    found_sub = upd_sub
+                    break
+            if found_sub is None:
+                return None
+            start_el = found_sub
+
+        depth_lim = max(1, min(8, int(max_depth)))
+        node_lim = max(1, min(200, int(max_nodes)))
+
+        ctrl_id = ctypes.c_int(0)
+        offscreen = wintypes.BOOL(0)
+        rc = RECT()
+        b_name = ctypes.c_void_p()
+        b_aid = ctypes.c_void_p()
+        enabled = wintypes.BOOL(1)
+        prop_var = _COM_VARIANT()
+        cnt = ctypes.c_int(0)
+
+        def _extract_node(elem: ctypes.c_void_p) -> tuple[dict[str, Any], int, bool]:
+            ctrl_id.value = 0
+            fn_ctrl(elem, ctypes.byref(ctrl_id))
+            ctype = int(ctrl_id.value)
+            ct_name = _UIA_CONTROL_TYPES.get(ctype, "Unknown")
+
+            offscreen.value = 0
+            fn_off(elem, ctypes.byref(offscreen))
+            is_off = bool(offscreen.value)
+
+            b_name.value = None
+            fn_name(elem, ctypes.byref(b_name))
+            nm = ctypes.wstring_at(b_name)[:140] if b_name.value else ""
+            if b_name.value:
+                oleaut32.SysFreeString(b_name)
+
+            b_aid.value = None
+            fn_aid(elem, ctypes.byref(b_aid))
+            aid = ctypes.wstring_at(b_aid)[:80] if b_aid.value else ""
+            if b_aid.value:
+                oleaut32.SysFreeString(b_aid)
+
+            enabled.value = 1
+            fn_en(elem, ctypes.byref(enabled))
+
+            if (
+                monitor is not None
+                and fn_rect(elem, ctypes.byref(rc)) >= 0
+                and (rc.right > rc.left)
+                and (rc.bottom > rc.top)
+            ):
+                x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
+                x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
+                bbox = [x1n, y1n, x2n, y2n]
+            else:
+                bbox = [0, 0, 0, 0]
+
+            is_pwd = ct_name.lower() == "passwordbox" or "password" in aid.lower() or "密码" in nm
+            val_str = "" if is_pwd else _read_cached_value_str(fn_prop, elem, ctype, prop_var)
+            tstate = _read_cached_toggle_state(fn_prop, elem, ctype, prop_var)
+
+            node: dict[str, Any] = {
+                "control_type": ct_name,
+                "name": nm,
+                "automation_id": aid,
+                "bbox_norm": bbox,
+                "is_enabled": bool(enabled.value),
+                "is_offscreen": is_off,
+                "children": [],
+            }
+            if is_pwd:
+                node["password_control_detected"] = True
+            if val_str:
+                node["value"] = val_str
+            if tstate is not None:
+                node["toggle_state"] = tstate
+            return (node, ctype, is_off)
+
+        root_node, root_ctype, _ = _extract_node(start_el)
+        node_count = 1
+        truncated = False
+        max_depth_seen = 0
+
+        # BFS queue: (elem_ptr, node_dict, depth, has_cached_children, ctype)
+        queue: deque[tuple[ctypes.c_void_p, dict[str, Any], int, bool, int]] = deque(
+            [(start_el, root_node, 0, True, root_ctype)]
+        )
+
+        while queue:
+            elem, node_dict, depth, has_ch, ctype = queue.popleft()
+            if depth >= depth_lim:
+                continue
+            if node_count >= node_lim:
+                truncated = True
+                break
+
+            target_ptr = elem
+            if not has_ch:
+                upd = ctypes.c_void_p()
+                req = ctx.cache_ch_full if (depth + 1) < depth_lim else ctx.cache_ch_none
+                if fn_upd(elem, req, ctypes.byref(upd)) < 0 or not upd.value:
+                    continue
+                to_release.append(upd)
+                target_ptr = upd
+
+            arr = ctypes.c_void_p()
+            if fn_gch(target_ptr, ctypes.byref(arr)) < 0 or not arr.value:
+                continue
+            try:
+                if ctx._fn_arr_len is None:
+                    ctx._fn_arr_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+                    ctx._fn_arr_get = _bind_vfn(
+                        arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+                    )
+                cnt.value = 0
+                if ctx._fn_arr_len(arr, ctypes.byref(cnt)) < 0 or cnt.value <= 0:
+                    continue
+                child_cap = min(int(cnt.value), 60)
+                for idx in range(child_cap):
+                    if node_count >= node_lim:
+                        truncated = True
+                        break
+                    ch_el = ctypes.c_void_p()
+                    if ctx._fn_arr_get(arr, idx, ctypes.byref(ch_el)) < 0 or not ch_el.value:
+                        continue
+                    to_release.append(ch_el)
+                    ch_node, ch_ctype, ch_off = _extract_node(ch_el)
+                    if ch_off and not include_offscreen:
+                        continue
+                    node_dict["children"].append(ch_node)
+                    node_count += 1
+                    ch_depth = depth + 1
+                    if ch_depth > max_depth_seen:
+                        max_depth_seen = ch_depth
+                    if ch_depth < depth_lim and ch_ctype not in _LEAF_NO_EXPAND_TYPES:
+                        queue.append((ch_el, ch_node, ch_depth, False, ch_ctype))
+            finally:
+                _com_release(arr)
+
+        if interactive_only:
+            def _prune(nd: dict[str, Any], is_root: bool = False) -> tuple[dict[str, Any] | None, int]:
+                kept_ch: list[dict[str, Any]] = []
+                total_kept = 0
+                for c in nd.get("children", []):
+                    pr, cnt_c = _prune(c, is_root=False)
+                    if pr is not None:
+                        kept_ch.append(pr)
+                        total_kept += cnt_c
+                nd["children"] = kept_ch
+                if is_root or kept_ch or nd.get("control_type") in _INTERACTIVE_TREE_TYPES:
+                    return (nd, total_kept + 1)
+                return (None, 0)
+
+            pruned_root, node_count = _prune(root_node, is_root=True)
+            root_node = pruned_root or root_node
+
+        return {
+            "found": True,
+            "source_used": "com_uia_cached_tree",
+            "tree": root_node,
+            "node_count": node_count,
+            "max_depth_reached": max_depth_seen,
+            "truncated": truncated,
+        }
+    except Exception as exc:
+        logger.debug("read_com_uia_control_tree failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,

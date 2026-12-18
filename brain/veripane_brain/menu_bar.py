@@ -54,17 +54,49 @@ def normalize_menu_label(label: str) -> str:
       - `"Save &As..."` -> `"Save As"`
       - `"Search && Replace"` -> `"Search & Replace"`
     """
-    s = (label or "").strip()
+    if not label:
+        return ""
+    s = label.strip()
     if not s:
         return ""
     tab_idx = s.find("\t")
     if tab_idx >= 0:
-        s = s[:tab_idx].strip()
-    s = _ELLIPSIS_SUFFIX_RE.sub("", s).strip()
-    s = _MNEMONIC_PAREN_RE.sub("", s).strip()
-    s = _ELLIPSIS_SUFFIX_RE.sub("", s).strip()
+        s = s[:tab_idx].rstrip()
+        if not s:
+            return ""
+
+    # Strip trailing ellipsis ("..." or "…") with pure C endswith/slice (zero regex)
+    last = s[-1]
+    if last == "…":
+        s = s[:-1].rstrip()
+    elif last == "." and s.endswith("..."):
+        s = s[:-3].rstrip()
+
+    # Strip trailing Win32/CJK mnemonic "(F)" or "(&P)" with pure ASCII char checks (zero regex)
+    if s and s[-1] == ")":
+        n = len(s)
+        if n >= 3 and s[-3] == "(" and s[-2].isascii() and s[-2].isalnum():
+            s = s[:-3].rstrip()
+            if s:
+                last2 = s[-1]
+                if last2 == "…":
+                    s = s[:-1].rstrip()
+                elif last2 == "." and s.endswith("..."):
+                    s = s[:-3].rstrip()
+        elif n >= 4 and s[-4] == "(" and s[-3] == "&" and s[-2].isascii() and s[-2].isalnum():
+            s = s[:-4].rstrip()
+            if s:
+                last2 = s[-1]
+                if last2 == "…":
+                    s = s[:-1].rstrip()
+                elif last2 == "." and s.endswith("..."):
+                    s = s[:-3].rstrip()
+
     if "&" in s:
-        s = _SINGLE_AMP_RE.sub("", s).replace("&&", "&").strip()
+        if "&&" not in s:
+            s = s.replace("&", "").strip()
+        else:
+            s = _SINGLE_AMP_RE.sub("", s).replace("&&", "&").strip()
     return s
 
 
@@ -204,29 +236,38 @@ def _match_menu_element(
 ) -> UiaElementInfo | None:
     """Matches a MenuBar or popup menu item using mnemonic-normalized text scoring."""
     needle_raw = target.strip().lower()
-    needle_norm = normalize_menu_label(target).lower()
     if not needle_raw:
         return None
+    needle_norm = normalize_menu_label(target).lower()
+    needle_norm_len = len(needle_norm)
+    same_needle = needle_norm == needle_raw
+    norm_fn = normalize_menu_label
 
     best_score = -1
     best_el: UiaElementInfo | None = None
 
     for el in elements:
-        raw_name = (el.name or "").strip()
+        raw_name = el.name
+        if not raw_name:
+            continue
+        raw_name = raw_name.strip()
         if not raw_name:
             continue
         raw_low = raw_name.lower()
-        norm_low = normalize_menu_label(raw_name).lower()
+        norm_low = norm_fn(raw_name).lower()
 
         score = -1
         if match_mode == "regex":
-            if compiled_regex is not None and (compiled_regex.search(raw_name) or compiled_regex.search(norm_low)):
+            if compiled_regex is not None and (
+                compiled_regex.search(raw_name) is not None
+                or (norm_low != raw_low and compiled_regex.search(norm_low) is not None)
+            ):
                 score = 100
         elif match_mode == "exact":
             if norm_low == needle_norm or raw_low == needle_raw:
                 score = 120
         else:
-            if norm_low == needle_norm or raw_low == needle_raw:
+            if norm_low == needle_norm or (not same_needle and raw_low == needle_raw) or raw_low == needle_raw:
                 score = 120
             elif norm_low.startswith(needle_norm) or raw_low.startswith(needle_raw):
                 score = 95
@@ -244,11 +285,14 @@ def _match_menu_element(
         if el.is_enabled:
             score += 10
         # Slight tie-breaker for shorter/tighter exact label match
-        score -= min(15, abs(len(norm_low) - len(needle_norm)))
+        diff = abs(len(norm_low) - needle_norm_len)
+        score -= 15 if diff > 15 else diff
 
         if score > best_score:
             best_score = score
             best_el = el
+            if best_score == 150:
+                return best_el
 
     return best_el
 

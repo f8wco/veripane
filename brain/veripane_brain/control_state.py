@@ -1038,3 +1038,259 @@ async def execute_read_text_selection(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 34th Zero-Coordinate Primitive: `read_control_tree` (Read-Only Nested COM UIA DOM Tree)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadControlTreeSpec:
+    max_depth: int = 4
+    max_nodes: int = 80
+    include_offscreen: bool = False
+    interactive_only: bool = False
+    root_target: str = ""
+    root_control_type: str = ""
+    root_automation_id: str = ""
+
+
+@dataclass
+class ReadControlTreeOutcome:
+    ok: bool
+    status: str  # "ok" | "not_found" | "denied" | "blocked_by_emergency_stop"
+    tree: dict[str, Any] = field(default_factory=dict)
+    node_count: int = 0
+    max_depth_reached: int = 0
+    truncated: bool = False
+    source_used: str = "com_uia_cached_tree"
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "tree": self.tree,
+            "node_count": self.node_count,
+            "max_depth_reached": self.max_depth_reached,
+            "truncated": self.truncated,
+            "source_used": self.source_used,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_control_tree_spec(raw: dict[str, Any], *, index: int = 0) -> ReadControlTreeSpec:
+    """Strictly validates a `read_control_tree` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "max_depth",
+        "max_nodes",
+        "include_offscreen",
+        "interactive_only",
+        "root_target",
+        "root_control_type",
+        "root_automation_id",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    max_depth = raw.get("max_depth", 4)
+    if not isinstance(max_depth, int) or isinstance(max_depth, bool) or max_depth < 1 or max_depth > 8:
+        raise ValueError(f"Validation failed at '{prefix}.max_depth': integer in [1, 8] required")
+
+    max_nodes = raw.get("max_nodes", 80)
+    if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or max_nodes < 1 or max_nodes > 200:
+        raise ValueError(f"Validation failed at '{prefix}.max_nodes': integer in [1, 200] required")
+
+    inc_off = raw.get("include_offscreen", False)
+    if not isinstance(inc_off, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_offscreen': boolean required")
+
+    inter_only = raw.get("interactive_only", False)
+    if not isinstance(inter_only, bool):
+        raise ValueError(f"Validation failed at '{prefix}.interactive_only': boolean required")
+
+    def _opt_str(name: str) -> str:
+        v = raw.get(name, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
+        return v.strip()
+
+    return ReadControlTreeSpec(
+        max_depth=int(max_depth),
+        max_nodes=int(max_nodes),
+        include_offscreen=inc_off,
+        interactive_only=inter_only,
+        root_target=_opt_str("root_target"),
+        root_control_type=_opt_str("root_control_type"),
+        root_automation_id=_opt_str("root_automation_id"),
+    )
+
+
+def _default_native_read_control_tree(hwnd: int, monitor: Any, spec: ReadControlTreeSpec) -> dict[str, Any] | None:
+    if hwnd <= 0:
+        return None
+    try:
+        from veripane_core_py.uia import read_com_uia_control_tree
+
+        return read_com_uia_control_tree(
+            hwnd,
+            monitor,
+            max_depth=spec.max_depth,
+            max_nodes=spec.max_nodes,
+            include_offscreen=spec.include_offscreen,
+            interactive_only=spec.interactive_only,
+            root_target=spec.root_target,
+            root_control_type=spec.root_control_type,
+            root_automation_id=spec.root_automation_id,
+        )
+    except Exception:
+        return None
+
+
+def _sanitize_tree_node(node: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Recursively scrubs `PasswordBox` values and high-confidence secrets from tree nodes."""
+    clean = dict(node)
+    redacted = False
+    pwd = bool(clean.pop("password_control_detected", False))
+    ct = str(clean.get("control_type") or "")
+    if pwd or ct.lower() == "passwordbox":
+        clean["value"] = "[REDACTED]"
+        redacted = True
+    else:
+        val = clean.get("value")
+        if isinstance(val, str) and val and contains_sensitive_secret(val):
+            clean["value"] = "[REDACTED]"
+            redacted = True
+    nm = clean.get("name")
+    if isinstance(nm, str) and nm and contains_sensitive_secret(nm):
+        clean["name"] = "[REDACTED]"
+        redacted = True
+
+    raw_ch = clean.get("children")
+    if isinstance(raw_ch, list) and raw_ch:
+        out_ch: list[dict[str, Any]] = []
+        for ch in raw_ch:
+            sc, rc = _sanitize_tree_node(ch)
+            out_ch.append(sc)
+            if rc:
+                redacted = True
+        clean["children"] = out_ch
+    else:
+        clean["children"] = []
+    return (clean, redacted)
+
+
+async def execute_read_control_tree(
+    spec: ReadControlTreeSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_tree_fn: Callable[[int, Any, ReadControlTreeSpec], dict[str, Any] | None] | None = None,
+) -> ReadControlTreeOutcome:
+    """Captures a hierarchical nested COM UIA control tree with Tier-3 foreground & secret redaction."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadControlTreeOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_control_tree: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadControlTreeOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_control_tree blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    walker = native_tree_fn if native_tree_fn is not None else _default_native_read_control_tree
+    raw = await asyncio.to_thread(walker, fg_hwnd, mon_info, spec)
+    if raw is None or not isinstance(raw.get("tree"), dict):
+        return ReadControlTreeOutcome(
+            ok=False,
+            status="not_found",
+            foreground=fg_dict,
+            error_code="control_tree_not_found",
+            reason=(
+                f"read_control_tree could not locate root "
+                f"(root_target={spec.root_target!r}, root_control_type={spec.root_control_type!r}) "
+                f"in {fg_dict.get('process_name', 'foreground') or 'foreground'}."
+            ),
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    clean_tree, redacted = _sanitize_tree_node(raw["tree"])
+    elapsed = _ms()
+    node_cnt = int(raw.get("node_count") or 1)
+    depth_seen = int(raw.get("max_depth_reached") or 0)
+    return ReadControlTreeOutcome(
+        ok=True,
+        status="ok",
+        tree=clean_tree,
+        node_count=node_cnt,
+        max_depth_reached=depth_seen,
+        truncated=bool(raw.get("truncated", False)),
+        source_used=str(raw.get("source_used") or "com_uia_cached_tree"),
+        foreground=fg_dict,
+        redacted=redacted,
+        reason=(
+            f"read_control_tree captured {node_cnt} nodes (depth={depth_seen}) "
+            f"in {fg_dict.get('process_name', '') or 'foreground'} ({elapsed:.2f} ms)"
+        ),
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )

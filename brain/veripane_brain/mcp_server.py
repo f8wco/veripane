@@ -89,12 +89,15 @@ from veripane_brain.menu_bar import (
 )
 from veripane_brain.control_state import (
     ReadControlStateSpec,
+    ReadControlTreeSpec,
     ReadFocusedControlSpec,
     ReadTextSelectionSpec,
     execute_read_control_state,
+    execute_read_control_tree,
     execute_read_focused_control,
     execute_read_text_selection,
     parse_read_control_state_spec,
+    parse_read_control_tree_spec,
     parse_read_focused_control_spec,
     parse_read_text_selection_spec,
 )
@@ -876,6 +879,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "normalize_newlines": {"type": "boolean", "default": True, "description": "Normalize CR/CRLF newlines to LF."},
                 "require_non_empty": {"type": "boolean", "default": False, "description": "Fail with status='empty' if extracted text is empty."},
                 "expect_contains": {"type": "string", "description": "Optional case-insensitive substring assertion on extracted text."},
+            },
+        },
+        {
+            "title": "ReadControlTreeAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_control_tree"},
+                "max_depth": {"type": "integer", "minimum": 1, "maximum": 8, "default": 4, "description": "Maximum hierarchy depth to traverse from window or scoped subtree root."},
+                "max_nodes": {"type": "integer", "minimum": 1, "maximum": 200, "default": 80, "description": "Maximum total nodes returned in the nested JSON control tree."},
+                "include_offscreen": {"type": "boolean", "default": False, "description": "Include offscreen controls in tree output."},
+                "interactive_only": {"type": "boolean", "default": False, "description": "Prune non-interactive leaf branches while keeping container ancestors of interactive controls."},
+                "root_target": {"type": "string", "default": "", "description": "Optional substring filter to scope tree capture to a specific descendant subtree."},
+                "root_control_type": {"type": "string", "default": "", "description": "Optional UIA control type filter for subtree root (e.g. 'ToolBar', 'Tab', 'MenuBar', 'Group')."},
+                "root_automation_id": {"type": "string", "default": "", "description": "Optional AutomationId filter for subtree root."},
             },
         },
     ]
@@ -2520,6 +2538,7 @@ class VeriPanePluginRuntime:
                 "read_control_state",
                 "read_focused_control",
                 "read_text_selection",
+                "read_control_tree",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2571,6 +2590,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_focused_control_spec(raw, index=idx))
                     elif kind_s == "read_text_selection":
                         parsed_actions.append(parse_read_text_selection_spec(raw, index=idx))
+                    elif kind_s == "read_control_tree":
+                        parsed_actions.append(parse_read_control_tree_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -2786,6 +2807,7 @@ class VeriPanePluginRuntime:
                         ReadControlStateSpec,
                         ReadFocusedControlSpec,
                         ReadTextSelectionSpec,
+                        ReadControlTreeSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -4009,6 +4031,52 @@ class VeriPanePluginRuntime:
                     top_error_code = ts_out.error_code
                     top_reason = ts_out.reason
                     if ts_out.blocked_by_emergency_stop or ts_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadControlTreeSpec):
+                dispatched_count += 1
+                ct_out = await execute_read_control_tree(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_ct: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": ct_out.ok,
+                    "executed": ct_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": ct_out.blocked_by_emergency_stop,
+                    "tier": ct_out.tier,
+                    "rule_id": ct_out.rule_id,
+                    "message": ct_out.reason,
+                    "control_tree_result": ct_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_control_tree_{ct_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_ct)
+                if not ct_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if ct_out.status == "denied" else "read_control_tree"
+                    failed_tier = ct_out.tier
+                    failed_rule_id = ct_out.rule_id
+                    top_status = ct_out.status
+                    top_error_code = ct_out.error_code
+                    top_reason = ct_out.reason
+                    if ct_out.blocked_by_emergency_stop or ct_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -6108,8 +6176,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 33 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 34 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
