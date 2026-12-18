@@ -1678,3 +1678,249 @@ async def execute_read_active_dialog(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 36th Zero-Coordinate Primitive: `read_caret_position`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadCaretPositionSpec:
+    include_uia_fallback: bool = True
+    require_caret: bool = False
+
+
+@dataclass
+class ReadCaretPositionOutcome:
+    ok: bool
+    status: str  # "caret_found" | "no_caret" | "denied" | "blocked_by_emergency_stop"
+    has_caret: bool = False
+    caret_blinking: bool = False
+    caret_rect_px: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    caret_rect_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    caret_point_norm: list[int] = field(default_factory=lambda: [0, 0])
+    source_used: str = "none"
+    is_editing_text: bool = False
+    in_menu_mode: bool = False
+    in_popup_menu: bool = False
+    in_movesize: bool = False
+    hwnd_active: int = 0
+    hwnd_focus: int = 0
+    hwnd_caret: int = 0
+    focused_class: str = ""
+    focused_control_type: str = ""
+    focused_name: str = ""
+    focused_automation_id: str = ""
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "has_caret": self.has_caret,
+            "caret_blinking": self.caret_blinking,
+            "caret_rect_px": self.caret_rect_px,
+            "caret_rect_norm": self.caret_rect_norm,
+            "caret_point_norm": self.caret_point_norm,
+            "source_used": self.source_used,
+            "is_editing_text": self.is_editing_text,
+            "in_menu_mode": self.in_menu_mode,
+            "in_popup_menu": self.in_popup_menu,
+            "in_movesize": self.in_movesize,
+            "hwnd_active": self.hwnd_active,
+            "hwnd_focus": self.hwnd_focus,
+            "hwnd_caret": self.hwnd_caret,
+            "focused_class": self.focused_class,
+            "focused_control_type": self.focused_control_type,
+            "focused_name": self.focused_name,
+            "focused_automation_id": self.focused_automation_id,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_caret_position_spec(raw: dict[str, Any], *, index: int = 0) -> ReadCaretPositionSpec:
+    """Strictly validates a `read_caret_position` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "include_uia_fallback", "require_caret"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    inc_uia = raw.get("include_uia_fallback", True)
+    if not isinstance(inc_uia, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_uia_fallback': boolean required")
+
+    req_caret = raw.get("require_caret", False)
+    if not isinstance(req_caret, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_caret': boolean required")
+
+    return ReadCaretPositionSpec(
+        include_uia_fallback=inc_uia,
+        require_caret=req_caret,
+    )
+
+
+def _default_native_read_caret(hwnd: int, monitor: Any, spec: ReadCaretPositionSpec) -> dict[str, Any] | None:
+    if hwnd <= 0:
+        return None
+    try:
+        from veripane_core_py.uia import read_com_uia_caret_position
+
+        return read_com_uia_caret_position(
+            hwnd,
+            monitor,
+            include_uia_fallback=spec.include_uia_fallback,
+        )
+    except Exception:
+        return None
+
+
+async def execute_read_caret_position(
+    spec: ReadCaretPositionSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_caret_fn: Callable[[int, Any, ReadCaretPositionSpec], dict[str, Any] | None] | None = None,
+) -> ReadCaretPositionOutcome:
+    """Zero-screenshot Windows text caret position & GUI thread state inspector with Tier-3 shield."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadCaretPositionOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_caret_position: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # 1. Hard-block Tier-3 foreground windows BEFORE touching Win32/COM!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadCaretPositionOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_caret_position blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader = native_caret_fn if native_caret_fn is not None else _default_native_read_caret
+    raw = await asyncio.to_thread(reader, fg_hwnd, mon_info, spec)
+    if raw is None:
+        elapsed = _ms()
+        return ReadCaretPositionOutcome(
+            ok=not spec.require_caret,
+            status="no_caret",
+            foreground=fg_dict,
+            error_code="caret_not_found" if spec.require_caret else "",
+            reason=f"read_caret_position: no active caret information ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    # 2. Hard-deny if keyboard focus is inside a PasswordBox / password-labeled control!
+    if bool(raw.get("password_control_detected", False)) or str(raw.get("focused_control_type") or "").lower() == "passwordbox":
+        return ReadCaretPositionOutcome(
+            ok=False,
+            status="denied",
+            foreground=fg_dict,
+            redacted=True,
+            error_code="tier3_password_control",
+            tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+            rule_id="tier3_password_control",
+            reason="read_caret_position blocked: focused control is a Tier-3 PasswordBox / password field",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    focused_name = str(raw.get("focused_name") or "")
+    redacted = False
+    if focused_name and contains_sensitive_secret(focused_name):
+        focused_name = "[REDACTED]"
+        redacted = True
+
+    has_caret = bool(raw.get("has_caret", False))
+    elapsed = _ms()
+    ok_res = True if has_caret else (not spec.require_caret)
+    status = "caret_found" if has_caret else "no_caret"
+    err_code = "" if ok_res else "caret_not_found"
+
+    pt_n = list(raw.get("caret_point_norm") or [0, 0])
+    rc_n = list(raw.get("caret_rect_norm") or [0, 0, 0, 0])
+    rc_p = list(raw.get("caret_rect_px") or [0, 0, 0, 0])
+    src = str(raw.get("source_used") or "none")
+
+    return ReadCaretPositionOutcome(
+        ok=ok_res,
+        status=status,
+        has_caret=has_caret,
+        caret_blinking=bool(raw.get("caret_blinking", False)),
+        caret_rect_px=rc_p,
+        caret_rect_norm=rc_n,
+        caret_point_norm=pt_n,
+        source_used=src,
+        is_editing_text=bool(raw.get("is_editing_text", False)),
+        in_menu_mode=bool(raw.get("in_menu_mode", False)),
+        in_popup_menu=bool(raw.get("in_popup_menu", False)),
+        in_movesize=bool(raw.get("in_movesize", False)),
+        hwnd_active=int(raw.get("hwnd_active") or 0),
+        hwnd_focus=int(raw.get("hwnd_focus") or 0),
+        hwnd_caret=int(raw.get("hwnd_caret") or 0),
+        focused_class=str(raw.get("focused_class") or ""),
+        focused_control_type=str(raw.get("focused_control_type") or ""),
+        focused_name=focused_name,
+        focused_automation_id=str(raw.get("focused_automation_id") or ""),
+        foreground=fg_dict,
+        redacted=redacted,
+        error_code=err_code,
+        reason=(
+            f"read_caret_position found caret at norm={pt_n} via {src} ({elapsed:.2f} ms)"
+            if has_caret
+            else f"read_caret_position: no active caret in {fg_dict.get('process_name') or 'foreground'} ({elapsed:.2f} ms)"
+        ),
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )

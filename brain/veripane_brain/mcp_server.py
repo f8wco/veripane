@@ -89,16 +89,19 @@ from veripane_brain.menu_bar import (
 )
 from veripane_brain.control_state import (
     ReadActiveDialogSpec,
+    ReadCaretPositionSpec,
     ReadControlStateSpec,
     ReadControlTreeSpec,
     ReadFocusedControlSpec,
     ReadTextSelectionSpec,
     execute_read_active_dialog,
+    execute_read_caret_position,
     execute_read_control_state,
     execute_read_control_tree,
     execute_read_focused_control,
     execute_read_text_selection,
     parse_read_active_dialog_spec,
+    parse_read_caret_position_spec,
     parse_read_control_state_spec,
     parse_read_control_tree_spec,
     parse_read_focused_control_spec,
@@ -909,6 +912,16 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "include_in_window_dialogs": {"type": "boolean", "default": True, "description": "Also inspect modern WinUI 3 / XAML in-window ContentDialog overlays in addition to Win32 #32770 & WindowPattern modals."},
                 "require_dialog": {"type": "boolean", "default": False, "description": "Fail with status='no_active_dialog' when no modal/popup dialog is currently open."},
                 "max_elements": {"type": "integer", "minimum": 10, "maximum": 200, "default": 80, "description": "Maximum controls inspected inside a detected dialog."},
+            },
+        },
+        {
+            "title": "ReadCaretPositionAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_caret_position"},
+                "include_uia_fallback": {"type": "boolean", "default": True, "description": "Use COM UIA TextPattern2::GetCaretRange / TextPattern::GetSelection when Win32 GetGUIThreadInfo has no classic caret (e.g. WinUI 3 Notepad, Edge, VS Code)."},
+                "require_caret": {"type": "boolean", "default": False, "description": "Fail with status='no_caret' if no active text caret is currently detected."},
             },
         },
     ]
@@ -2555,6 +2568,7 @@ class VeriPanePluginRuntime:
                 "read_text_selection",
                 "read_control_tree",
                 "read_active_dialog",
+                "read_caret_position",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2610,6 +2624,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_control_tree_spec(raw, index=idx))
                     elif kind_s == "read_active_dialog":
                         parsed_actions.append(parse_read_active_dialog_spec(raw, index=idx))
+                    elif kind_s == "read_caret_position":
+                        parsed_actions.append(parse_read_caret_position_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -2827,6 +2843,7 @@ class VeriPanePluginRuntime:
                         ReadTextSelectionSpec,
                         ReadControlTreeSpec,
                         ReadActiveDialogSpec,
+                        ReadCaretPositionSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -4142,6 +4159,52 @@ class VeriPanePluginRuntime:
                     top_error_code = dlg_out.error_code
                     top_reason = dlg_out.reason
                     if dlg_out.blocked_by_emergency_stop or dlg_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadCaretPositionSpec):
+                dispatched_count += 1
+                cp_out = await execute_read_caret_position(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_cp: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": cp_out.ok,
+                    "executed": cp_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": cp_out.blocked_by_emergency_stop,
+                    "tier": cp_out.tier,
+                    "rule_id": cp_out.rule_id,
+                    "message": cp_out.reason,
+                    "caret_position_result": cp_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_caret_position_{cp_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_cp)
+                if not cp_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if cp_out.status == "denied" else "read_caret_position"
+                    failed_tier = cp_out.tier
+                    failed_rule_id = cp_out.rule_id
+                    top_status = cp_out.status
+                    top_error_code = cp_out.error_code
+                    top_reason = cp_out.reason
+                    if cp_out.blocked_by_emergency_stop or cp_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -6241,8 +6304,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 35 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 36 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

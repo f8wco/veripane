@@ -1066,6 +1066,7 @@ _UIA_PATTERN_WINDOW = 10009
 _UIA_PATTERN_TEXT = 10014
 _UIA_PATTERN_TOGGLE = 10015
 _UIA_PATTERN_SCROLL_ITEM = 10017
+_UIA_PATTERN_TEXT2 = 10024
 _IID_INVOKE_PATTERN = _COM_GUID(
     0xFB377FBE,
     0x8EA6,
@@ -1119,6 +1120,13 @@ _IID_TEXT_PATTERN = _COM_GUID(
     0x3583,
     0x42C9,
     (ctypes.c_ubyte * 8)(0x9C, 0x59, 0x3B, 0x6D, 0x9A, 0x1E, 0x9B, 0x6A),
+)
+# Verified against HKLM:\SOFTWARE\Classes\Interface on Windows 11 x64
+_IID_TEXT_PATTERN2 = _COM_GUID(
+    0x506A921A,
+    0xFCC9,
+    0x409F,
+    (ctypes.c_ubyte * 8)(0xB2, 0x3B, 0x37, 0xEB, 0x74, 0x10, 0x68, 0x72),
 )
 # Verified against HKLM:\SOFTWARE\Classes\Interface on Windows 11 x64
 _IID_WINDOW_PATTERN = _COM_GUID(
@@ -3180,6 +3188,320 @@ def inspect_com_uia_active_dialog(
         }
     except Exception as exc:
         logger.debug("inspect_com_uia_active_dialog failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
+class _GUITHREADINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hwndActive", wintypes.HWND),
+        ("hwndFocus", wintypes.HWND),
+        ("hwndCapture", wintypes.HWND),
+        ("hwndMenuOwner", wintypes.HWND),
+        ("hwndMoveSize", wintypes.HWND),
+        ("hwndCaret", wintypes.HWND),
+        ("rcCaret", RECT),
+    ]
+
+
+_GUI_CARETBLINKING = 0x00000001
+_GUI_INMOVESIZE = 0x00000002
+_GUI_INMENUMODE = 0x00000004
+_GUI_SYSTEMMENUMODE = 0x00000008
+_GUI_POPUPMENUMODE = 0x00000010
+
+
+def _read_safearray_doubles(sa_ptr: ctypes.c_void_p) -> list[float]:
+    """Extracts 1D `SAFEARRAY(VT_R8)` doubles and destroys the array cleanly."""
+    if not sa_ptr.value or oleaut32 is None:
+        return []
+    try:
+        oleaut32.SafeArrayGetLBound.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_long)]
+        oleaut32.SafeArrayGetLBound.restype = ctypes.c_long
+        oleaut32.SafeArrayGetUBound.argtypes = [ctypes.c_void_p, ctypes.c_uint, ctypes.POINTER(ctypes.c_long)]
+        oleaut32.SafeArrayGetUBound.restype = ctypes.c_long
+        oleaut32.SafeArrayAccessData.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        oleaut32.SafeArrayAccessData.restype = ctypes.c_long
+        oleaut32.SafeArrayUnaccessData.argtypes = [ctypes.c_void_p]
+        oleaut32.SafeArrayUnaccessData.restype = ctypes.c_long
+        oleaut32.SafeArrayDestroy.argtypes = [ctypes.c_void_p]
+        oleaut32.SafeArrayDestroy.restype = ctypes.c_long
+
+        lb = ctypes.c_long(0)
+        ub = ctypes.c_long(-1)
+        if oleaut32.SafeArrayGetLBound(sa_ptr, 1, ctypes.byref(lb)) < 0:
+            return []
+        if oleaut32.SafeArrayGetUBound(sa_ptr, 1, ctypes.byref(ub)) < 0:
+            return []
+        n = int(ub.value - lb.value + 1)
+        if n <= 0 or n > 4096:
+            return []
+        pdata = ctypes.c_void_p()
+        if oleaut32.SafeArrayAccessData(sa_ptr, ctypes.byref(pdata)) < 0 or not pdata.value:
+            return []
+        try:
+            buf = ctypes.cast(pdata, ctypes.POINTER(ctypes.c_double))
+            return [float(buf[i]) for i in range(n)]
+        finally:
+            oleaut32.SafeArrayUnaccessData(sa_ptr)
+    except Exception:
+        return []
+    finally:
+        try:
+            oleaut32.SafeArrayDestroy(sa_ptr)
+        except Exception:
+            pass
+
+
+def read_com_uia_caret_position(
+    fg_hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    include_uia_fallback: bool = True,
+) -> dict[str, Any] | None:
+    """Zero-screenshot Windows text caret & GUI thread state reader (pure `ctypes`).
+
+    Dual-engine design (sub-5ms, zero tree walk):
+      1. `user32.GetGUIThreadInfo` + `ClientToScreen` for classic Win32 `Edit`/`RichEdit`/`ComboBox`
+         carets plus live GUI flags (`caret_blinking`, `in_menu_mode`, `in_movesize`, `in_popup_menu`).
+      2. COM UIA `IUIAutomation::GetFocusedElement()` + `IUIAutomationTextPattern2::GetCaretRange`
+         (`10024`) / `IUIAutomationTextPattern::GetSelection` (`10014`) + `GetBoundingRectangles`
+         for modern WinUI 3 (`Notepad.exe`), Chromium/Edge, VS Code, and WPF editors.
+
+    Never reads document text; hard-flags `PasswordBox` / password-labeled controls without
+    exposing their geometry.
+    """
+    if not IS_WINDOWS or user32 is None or not fg_hwnd:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindow.argtypes = [wintypes.HWND]
+        u32.IsWindow.restype = wintypes.BOOL
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+        u32.GetGUIThreadInfo.restype = wintypes.BOOL
+        u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        u32.ClientToScreen.restype = wintypes.BOOL
+
+        if not u32.IsWindow(int(fg_hwnd)):
+            return None
+
+        mon = monitor
+        if mon is None:
+            from veripane_core_py.dpi import get_primary_monitor_info
+
+            mon = get_primary_monitor_info()
+
+        tid = int(u32.GetWindowThreadProcessId(int(fg_hwnd), None) or 0)
+        gti = _GUITHREADINFO()
+        gti.cbSize = ctypes.sizeof(_GUITHREADINFO)
+        gti_ok = bool(tid and u32.GetGUIThreadInfo(tid, ctypes.byref(gti)))
+
+        flags = int(gti.flags) if gti_ok else 0
+        hwnd_active = int(gti.hwndActive or 0) if gti_ok else 0
+        hwnd_focus = int(gti.hwndFocus or 0) if gti_ok else 0
+        hwnd_capture = int(gti.hwndCapture or 0) if gti_ok else 0
+        hwnd_menu_owner = int(gti.hwndMenuOwner or 0) if gti_ok else 0
+        hwnd_movesize = int(gti.hwndMoveSize or 0) if gti_ok else 0
+        hwnd_caret = int(gti.hwndCaret or 0) if gti_ok else 0
+        focused_class = _get_class_name(hwnd_focus) if hwnd_focus else _get_class_name(int(fg_hwnd))
+
+        has_caret = False
+        caret_blinking = bool(flags & _GUI_CARETBLINKING)
+        caret_rect_px: list[int] = [0, 0, 0, 0]
+        caret_rect_norm: list[int] = [0, 0, 0, 0]
+        caret_point_norm: list[int] = [0, 0]
+        source_used = "none"
+
+        # Engine 1: Classic Win32 GetGUIThreadInfo caret rectangle
+        if gti_ok and hwnd_caret:
+            rc = gti.rcCaret
+            if (rc.right != rc.left) or (rc.bottom != rc.top) or (rc.left != 0 or rc.top != 0):
+                p1 = wintypes.POINT(int(rc.left), int(rc.top))
+                p2 = wintypes.POINT(int(rc.right), int(rc.bottom))
+                if u32.ClientToScreen(hwnd_caret, ctypes.byref(p1)) and u32.ClientToScreen(hwnd_caret, ctypes.byref(p2)):
+                    x1 = int(p1.x)
+                    y1 = int(p1.y)
+                    x2 = int(p2.x) if int(p2.x) > x1 else x1 + 1
+                    y2 = int(p2.y) if int(p2.y) > y1 else y1 + 16
+                    x1n, y1n = physical_to_norm(x1, y1, mon)
+                    x2n, y2n = physical_to_norm(x2, y2, mon)
+                    has_caret = True
+                    caret_rect_px = [x1, y1, x2, y2]
+                    caret_rect_norm = [x1n, y1n, x2n, y2n]
+                    caret_point_norm = [(x1n + x2n) >> 1, (y1n + y2n) >> 1]
+                    source_used = "win32_guithreadinfo"
+
+        # Engine 2: Zero-tree-walk COM UIA GetFocusedElement + TextPattern2::GetCaretRange / TextPattern::GetSelection
+        focused_control_type = ""
+        focused_name = ""
+        focused_automation_id = ""
+        password_control_detected = False
+
+        ctx = _get_thread_uia()
+        if ctx.ready:
+            fe = ctypes.c_void_p()
+            if (
+                _vcall(
+                    ctx.uia,
+                    _VT_UIA_GET_FOCUSED_ELEMENT,
+                    ctypes.c_long,
+                    [ctypes.POINTER(ctypes.c_void_p)],
+                    ctypes.byref(fe),
+                )
+                >= 0
+                and fe.value
+            ):
+                to_release.append(fe)
+                ct_id = ctypes.c_int(0)
+                if _vcall(fe, _VT_ELEM_CURRENT_CONTROL_TYPE, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(ct_id)) >= 0:
+                    focused_control_type = _UIA_CONTROL_TYPES.get(int(ct_id.value), "Unknown")
+                fn_nm = _bind_vfn(fe, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+                fn_aid = _bind_vfn(fe, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+                b_nm = ctypes.c_void_p()
+                if fn_nm(fe, ctypes.byref(b_nm)) >= 0 and b_nm.value:
+                    focused_name = ctypes.wstring_at(b_nm).strip()[:140]
+                    oleaut32.SysFreeString(b_nm)
+                b_aid = ctypes.c_void_p()
+                if fn_aid(fe, ctypes.byref(b_aid)) >= 0 and b_aid.value:
+                    focused_automation_id = ctypes.wstring_at(b_aid).strip()[:80]
+                    oleaut32.SysFreeString(b_aid)
+
+                # Never expose caret position on PasswordBox or password-labeled inputs!
+                comb_low = f"{focused_control_type} {focused_name} {focused_automation_id}".lower()
+                if focused_control_type.lower() == "passwordbox" or any(h in comb_low for h in _DIALOG_PASSWORD_HINTS):
+                    password_control_detected = True
+                    return {
+                        "password_control_detected": True,
+                        "focused_control_type": focused_control_type,
+                        "focused_class": focused_class[:80],
+                    }
+
+                if not has_caret and include_uia_fallback:
+                    fn_gp = _bind_vfn(
+                        fe,
+                        _VT_ELEM_GET_CURRENT_PATTERN_AS,
+                        ctypes.c_long,
+                        [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                    )
+                    rect_vals: list[float] = []
+                    # 2a. IUIAutomationTextPattern2::GetCaretRange (slot 10)
+                    tp2 = ctypes.c_void_p()
+                    if (
+                        fn_gp(fe, _UIA_PATTERN_TEXT2, ctypes.byref(_IID_TEXT_PATTERN2), ctypes.byref(tp2)) >= 0
+                        and tp2.value
+                    ):
+                        to_release.append(tp2)
+                        is_act = wintypes.BOOL(0)
+                        cr = ctypes.c_void_p()
+                        if (
+                            _vcall(
+                                tp2,
+                                10,
+                                ctypes.c_long,
+                                [ctypes.POINTER(wintypes.BOOL), ctypes.POINTER(ctypes.c_void_p)],
+                                ctypes.byref(is_act),
+                                ctypes.byref(cr),
+                            )
+                            >= 0
+                            and cr.value
+                        ):
+                            to_release.append(cr)
+                            sa = ctypes.c_void_p()
+                            if (
+                                _vcall(cr, 10, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(sa)) >= 0
+                                and sa.value
+                            ):
+                                rect_vals = _read_safearray_doubles(sa)
+                                if len(rect_vals) >= 4:
+                                    source_used = "com_uia_text_pattern2"
+                                    if is_act.value:
+                                        caret_blinking = True
+
+                    # 2b. Fallback: IUIAutomationTextPattern::GetSelection()[0]::GetBoundingRectangles()
+                    if len(rect_vals) < 4:
+                        tp1 = ctypes.c_void_p()
+                        if (
+                            fn_gp(fe, _UIA_PATTERN_TEXT, ctypes.byref(_IID_TEXT_PATTERN), ctypes.byref(tp1)) >= 0
+                            and tp1.value
+                        ):
+                            to_release.append(tp1)
+                            arr = ctypes.c_void_p()
+                            if _vcall(tp1, 5, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(arr)) >= 0 and arr.value:
+                                to_release.append(arr)
+                                ln = ctypes.c_int(0)
+                                if _vcall(arr, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(ln)) >= 0 and ln.value > 0:
+                                    r0 = ctypes.c_void_p()
+                                    if (
+                                        _vcall(
+                                            arr,
+                                            4,
+                                            ctypes.c_long,
+                                            [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+                                            0,
+                                            ctypes.byref(r0),
+                                        )
+                                        >= 0
+                                        and r0.value
+                                    ):
+                                        to_release.append(r0)
+                                        sa = ctypes.c_void_p()
+                                        if (
+                                            _vcall(r0, 10, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(sa)) >= 0
+                                            and sa.value
+                                        ):
+                                            rect_vals = _read_safearray_doubles(sa)
+                                            if len(rect_vals) >= 4:
+                                                source_used = "com_uia_text_selection"
+
+                    if len(rect_vals) >= 4:
+                        # UIA bounding rectangles are [left, top, width, height] in physical screen coords
+                        rx = int(round(rect_vals[0]))
+                        ry = int(round(rect_vals[1]))
+                        rw = max(1, int(round(rect_vals[2])))
+                        rh = max(1, int(round(rect_vals[3])))
+                        x1, y1, x2, y2 = rx, ry, rx + rw, ry + rh
+                        x1n, y1n = physical_to_norm(x1, y1, mon)
+                        x2n, y2n = physical_to_norm(x2, y2, mon)
+                        has_caret = True
+                        caret_rect_px = [x1, y1, x2, y2]
+                        caret_rect_norm = [x1n, y1n, x2n, y2n]
+                        caret_point_norm = [(x1n + x2n) >> 1, (y1n + y2n) >> 1]
+
+        is_editing_text = bool(has_caret or focused_control_type in ("Edit", "Document"))
+        return {
+            "has_caret": has_caret,
+            "caret_blinking": caret_blinking,
+            "caret_rect_px": caret_rect_px,
+            "caret_rect_norm": caret_rect_norm,
+            "caret_point_norm": caret_point_norm,
+            "source_used": source_used,
+            "is_editing_text": is_editing_text,
+            "in_menu_mode": bool(flags & (_GUI_INMENUMODE | _GUI_SYSTEMMENUMODE | _GUI_POPUPMENUMODE)),
+            "in_popup_menu": bool(flags & _GUI_POPUPMENUMODE),
+            "in_movesize": bool(flags & _GUI_INMOVESIZE),
+            "hwnd_active": hwnd_active,
+            "hwnd_focus": hwnd_focus,
+            "hwnd_caret": hwnd_caret,
+            "hwnd_capture": hwnd_capture,
+            "hwnd_menu_owner": hwnd_menu_owner,
+            "hwnd_movesize": hwnd_movesize,
+            "focused_class": focused_class[:80],
+            "focused_control_type": focused_control_type,
+            "focused_name": focused_name,
+            "focused_automation_id": focused_automation_id,
+            "password_control_detected": password_control_detected,
+        }
+    except Exception as exc:
+        logger.debug("read_com_uia_caret_position failed cleanly: %s", exc)
         return None
     finally:
         for p in reversed(to_release):

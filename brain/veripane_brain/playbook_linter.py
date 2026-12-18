@@ -37,6 +37,7 @@ from veripane_brain.control_invoke import (
 )
 from veripane_brain.control_state import (
     parse_read_active_dialog_spec,
+    parse_read_caret_position_spec,
     parse_read_control_state_spec,
     parse_read_control_tree_spec,
     parse_read_focused_control_spec,
@@ -106,6 +107,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_text_selection": parse_read_text_selection_spec,
     "read_control_tree": parse_read_control_tree_spec,
     "read_active_dialog": parse_read_active_dialog_spec,
+    "read_caret_position": parse_read_caret_position_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
