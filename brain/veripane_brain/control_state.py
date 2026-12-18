@@ -6871,3 +6871,315 @@ async def execute_read_process_list(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 52nd Zero-Coordinate Primitive: `read_disk_space` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_READ_DISK_SPACE_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "drive",
+        "include_removable",
+        "include_network",
+        "require_drive",
+        "expect_min_free_gb",
+        "expect_min_free_pct",
+        "expect_max_used_pct",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadDiskSpaceSpec:
+    drive: str = ""  # "" or normalized "C:"
+    include_removable: bool = False
+    include_network: bool = False
+    require_drive: bool = False
+    expect_min_free_gb: float | None = None
+    expect_min_free_pct: float | None = None
+    expect_max_used_pct: float | None = None
+
+
+@dataclass
+class ReadDiskSpaceOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    drive_count: int = 0
+    total_gb: float = 0.0
+    free_gb: float = 0.0
+    used_gb: float = 0.0
+    min_free_gb: float | None = None
+    min_free_pct: float | None = None
+    max_used_pct: float | None = None
+    drives: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "drive_count": self.drive_count,
+            "total_gb": self.total_gb,
+            "free_gb": self.free_gb,
+            "used_gb": self.used_gb,
+            "min_free_gb": self.min_free_gb,
+            "min_free_pct": self.min_free_pct,
+            "max_used_pct": self.max_used_pct,
+            "drives": self.drives,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_disk_space_spec(raw: dict[str, Any], *, index: int = 0) -> ReadDiskSpaceSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_disk_space":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_disk_space'")
+    extra = sorted(set(raw.keys()) - _READ_DISK_SPACE_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    drv_raw = raw.get("drive", "")
+    if drv_raw is None:
+        drv_raw = ""
+    if not isinstance(drv_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.drive': string required")
+    drv_clean = drv_raw.strip().upper().rstrip("\\/:")
+    if drv_clean:
+        if len(drv_clean) != 1 or not ("A" <= drv_clean <= "Z"):
+            raise ValueError(
+                f"Validation failed at '{prefix}.drive': expected single drive letter (e.g. 'C' or 'C:')"
+            )
+        drv_norm = f"{drv_clean}:"
+    else:
+        drv_norm = ""
+
+    for bname in ("include_removable", "include_network", "require_drive"):
+        bv = raw.get(bname, False)
+        if not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bname}': boolean required")
+
+    min_gb_raw = raw.get("expect_min_free_gb")
+    min_gb: float | None = None
+    if min_gb_raw is not None:
+        if isinstance(min_gb_raw, bool) or not isinstance(min_gb_raw, (int, float)) or float(min_gb_raw) < 0.0:
+            raise ValueError(f"Validation failed at '{prefix}.expect_min_free_gb': number >= 0 required")
+        min_gb = float(min_gb_raw)
+
+    min_pct_raw = raw.get("expect_min_free_pct")
+    min_pct: float | None = None
+    if min_pct_raw is not None:
+        if (
+            isinstance(min_pct_raw, bool)
+            or not isinstance(min_pct_raw, (int, float))
+            or not (0.0 <= float(min_pct_raw) <= 100.0)
+        ):
+            raise ValueError(f"Validation failed at '{prefix}.expect_min_free_pct': number in [0, 100] required")
+        min_pct = float(min_pct_raw)
+
+    max_used_raw = raw.get("expect_max_used_pct")
+    max_used: float | None = None
+    if max_used_raw is not None:
+        if (
+            isinstance(max_used_raw, bool)
+            or not isinstance(max_used_raw, (int, float))
+            or not (0.0 <= float(max_used_raw) <= 100.0)
+        ):
+            raise ValueError(f"Validation failed at '{prefix}.expect_max_used_pct': number in [0, 100] required")
+        max_used = float(max_used_raw)
+
+    return ReadDiskSpaceSpec(
+        drive=drv_norm,
+        include_removable=bool(raw.get("include_removable", False)),
+        include_network=bool(raw.get("include_network", False)),
+        require_drive=bool(raw.get("require_drive", False)),
+        expect_min_free_gb=min_gb,
+        expect_min_free_pct=min_pct,
+        expect_max_used_pct=max_used,
+    )
+
+
+def _default_native_disk_space(spec: ReadDiskSpaceSpec) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_disk_space
+
+        return read_win32_disk_space(
+            drive=spec.drive,
+            include_removable=spec.include_removable,
+            include_network=spec.include_network,
+        )
+    except Exception:
+        return None
+
+
+async def execute_read_disk_space(
+    spec: ReadDiskSpaceSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_disk_space_fn: Callable[[ReadDiskSpaceSpec], dict[str, Any] | None] | None = None,
+) -> ReadDiskSpaceOutcome:
+    """Zero-screenshot, zero-label, zero-serial Windows disk space & free-quota sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadDiskSpaceOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_disk_space: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE reading OS disk geometry!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text=spec.drive,
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadDiskSpaceOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_disk_space blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_disk_space_fn if native_disk_space_fn is not None else _default_native_disk_space
+    raw = await asyncio.to_thread(reader, spec)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadDiskSpaceOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="disk_space_unavailable",
+            reason=f"read_disk_space: Windows logical disk metrics unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    raw_drives = list(raw.get("drives") or [])
+    clean_drives = [
+        {
+            "drive": str(d.get("drive") or "")[:3].upper(),
+            "drive_type": str(d.get("drive_type") or "other")[:16],
+            "total_gb": round(float(d.get("total_gb") or 0.0), 2),
+            "free_gb": round(float(d.get("free_gb") or 0.0), 2),
+            "used_gb": round(float(d.get("used_gb") or 0.0), 2),
+            "free_pct": round(float(d.get("free_pct") or 0.0), 2),
+            "used_pct": round(float(d.get("used_pct") or 0.0), 2),
+        }
+        for d in raw_drives
+        if isinstance(d, dict)
+    ]
+    drv_cnt = len(clean_drives)
+    tot_gb = round(sum(d["total_gb"] for d in clean_drives), 2)
+    free_gb = round(sum(d["free_gb"] for d in clean_drives), 2)
+    used_gb = round(sum(d["used_gb"] for d in clean_drives), 2)
+    min_free_gb = round(min(d["free_gb"] for d in clean_drives), 2) if clean_drives else None
+    min_free_pct = round(min(d["free_pct"] for d in clean_drives), 2) if clean_drives else None
+    max_used_pct = round(max(d["used_pct"] for d in clean_drives), 2) if clean_drives else None
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "drive_count": drv_cnt,
+        "total_gb": tot_gb,
+        "free_gb": free_gb,
+        "used_gb": used_gb,
+        "min_free_gb": min_free_gb,
+        "min_free_pct": min_free_pct,
+        "max_used_pct": max_used_pct,
+        "drives": clean_drives,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.require_drive and drv_cnt == 0:
+        return ReadDiskSpaceOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="disk_drive_not_found",
+            reason=f"read_disk_space expected mounted drive {spec.drive or '(any)'}, found 0 ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_free_gb is not None:
+        if min_free_gb is None or min_free_gb < spec.expect_min_free_gb:
+            return ReadDiskSpaceOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="disk_free_gb_below_min",
+                reason=(
+                    f"read_disk_space expected free_gb >= {spec.expect_min_free_gb:.2f}, "
+                    f"got {min_free_gb} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_min_free_pct is not None:
+        if min_free_pct is None or min_free_pct < spec.expect_min_free_pct:
+            return ReadDiskSpaceOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="disk_free_pct_below_min",
+                reason=(
+                    f"read_disk_space expected free_pct >= {spec.expect_min_free_pct:.2f}%, "
+                    f"got {min_free_pct}% ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_max_used_pct is not None:
+        if max_used_pct is None or max_used_pct > spec.expect_max_used_pct:
+            return ReadDiskSpaceOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="disk_used_pct_above_max",
+                reason=(
+                    f"read_disk_space expected used_pct <= {spec.expect_max_used_pct:.2f}%, "
+                    f"got {max_used_pct}% ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadDiskSpaceOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_disk_space: {drv_cnt} drive(s), {free_gb:.2f}/{tot_gb:.2f} GiB free"
+            + (f" (min {min_free_pct:.1f}% free)" if min_free_pct is not None else "")
+            + f" in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

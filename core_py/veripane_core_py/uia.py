@@ -9683,3 +9683,131 @@ def arrange_window_hwnd(
     except Exception as exc:
         logger.debug("arrange_window_hwnd failed: %s", exc)
         return (False, None, 0)
+
+
+_DRIVE_TYPE_NAMES: dict[int, str] = {
+    2: "removable",
+    3: "fixed",
+    4: "network",
+    5: "cdrom",
+    6: "ramdisk",
+}
+
+
+def read_win32_disk_space(
+    *,
+    drive: str = "",
+    include_removable: bool = False,
+    include_network: bool = False,
+) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-subprocess Windows logical disk space inspector (`kernel32.dll`).
+
+    Uses only Microsoft-signed `kernel32.dll` (`GetLogicalDrives`, `GetDriveTypeW`,
+    `GetDiskFreeSpaceExW`, thread-local `SetThreadErrorMode`). Never queries volume labels,
+    serial numbers, UNC share paths, or user directory names.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetLogicalDrives.argtypes = []
+        k32.GetLogicalDrives.restype = wintypes.DWORD
+        k32.GetDriveTypeW.argtypes = [ctypes.c_wchar_p]
+        k32.GetDriveTypeW.restype = wintypes.UINT
+        k32.GetDiskFreeSpaceExW.argtypes = [
+            ctypes.c_wchar_p,
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+            ctypes.POINTER(ctypes.c_uint64),
+        ]
+        k32.GetDiskFreeSpaceExW.restype = wintypes.BOOL
+        k32.SetThreadErrorMode.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        k32.SetThreadErrorMode.restype = wintypes.BOOL
+
+        mask = int(k32.GetLogicalDrives())
+        if mask == 0:
+            return None
+
+        target_letter = ""
+        if drive:
+            d_clean = drive.strip().upper().rstrip("\\/:")
+            if len(d_clean) == 1 and "A" <= d_clean <= "Z":
+                target_letter = d_clean
+            else:
+                return None
+
+        old_mode = wintypes.DWORD(0)
+        mode_set = bool(k32.SetThreadErrorMode(0x0001, ctypes.byref(old_mode)))  # SEM_FAILCRITICALERRORS
+        drives_out: list[dict[str, Any]] = []
+        _GIB = float(1024 ** 3)
+        try:
+            for bit in range(26):
+                if not (mask & (1 << bit)):
+                    continue
+                letter = chr(ord("A") + bit)
+                if target_letter and letter != target_letter:
+                    continue
+                root = f"{letter}:\\"
+                dtype_code = int(k32.GetDriveTypeW(root))
+                dtype = _DRIVE_TYPE_NAMES.get(dtype_code, "other")
+                if not target_letter:
+                    if dtype in ("removable", "cdrom") and not include_removable:
+                        continue
+                    if dtype == "network" and not include_network:
+                        continue
+                    if dtype == "other":
+                        continue
+
+                avail_b = ctypes.c_uint64(0)
+                total_b = ctypes.c_uint64(0)
+                free_b = ctypes.c_uint64(0)
+                ok = bool(
+                    k32.GetDiskFreeSpaceExW(
+                        root,
+                        ctypes.byref(avail_b),
+                        ctypes.byref(total_b),
+                        ctypes.byref(free_b),
+                    )
+                )
+                if not ok or total_b.value == 0:
+                    continue
+                tot_v = float(total_b.value)
+                avail_v = float(avail_b.value)
+                used_v = max(0.0, tot_v - avail_v)
+                free_pct = round((avail_v / tot_v) * 100.0, 2)
+                used_pct = round(max(0.0, 100.0 - free_pct), 2)
+                drives_out.append(
+                    {
+                        "drive": f"{letter}:",
+                        "drive_type": dtype,
+                        "total_gb": round(tot_v / _GIB, 2),
+                        "free_gb": round(avail_v / _GIB, 2),
+                        "used_gb": round(used_v / _GIB, 2),
+                        "free_pct": free_pct,
+                        "used_pct": used_pct,
+                    }
+                )
+        finally:
+            if mode_set:
+                k32.SetThreadErrorMode(old_mode.value, ctypes.byref(wintypes.DWORD(0)))
+
+        tot_sum = round(sum(d["total_gb"] for d in drives_out), 2)
+        free_sum = round(sum(d["free_gb"] for d in drives_out), 2)
+        used_sum = round(sum(d["used_gb"] for d in drives_out), 2)
+        min_free_gb = round(min((d["free_gb"] for d in drives_out)), 2) if drives_out else None
+        min_free_pct = round(min((d["free_pct"] for d in drives_out)), 2) if drives_out else None
+        max_used_pct = round(max((d["used_pct"] for d in drives_out)), 2) if drives_out else None
+
+        return {
+            "drive_count": len(drives_out),
+            "total_gb": tot_sum,
+            "free_gb": free_sum,
+            "used_gb": used_sum,
+            "min_free_gb": min_free_gb,
+            "min_free_pct": min_free_pct,
+            "max_used_pct": max_used_pct,
+            "drives": drives_out,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_disk_space failed: %s", exc)
+        return None

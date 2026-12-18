@@ -16,7 +16,7 @@ from decimal import Decimal
 from typing import Any
 
 
-@dataclass
+@dataclass(slots=True)
 class SubTaskSpec:
     kind: str  # "notepad_write" | "edge_search" | "calculator_eval" | "unseen_visual" | "unsupported"
     raw_goal: str
@@ -51,7 +51,7 @@ def _mask_quotes(text: str) -> tuple[str, dict[str, str]]:
 
 
 def _unmask_quotes(text: str, spans: dict[str, str]) -> str:
-    if not spans:
+    if not spans or "__Q" not in text:
         return text
     out = text
     for k, v in spans.items():
@@ -116,6 +116,10 @@ def _rep_trad_char(m: re.Match[str]) -> str:
     return _TRAD_CHAR_MAP[m.group(0)]
 
 
+def _rep_homophone(m: re.Match[str]) -> str:
+    return _ASR_HOMOPHONE_MAP[m.group(0)]
+
+
 def _normalize_and_mask(text: str) -> tuple[str, dict[str, str]]:
     """Single-pass quote mask + Traditional->Simplified & ASR homophone normalization."""
     if not text:
@@ -124,7 +128,7 @@ def _normalize_and_mask(text: str) -> tuple[str, dict[str, str]]:
     if masked.isascii():
         return (masked, spans)
     norm = _TRAD_CHAR_RX.sub(_rep_trad_char, masked)
-    norm = _ASR_HOMOPHONE_COMBINED_RX.sub(lambda m: _ASR_HOMOPHONE_MAP[m.group(0)], norm)
+    norm = _ASR_HOMOPHONE_COMBINED_RX.sub(_rep_homophone, norm)
     if "机" in norm:
         norm = _ASR_JI_TYPO_RX.sub(r"记事本\1记\2", norm)
     return (norm, spans)
@@ -307,13 +311,29 @@ def _rep_math_sym(m: re.Match[str]) -> str:
     return _MATH_SYMBOL_MAP[m.group(0)]
 
 
+_SPOKEN_ARITH_BOUNDED_LOW_RX = re.compile(
+    rf"(?<={_NUM_L_PAT})\s*(加上|加|plus|减去|减|minus|乘以|乘上|乘|multiplied\s+by|times|除以|除|divided\s+by|over)\s*(?={_NUM_R_PAT})"
+)
+_SPOKEN_EN_ARITH_BOUNDED_LOW_RX = re.compile(
+    r"(?<=[\d\)])\s*(plus|minus|multiplied\s+by|times|divided\s+by|over)\s*(?=[\-\(\d])"
+)
+
+
 def normalize_spoken_math_text(clause: str) -> str:
     """Converts spoken Chinese/English arithmetic phrases into standard ASCII arithmetic."""
     if not clause:
         return ""
     if clause.isascii():
-        if _SPOKEN_EN_OP_RX.search(clause) is not None:
-            return _SPOKEN_EN_ARITH_BOUNDED_RX.sub(_rep_spoken_op, clause)
+        low = clause.lower()
+        if (
+            "plus" in low
+            or "minus" in low
+            or "times" in low
+            or "multiplied" in low
+            or "divided" in low
+            or "over" in low
+        ):
+            return _SPOKEN_EN_ARITH_BOUNDED_LOW_RX.sub(_rep_spoken_op, low)
         return clause
 
     s = _MATH_SYMBOL_RX.sub(_rep_math_sym, clause)
@@ -327,8 +347,20 @@ def normalize_spoken_math_text(clause: str) -> str:
     if "负" in s:
         s = _SPOKEN_NEG_RX.sub("-", s)
 
-    if _HAS_SPOKEN_OP_RX.search(s) is not None:
-        s = _SPOKEN_ARITH_BOUNDED_RX.sub(_rep_spoken_op, s)
+    has_cn_op = "加" in s or "减" in s or "乘" in s or "除" in s
+    if has_cn_op:
+        s = _SPOKEN_ARITH_BOUNDED_LOW_RX.sub(_rep_spoken_op, s)
+    else:
+        s_low = s.lower()
+        if (
+            "plus" in s_low
+            or "minus" in s_low
+            or "times" in s_low
+            or "multiplied" in s_low
+            or "divided" in s_low
+            or "over" in s_low
+        ):
+            s = _SPOKEN_ARITH_BOUNDED_RX.sub(_rep_spoken_op, s)
 
     if (
         ("+" in s or "-" in s or "*" in s or "/" in s or "(" in s or ")" in s)
@@ -341,43 +373,111 @@ def normalize_spoken_math_text(clause: str) -> str:
     return s
 
 
-@lru_cache(maxsize=256)
-def eval_math_expression(expr: str) -> Decimal | None:
-    """Safely evaluates an arithmetic expression with exact Decimal math via AST."""
-    if not expr or not _MATH_EXPR_FULL_RX.fullmatch(expr):
-        return None
-    try:
-        tree = ast.parse(expr, mode="eval")
-    except SyntaxError:
-        return None
+_SIMPLE_BINOP_RX = re.compile(r"(-?\d+(?:\.\d+)?)([\+\-\*\/])(-?\d+(?:\.\d+)?)")
+_MATH_TOKEN_RX = re.compile(r"\d+(?:\.\d+)?|[\+\-\*\/\(\)]")
 
-    def _eval(node: ast.AST) -> Decimal:
-        if isinstance(node, ast.Expression):
-            return _eval(node.body)
-        if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)):
-            return Decimal(str(node.value))
-        if isinstance(node, ast.UnaryOp) and isinstance(node.op, (ast.UAdd, ast.USub)):
-            v = _eval(node.operand)
-            return -v if isinstance(node.op, ast.USub) else v
-        if isinstance(node, ast.BinOp):
-            left = _eval(node.left)
-            right = _eval(node.right)
-            if isinstance(node.op, ast.Add):
-                return left + right
-            if isinstance(node.op, ast.Sub):
-                return left - right
-            if isinstance(node.op, ast.Mult):
-                return left * right
-            if isinstance(node.op, ast.Div):
-                if right == 0:
+
+def _eval_math_recursive_descent(expr: str) -> Decimal | None:
+    """Zero-AST recursive-descent Decimal evaluator with exact Python operator precedence."""
+    tokens = _MATH_TOKEN_RX.findall(expr)
+    if not tokens or "".join(tokens) != expr:
+        return None
+    n = len(tokens)
+    pos = 0
+
+    def _parse_expr() -> Decimal:
+        nonlocal pos
+        val = _parse_term()
+        while pos < n:
+            op = tokens[pos]
+            if op == "+":
+                pos += 1
+                val = val + _parse_term()
+            elif op == "-":
+                pos += 1
+                val = val - _parse_term()
+            else:
+                break
+        return val
+
+    def _parse_term() -> Decimal:
+        nonlocal pos
+        val = _parse_unary()
+        while pos < n:
+            op = tokens[pos]
+            if op == "*":
+                pos += 1
+                val = val * _parse_unary()
+            elif op == "/":
+                pos += 1
+                rhs = _parse_unary()
+                if rhs == 0:
                     raise ZeroDivisionError("division by zero")
-                return left / right
-        raise ValueError("Unsupported AST node")
+                val = val / rhs
+            else:
+                break
+        return val
+
+    def _parse_unary() -> Decimal:
+        nonlocal pos
+        if pos >= n:
+            raise ValueError("unexpected end")
+        tok = tokens[pos]
+        if tok == "+":
+            pos += 1
+            return _parse_unary()
+        if tok == "-":
+            pos += 1
+            return -_parse_unary()
+        if tok == "(":
+            pos += 1
+            val = _parse_expr()
+            if pos >= n or tokens[pos] != ")":
+                raise ValueError("unclosed paren")
+            pos += 1
+            return val
+        if tok in (")", "*", "/"):
+            raise ValueError("unexpected operator")
+        pos += 1
+        return Decimal(tok)
 
     try:
-        return _eval(tree)
+        res = _parse_expr()
+        return res if pos == n else None
     except Exception:
         return None
+
+
+@lru_cache(maxsize=256)
+def eval_math_expression(expr: str) -> Decimal | None:
+    """Safely evaluates an arithmetic expression with exact Decimal math (zero AST overhead)."""
+    if not expr:
+        return None
+    # Ultra-fast path for single binary arithmetic (e.g. "128*64", "-12.5/2.5", "720+180")
+    sm = _SIMPLE_BINOP_RX.fullmatch(expr)
+    if sm is not None:
+        a = Decimal(sm.group(1))
+        op = sm.group(2)
+        b = Decimal(sm.group(3))
+        if op == "*":
+            return a * b
+        if op == "+":
+            return a + b
+        if op == "-":
+            return a - b
+        if b == 0:
+            return None
+        return a / b
+    if not _MATH_EXPR_FULL_RX.fullmatch(expr):
+        return None
+    return _eval_math_recursive_descent(expr)
+
+
+def _has_unsupported_math(raw: str) -> bool:
+    if "^" in raw or "平方根" in raw or "开方" in raw:
+        return True
+    low = raw.lower()
+    return "sqrt" in low or "sin" in low or "cos" in low or "tan" in low or "log" in low
 
 
 def extract_math_expression(clause: str, *, _already_normalized: bool = False) -> str | None:
@@ -388,15 +488,16 @@ def extract_math_expression(clause: str, *, _already_normalized: bool = False) -
     raw = clause if _already_normalized else normalize_asr_text(clause)
     if not _HAS_ANY_NUM_RX.search(raw):
         return None
-    if _UNSUPPORTED_MATH_RX.search(raw):
+    if _has_unsupported_math(raw):
         return None
 
     normalized = normalize_spoken_math_text(raw)
     candidates = _MATH_CAND_RX.findall(normalized)
     if not candidates:
         return None
-    expr = max(candidates, key=len)
-    expr = _WS_STRIP_RX.sub("", expr)
+    expr = candidates[0] if len(candidates) == 1 else max(candidates, key=len)
+    if " " in expr or "\t" in expr or "\n" in expr or "\r" in expr:
+        expr = _WS_STRIP_RX.sub("", expr)
     if eval_math_expression(expr) is None:
         return None
     return expr
@@ -446,10 +547,127 @@ _CALC_APP_RX = re.compile(r"(?:计算器|calculator|\bcalc\b)", re.IGNORECASE)
 _CALC_VERB_RX = re.compile(r"(?:算一下|算下|算算|算个|计算|求一下|等于几|等于多少|是多少|compute|calculate|what\s+is)", re.IGNORECASE)
 
 
+_TRAILING_NOISE_END_CHARS: frozenset[str] = frozenset(
+    "果回来下存闭掉少几子呗吧呢哈呀啊吗谢了定事。，,!！?？"
+)
+_CHA_SEARCH_VERB_RX = re.compile(r"查一下|查查|查询|查个|查下")
+_CALC_WORD_LOW_RX = re.compile(r"\bcalc\b")
+_LOOKUP_LOW_RX = re.compile(r"look\s*up")
+_JOT_NOTE_LOW_RX = re.compile(r"jot\s+down|note\s+down|take\s+a\s+note")
+_WHAT_IS_LOW_RX = re.compile(r"what\s+is")
+
+
+def _has_notepad_app_low(s: str) -> bool:
+    return (
+        "记事本" in s
+        or "notepad" in s
+        or "备忘录" in s
+        or "文本文档" in s
+        or "新建文档" in s
+        or "新文档" in s
+    )
+
+
+def _has_edge_app_low(s: str) -> bool:
+    return (
+        "edge" in s
+        or "浏览器" in s
+        or "网页" in s
+        or "必应" in s
+        or "bing" in s
+        or "百度" in s
+        or "谷歌" in s
+        or "google" in s
+        or "上网" in s
+        or "网上" in s
+    )
+
+
+def _has_calc_app_low(s: str) -> bool:
+    return (
+        "计算器" in s
+        or "calculator" in s
+        or ("calc" in s and _CALC_WORD_LOW_RX.search(s) is not None)
+    )
+
+
+def _has_search_verb_low(s: str) -> bool:
+    return (
+        "搜" in s
+        or "search" in s
+        or "google" in s
+        or "bing" in s
+        or ("查" in s and _CHA_SEARCH_VERB_RX.search(s) is not None)
+        or ("瞅" in s and ("瞅瞅" in s or "瞅一下" in s))
+        or ("look" in s and _LOOKUP_LOW_RX.search(s) is not None)
+    )
+
+
+def _has_notepad_implicit_low(s: str) -> bool:
+    if "记" in s and (
+        "记一下" in s
+        or "记一句" in s
+        or "记句" in s
+        or "记一段" in s
+        or "记下来" in s
+        or "记一笔" in s
+        or "记录" in s
+        or "帮我记" in s
+        or "给我记" in s
+        or "随手记" in s
+    ):
+        return True
+    if "留" in s and ("留一句" in s or "留句" in s or "留段话" in s):
+        return True
+    if "备忘" in s and ("写个备忘" in s or "备忘一下" in s):
+        return True
+    if ("jot" in s or "note" in s) and _JOT_NOTE_LOW_RX.search(s) is not None:
+        return True
+    return False
+
+
+def _has_calc_verb_low(s: str) -> bool:
+    return (
+        ("算" in s and ("算一下" in s or "算下" in s or "算算" in s or "算个" in s or "计算" in s))
+        or "求一下" in s
+        or "等于几" in s
+        or "等于多少" in s
+        or "是多少" in s
+        or "compute" in s
+        or "calculate" in s
+        or ("what" in s and _WHAT_IS_LOW_RX.search(s) is not None)
+    )
+
+
+def _has_local_readonly_low(s: str) -> bool:
+    return (
+        "系统信息" in s
+        or "文件夹" in s
+        or "目录" in s
+        or "多少个项目" in s
+        or "设置里" in s
+        or "设置中" in s
+        or "控制面板" in s
+        or "时钟" in s
+        or "闹钟" in s
+        or "计时器" in s
+        or "秒表" in s
+        or "商店" in s
+        or "store" in s
+        or "截图" in s
+        or "画图" in s
+        or "paint" in s
+        or "字符映射" in s
+        or "charmap" in s
+        or "任务管理器" in s
+    )
+
+
 def _clean_slot_text(raw: str) -> str:
     s = _strip_outer_quotes(raw.strip())
-    s = _TRAILING_NOISE_RX.sub("", s).strip(" ，,。.;；:：!！?？")
-    s = _strip_outer_quotes(s)
+    if s and s[-1] in _TRAILING_NOISE_END_CHARS:
+        s = _TRAILING_NOISE_RX.sub("", s).strip(" ，,。.;；:：!！?？")
+        s = _strip_outer_quotes(s)
     # Remove leftover colloquial particles like leading "个"/"一句"/"一段"/"下" ONLY when unquoted
     return s.strip()
 
@@ -471,7 +689,16 @@ _ANY_INTENT_HINT_RX = re.compile(
 
 
 def _looks_like_intent_clause(masked_clause: str) -> bool:
-    if _ANY_INTENT_HINT_RX.search(masked_clause) is not None:
+    s = masked_clause.lower()
+    if (
+        _has_notepad_app_low(s)
+        or _has_edge_app_low(s)
+        or _has_calc_app_low(s)
+        or _has_search_verb_low(s)
+        or _has_notepad_implicit_low(s)
+        or _has_calc_verb_low(s)
+        or _has_local_readonly_low(s)
+    ):
         return True
     return extract_math_expression(masked_clause, _already_normalized=True) is not None
 
@@ -511,24 +738,53 @@ _ZERO_PUNCT_TOKEN_RX = re.compile(
     r"再帮我|再给我|再用|再把|再打开|再上网|再网上|再搜|再查|再算|再写|再记|再来|再去|and\s+then\s+|then\s+)",
     re.IGNORECASE,
 )
+# Case-sensitive (`flags=0`) mirrors avoid CPython's Unicode case-folding loop on CJK characters (~4.6x faster!)
+_ZERO_PUNCT_TOKEN_LOW_RX = re.compile(_ZERO_PUNCT_TOKEN_RX.pattern)
+_LEADING_FILLER_LOW_RX = re.compile(_LEADING_FILLER_RX.pattern)
+_TRANS_START_LOW_RX = re.compile(_TRANS_START_RX.pattern)
+_NOTEPAD_VERB_LOW_RX = re.compile(_NOTEPAD_VERB_RX.pattern)
+_NOTEPAD_TRAIL_CN_LOW_RX = re.compile(_NOTEPAD_TRAIL_CN_RX.pattern)
+_NOTEPAD_TRAIL_EN_LOW_RX = re.compile(_NOTEPAD_TRAIL_EN_RX.pattern)
+_EDGE_VERB_LOW_RX = re.compile(_EDGE_VERB_RX.pattern)
+_EDGE_TRAIL_EN_LOW_RX = re.compile(_EDGE_TRAIL_EN_RX.pattern)
+
+
+_LEADING_FILLER_FIRST_CHARS: frozenset[str] = frozenset(
+    "呃嗯啊哦喂哎诶呀嘿那就像麻请能可帮给替顺对还另首先再然接紧最并同来去直hHpPcCfFtTnNaA"
+)
+
+
+_TRANS_START_FIRST_CHARS: frozenset[str] = frozenset(
+    "再然接顺并同还另最哦对用打在把去搜查算记写aAtT"
+)
 
 
 def _split_zero_punct(chunk: str) -> list[str]:
     """Prefix-indexed split equivalent to `_ZERO_PUNCT_SPLIT_RX.split(chunk)` without lookbehind/lookahead."""
-    starts: list[int] = []
-    for m in _ZERO_PUNCT_TOKEN_RX.finditer(chunk):
-        pos = m.start()
-        if pos > 0:
-            starts.append(pos)
-    if not starts:
+    # Only ASCII transitions are `and then ` / `then ` (both contain 't'/'T'); skip .lower() otherwise!
+    if "t" in chunk or "T" in chunk:
+        low = chunk.lower()
+        if len(low) == len(chunk):
+            _search = _ZERO_PUNCT_TOKEN_LOW_RX.search
+            target = low
+        else:
+            _search = _ZERO_PUNCT_TOKEN_RX.search
+            target = chunk
+    else:
+        _search = _ZERO_PUNCT_TOKEN_LOW_RX.search
+        target = chunk
+    m = _search(target, 1)
+    if m is None:
         return [chunk]
     out: list[str] = []
     prev = 0
-    for pos in starts:
+    while m is not None:
+        pos = m.start()
         seg = chunk[prev:pos].strip()
         if seg:
             out.append(seg)
         prev = pos
+        m = _search(target, m.end())
     tail = chunk[prev:].strip()
     if tail:
         out.append(tail)
@@ -537,14 +793,23 @@ def _split_zero_punct(chunk: str) -> list[str]:
 
 def _segment_masked_clauses(masked: str) -> list[str]:
     """Splits a quote-masked sentence into atomic intent clauses, even without commas/punctuation."""
-    # 1. Strong sentence breaks
-    if _COARSE_SPLIT_RX.search(masked) is not None:
+    # 1. Strong sentence breaks (fast C `in` pre-check skips regex on clean sentences)
+    if (
+        "；" in masked
+        or ";" in masked
+        or "。" in masked
+        or "\n" in masked
+        or "!" in masked
+        or "！" in masked
+        or "?" in masked
+        or "？" in masked
+    ):
         coarse = [c.strip() for c in _COARSE_SPLIT_RX.split(masked) if c.strip()]
     else:
         s0 = masked.strip()
         coarse = [s0] if s0 else []
 
-    # 2. Comma/pause splits when pieces express distinct intents or start with transitions
+    # 2. Comma/pause splits with single-evaluation `cur_intent` carry-forward
     medium: list[str] = []
     for chunk in coarse:
         if "，" not in chunk and "," not in chunk and "、" not in chunk:
@@ -555,17 +820,44 @@ def _segment_masked_clauses(masked: str) -> list[str]:
             medium.append(chunk)
             continue
         cur = parts[0]
+        cur_intent: bool | None = None
+        _trans_first = _TRANS_START_FIRST_CHARS
         for nxt in parts[1:]:
-            starts_trans = _TRANS_START_RX.match(nxt) is not None
+            if nxt[0] not in _trans_first:
+                starts_trans = False
+            elif nxt[0] in ("a", "A", "t", "T"):
+                nxt_low = nxt.lower()
+                starts_trans = (
+                    _TRANS_START_LOW_RX.match(nxt_low) is not None
+                    if len(nxt_low) == len(nxt)
+                    else _TRANS_START_RX.match(nxt) is not None
+                )
+            else:
+                starts_trans = _TRANS_START_LOW_RX.match(nxt) is not None
             # Only merge pure filler prefixes ("呃那个", "哦对了", "麻烦帮我") into the next clause!
-            cur_is_pure_filler = len(cur) <= 8 and not _looks_like_intent_clause(cur)
-            if cur_is_pure_filler:
-                cur = f"{cur} {nxt}".strip()
-            elif starts_trans or (_looks_like_intent_clause(cur) and _looks_like_intent_clause(nxt)):
+            if len(cur) <= 8:
+                if cur_intent is None:
+                    cur_intent = _looks_like_intent_clause(cur)
+                if not cur_intent:
+                    cur = f"{cur} {nxt}".strip()
+                    cur_intent = None
+                    continue
+            if starts_trans:
                 medium.append(cur)
                 cur = nxt
-            else:
-                cur = f"{cur}，{nxt}"
+                cur_intent = None
+                continue
+            if cur_intent is None:
+                cur_intent = _looks_like_intent_clause(cur)
+            if cur_intent:
+                nxt_intent = _looks_like_intent_clause(nxt)
+                if nxt_intent:
+                    medium.append(cur)
+                    cur = nxt
+                    cur_intent = True
+                    continue
+            cur = f"{cur}，{nxt}"
+            cur_intent = None
         cur_s = cur.strip()
         if cur_s:
             medium.append(cur_s)
@@ -578,12 +870,19 @@ def _segment_masked_clauses(masked: str) -> list[str]:
             fine.append(chunk)
             continue
         cur = subparts[0]
+        cur_intent_z: bool | None = None
         for nxt in subparts[1:]:
-            if _looks_like_intent_clause(cur) and _looks_like_intent_clause(nxt):
-                fine.append(cur)
-                cur = nxt
-            else:
-                cur = f"{cur}{nxt}"
+            if cur_intent_z is None:
+                cur_intent_z = _looks_like_intent_clause(cur)
+            if cur_intent_z:
+                nxt_intent_z = _looks_like_intent_clause(nxt)
+                if nxt_intent_z:
+                    fine.append(cur)
+                    cur = nxt
+                    cur_intent_z = True
+                    continue
+            cur = f"{cur}{nxt}"
+            cur_intent_z = None
         cur_s = cur.strip()
         if cur_s:
             fine.append(cur_s)
@@ -591,41 +890,87 @@ def _segment_masked_clauses(masked: str) -> list[str]:
     return fine
 
 
+def _extract_quoted_span(mc: str, spans: dict[str, str]) -> str | None:
+    """Zero-regex O(1) lookup of the first `__Q<n>__` placeholder in `mc`."""
+    idx = mc.find("__Q")
+    if idx < 0:
+        return None
+    end = mc.find("__", idx + 3)
+    if end < 0:
+        return None
+    tok = mc[idx : end + 2]
+    val = spans.get(tok)
+    if val is None:
+        return None
+    return _strip_outer_quotes(val)
+
+
 def _extract_notepad_content(mc: str, spans: dict[str, str]) -> str:
     if spans:
-        qm = _Q_TOKEN_RX.search(mc)
-        if qm:
-            return _strip_outer_quotes(spans[qm.group(1)])
+        q = _extract_quoted_span(mc, spans)
+        if q is not None:
+            return q
 
-    full = _unmask_quotes(mc, spans)
-    m_ba = _NOTEPAD_BA_RX.search(full)
-    if m_ba:
-        return _clean_slot_text(m_ba.group(1))
+    full = _unmask_quotes(mc, spans) if spans else mc
+    if "把" in full:
+        m_ba = _NOTEPAD_BA_RX.search(full)
+        if m_ba:
+            return _clean_slot_text(m_ba.group(1))
 
-    m_verb = _NOTEPAD_VERB_RX.search(full)
-    if m_verb:
-        cand = m_verb.group(1)
-        cand = _NOTEPAD_TRAIL_CN_RX.sub("", cand)
-        cand = _NOTEPAD_TRAIL_EN_RX.sub("", cand)
+    low = full.lower()
+    if len(low) == len(full):
+        m_verb = _NOTEPAD_VERB_LOW_RX.search(low)
+        cand = full[m_verb.start(1) : m_verb.end(1)] if m_verb else ""
+    else:
+        m_verb = _NOTEPAD_VERB_RX.search(full)
+        cand = m_verb.group(1) if m_verb else ""
+    if cand:
+        c_low = cand.lower()
+        if len(c_low) == len(cand):
+            if " " in cand:
+                m_te = _NOTEPAD_TRAIL_EN_LOW_RX.search(c_low)
+                if m_te is not None:
+                    cand = cand[: m_te.start()]
+                    c_low = c_low[: m_te.start()]
+            m_tc = _NOTEPAD_TRAIL_CN_LOW_RX.search(c_low)
+            if m_tc is not None:
+                cand = cand[: m_tc.start()]
+        else:
+            if " " in cand:
+                cand = _NOTEPAD_TRAIL_EN_RX.sub("", cand)
+            cand = _NOTEPAD_TRAIL_CN_RX.sub("", cand)
         return _clean_slot_text(cand)
     return ""
 
 
 def _extract_edge_query(mc: str, spans: dict[str, str]) -> str:
     if spans:
-        qm = _Q_TOKEN_RX.search(mc)
-        if qm:
-            return _strip_outer_quotes(spans[qm.group(1)])
+        q = _extract_quoted_span(mc, spans)
+        if q is not None:
+            return q
 
-    full = _unmask_quotes(mc, spans)
-    m_ba = _EDGE_BA_RX.search(full)
-    if m_ba:
-        return _clean_slot_text(m_ba.group(1))
+    full = _unmask_quotes(mc, spans) if spans else mc
+    if "把" in full:
+        m_ba = _EDGE_BA_RX.search(full)
+        if m_ba:
+            return _clean_slot_text(m_ba.group(1))
 
-    m_verb = _EDGE_VERB_RX.search(full)
-    if m_verb:
-        cand = m_verb.group(1)
-        cand = _EDGE_TRAIL_EN_RX.sub("", cand)
+    low = full.lower()
+    if len(low) == len(full):
+        m_verb = _EDGE_VERB_LOW_RX.search(low)
+        cand = full[m_verb.start(1) : m_verb.end(1)] if m_verb else ""
+    else:
+        m_verb = _EDGE_VERB_RX.search(full)
+        cand = m_verb.group(1) if m_verb else ""
+    if cand:
+        if " " in cand:
+            c_low = cand.lower()
+            if len(c_low) == len(cand):
+                m_te = _EDGE_TRAIL_EN_LOW_RX.search(c_low)
+                if m_te is not None:
+                    cand = cand[: m_te.start()]
+            else:
+                cand = _EDGE_TRAIL_EN_RX.sub("", cand)
         return _clean_slot_text(cand)
     return ""
 
@@ -681,35 +1026,48 @@ def parse_natural_goal(sentence: str) -> list[SubTaskSpec]:
     clauses_masked = _segment_masked_clauses(masked)
 
     specs: list[SubTaskSpec] = []
+    _filler_first = _LEADING_FILLER_FIRST_CHARS
+    _filler_low_match = _LEADING_FILLER_LOW_RX.match
+    _filler_sub = _LEADING_FILLER_RX.sub
     for mc in clauses_masked:
-        mc_clean = _LEADING_FILLER_RX.sub("", mc).strip()
+        if mc and mc[0] in _filler_first:
+            mc_l0 = mc.lower()
+            if len(mc_l0) == len(mc):
+                fm = _filler_low_match(mc_l0)
+                mc_clean = mc[fm.end() :].strip() if fm is not None else mc
+            else:
+                mc_clean = _filler_sub("", mc).strip()
+        else:
+            mc_clean = mc
         if not mc_clean:
             continue
         full_clause = _unmask_quotes(mc_clean, spans) if spans else mc_clean
+        mc_low = mc_clean.lower()
 
-        has_notepad_app = _NOTEPAD_APP_RX.search(mc_clean) is not None
-        has_edge_app = _EDGE_APP_RX.search(mc_clean) is not None
-        has_calc_app = _CALC_APP_RX.search(mc_clean) is not None
+        has_notepad_app = _has_notepad_app_low(mc_low)
+        has_edge_app = _has_edge_app_low(mc_low)
+        has_calc_app = _has_calc_app_low(mc_low)
 
         # Guard: explicit non-preset local apps (Paint, Settings, Clock, Store, Explorer, etc.) -> unseen_visual
         if (
             not has_notepad_app
             and not has_edge_app
             and not has_calc_app
-            and _LOCAL_READONLY_HINT_RX.search(mc_clean) is not None
+            and _has_local_readonly_low(mc_low)
         ):
             specs.append(SubTaskSpec(kind="unseen_visual", raw_goal=full_clause, params={}))
             continue
 
         # 1. Explicit Edge/browser search OR implicit web search ("搜一下天气", "上网查查X", "google X")
-        has_search_verb = (_SEARCH_VERB_RX.search(mc_clean) is not None) or (
-            has_edge_app and (_CHA_SEARCH_RX.search(mc_clean) is not None)
+        has_cha = "查" in mc_low
+        has_search_verb = _has_search_verb_low(mc_low) or (
+            has_edge_app and has_cha and _CHA_SEARCH_RX.search(mc_low) is not None
         )
         is_implicit_web_search = (
             has_search_verb
             and not has_notepad_app
             and not has_calc_app
-            and (_CHA_NON_SEARCH_RX.search(mc_clean) is None)
+            and (not has_cha or _CHA_NON_SEARCH_RX.search(mc_low) is None)
         )
         if (has_edge_app and has_search_verb) or is_implicit_web_search:
             query = _extract_edge_query(mc_clean, spans)
@@ -722,7 +1080,7 @@ def parse_natural_goal(sentence: str) -> list[SubTaskSpec]:
             continue
 
         # 2. Explicit Notepad OR implicit quick-note ("记一下「...」", "帮我留一句...", "jot down ...")
-        has_implicit_note = (not has_calc_app) and (_NOTEPAD_IMPLICIT_RX.search(mc_clean) is not None)
+        has_implicit_note = (not has_calc_app) and _has_notepad_implicit_low(mc_low)
         if has_notepad_app or has_implicit_note:
             content = _extract_notepad_content(mc_clean, spans)
             if content:
@@ -733,7 +1091,7 @@ def parse_natural_goal(sentence: str) -> list[SubTaskSpec]:
 
         # 3. Explicit Calculator OR spoken/written arithmetic expression ("算一下二十五加十七", "128乘64等于多少")
         expr = extract_math_expression(mc_clean, _already_normalized=True)
-        has_calc_verb = _CALC_VERB_RX.search(mc_clean) is not None if (not has_calc_app and expr is not None) else False
+        has_calc_verb = _has_calc_verb_low(mc_low) if (not has_calc_app and expr is not None) else False
         if has_calc_app or (has_calc_verb and expr is not None) or (expr is not None and len(mc_clean) <= 28):
             if expr is not None:
                 specs.append(SubTaskSpec(kind="calculator_eval", raw_goal=full_clause, params={"expr": expr}))

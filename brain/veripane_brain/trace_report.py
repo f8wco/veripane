@@ -54,6 +54,7 @@ _STEP_DURATION_KEYS = (
     "tray_icons_result",
     "network_state_result",
     "process_list_result",
+    "disk_space_result",
     "form_result",
     "window_list_result",
     "monitors_result",
