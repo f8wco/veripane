@@ -3297,9 +3297,9 @@ def read_com_uia_caret_position(
 
         mon = monitor
         if mon is None:
-            from veripane_core_py.dpi import get_primary_monitor_info
+            from veripane_core_py.dpi import query_monitors
 
-            mon = get_primary_monitor_info()
+            mon = query_monitors()[0]
 
         tid = int(u32.GetWindowThreadProcessId(int(fg_hwnd), None) or 0)
         gti = _GUITHREADINFO()
@@ -3538,9 +3538,9 @@ def read_com_uia_status_bar(
 
         mon = monitor
         if mon is None:
-            from veripane_core_py.dpi import get_primary_monitor_info
+            from veripane_core_py.dpi import query_monitors
 
-            mon = get_primary_monitor_info()
+            mon = query_monitors()[0]
 
         rc_win = RECT()
         if not user32.GetWindowRect(int(fg_hwnd), ctypes.byref(rc_win)):
@@ -4080,9 +4080,9 @@ def read_com_uia_progress_bars(
     try:
         mon = monitor
         if mon is None:
-            from veripane_core_py.dpi import get_primary_monitor_info
+            from veripane_core_py.dpi import query_monitors
 
-            mon = get_primary_monitor_info()
+            mon = query_monitors()[0]
 
         cap = max(1, min(40, int(max_items)))
         win32_bars = _enum_win32_progress_bars(int(fg_hwnd), mon)
@@ -4336,9 +4336,9 @@ def read_com_uia_tooltips(
     try:
         mon = monitor
         if mon is None:
-            from veripane_core_py.dpi import get_primary_monitor_info
+            from veripane_core_py.dpi import query_monitors
 
-            mon = get_primary_monitor_info()
+            mon = query_monitors()[0]
 
         cap = max(1, min(30, int(max_items)))
         u32 = ctypes.WinDLL("user32", use_last_error=True)
@@ -4680,9 +4680,9 @@ def read_com_uia_scroll_position(
     try:
         mon = monitor
         if mon is None:
-            from veripane_core_py.dpi import get_primary_monitor_info
+            from veripane_core_py.dpi import query_monitors
 
-            mon = get_primary_monitor_info()
+            mon = query_monitors()[0]
 
         tgt_f = target.strip()
         ct_f = control_type.strip().lower()
@@ -4899,6 +4899,117 @@ def read_com_uia_scroll_position(
         for p in reversed(to_release):
             if p.value:
                 _com_release(p)
+
+
+class _CURSORINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("flags", wintypes.DWORD),
+        ("hCursor", wintypes.HANDLE),
+        ("ptScreenPos", wintypes.POINT),
+    ]
+
+
+_STANDARD_CURSORS: tuple[tuple[int, str], ...] = (
+    (32512, "arrow"),
+    (32513, "ibeam"),
+    (32514, "wait"),
+    (32515, "cross"),
+    (32516, "uparrow"),
+    (32642, "sizenwse"),
+    (32643, "sizenesw"),
+    (32644, "sizewe"),
+    (32645, "sizens"),
+    (32646, "sizeall"),
+    (32648, "no"),
+    (32649, "hand"),
+    (32650, "appstarting"),
+    (32651, "help"),
+)
+_RESIZE_CURSOR_SHAPES = frozenset({"sizenwse", "sizenesw", "sizewe", "sizens"})
+_BUSY_CURSOR_SHAPES = frozenset({"wait", "appstarting"})
+
+
+_STD_CURSOR_MAP: dict[int, str] | None = None
+
+
+def read_win32_cursor_state(monitor: MonitorInfo | None = None) -> dict[str, Any] | None:
+    """Sub-millisecond pure-`ctypes` `user32.GetCursorInfo` reader (zero screenshots, zero cursor movement).
+
+    Returns exact physical & normalized cursor position, visibility/suppression flags, and semantic
+    system cursor shape (`arrow`, `ibeam`, `wait`, `appstarting`, `hand`, `cross`, `size*`, `no`, `help`, `custom`)
+    plus convenience flags (`is_busy`, `is_clickable`, `is_text_input`, `is_resize`).
+    """
+    global _STD_CURSOR_MAP
+    if not IS_WINDOWS or user32 is None:
+        return None
+    try:
+        from veripane_core_py.dpi import query_monitors
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetCursorInfo.argtypes = [ctypes.POINTER(_CURSORINFO)]
+        u32.GetCursorInfo.restype = wintypes.BOOL
+        if _STD_CURSOR_MAP is None:
+            u32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+            u32.LoadCursorW.restype = wintypes.HANDLE
+            cmap: dict[int, str] = {}
+            for idc_id, sname in _STANDARD_CURSORS:
+                h_std = int(u32.LoadCursorW(None, ctypes.c_void_p(idc_id)) or 0)
+                if h_std:
+                    cmap[h_std] = sname
+            _STD_CURSOR_MAP = cmap
+
+        ci = _CURSORINFO()
+        ci.cbSize = ctypes.sizeof(_CURSORINFO)
+        if not u32.GetCursorInfo(ctypes.byref(ci)):
+            return None
+
+        flags = int(ci.flags)
+        is_visible = bool(flags & 0x00000001)  # CURSOR_SHOWING
+        is_suppressed = bool(flags & 0x00000002)  # CURSOR_SUPPRESSED
+        hcur = int(ci.hCursor or 0)
+        px = int(ci.ptScreenPos.x)
+        py = int(ci.ptScreenPos.y)
+
+        if not is_visible and not hcur:
+            shape = "hidden"
+        else:
+            shape = _STD_CURSOR_MAP.get(hcur, "custom")
+
+        mon = monitor
+        mon_idx = int(mon.index) if mon is not None else 0
+        try:
+            all_mons = query_monitors()
+            for m in all_mons:
+                if m.left <= px < (m.left + m.width) and m.top <= py < (m.top + m.height):
+                    mon = m
+                    mon_idx = int(m.index)
+                    break
+            if mon is None and all_mons:
+                mon = all_mons[0]
+                mon_idx = int(mon.index)
+        except Exception:
+            pass
+        if mon is None:
+            return None
+
+        xn, yn = physical_to_norm(px, py, mon)
+        return {
+            "is_visible": is_visible,
+            "is_suppressed": is_suppressed,
+            "shape": shape,
+            "hcursor": hcur,
+            "point_px": [px, py],
+            "point_norm": [xn, yn],
+            "monitor_index": mon_idx,
+            "is_busy": shape in _BUSY_CURSOR_SHAPES,
+            "is_clickable": shape == "hand",
+            "is_text_input": shape == "ibeam",
+            "is_resize": shape in _RESIZE_CURSOR_SHAPES,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_cursor_state failed cleanly: %s", exc)
+        return None
 
 
 def invoke_com_uia_control(

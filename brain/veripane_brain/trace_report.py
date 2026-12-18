@@ -44,6 +44,7 @@ _STEP_DURATION_KEYS = (
     "progress_bar_result",
     "tooltip_result",
     "scroll_position_result",
+    "cursor_state_result",
     "form_result",
     "window_list_result",
     "monitors_result",

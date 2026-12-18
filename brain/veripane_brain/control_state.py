@@ -3589,3 +3589,260 @@ async def execute_read_scroll_position(
         ),
         **common_kw,
     )
+
+
+# ---------------------------------------------------------------------------
+# 42nd Zero-Coordinate Primitive: `read_cursor_state` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_VALID_CURSOR_SHAPES = frozenset(
+    {
+        "arrow",
+        "ibeam",
+        "wait",
+        "cross",
+        "uparrow",
+        "sizenwse",
+        "sizenesw",
+        "sizewe",
+        "sizens",
+        "sizeall",
+        "no",
+        "hand",
+        "appstarting",
+        "help",
+        "custom",
+        "hidden",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadCursorStateSpec:
+    expect_shape: str = ""
+    expect_not_busy: bool = False
+    expect_visible: bool | None = None
+
+
+@dataclass
+class ReadCursorStateOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "read_failed" | "denied" | "blocked_by_emergency_stop"
+    is_visible: bool = False
+    is_suppressed: bool = False
+    shape: str = "custom"
+    point_norm: list[int] = field(default_factory=lambda: [0, 0])
+    point_px: list[int] = field(default_factory=lambda: [0, 0])
+    monitor_index: int = 0
+    is_busy: bool = False
+    is_clickable: bool = False
+    is_text_input: bool = False
+    is_resize: bool = False
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "is_visible": self.is_visible,
+            "is_suppressed": self.is_suppressed,
+            "shape": self.shape,
+            "point_norm": self.point_norm,
+            "point_px": self.point_px,
+            "monitor_index": self.monitor_index,
+            "is_busy": self.is_busy,
+            "is_clickable": self.is_clickable,
+            "is_text_input": self.is_text_input,
+            "is_resize": self.is_resize,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_cursor_state_spec(raw: dict[str, Any], *, index: int = 0) -> ReadCursorStateSpec:
+    """Strictly validates a `read_cursor_state` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "expect_shape", "expect_not_busy", "expect_visible"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    sh_raw = raw.get("expect_shape", "")
+    if sh_raw is None:
+        sh_raw = ""
+    if not isinstance(sh_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_shape': string required")
+    sh = sh_raw.strip().lower()
+    if sh and sh not in _VALID_CURSOR_SHAPES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.expect_shape': must be one of {sorted(_VALID_CURSOR_SHAPES)}"
+        )
+
+    nb = raw.get("expect_not_busy", False)
+    if not isinstance(nb, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_not_busy': boolean required")
+
+    vis = raw.get("expect_visible")
+    if vis is not None and not isinstance(vis, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_visible': boolean required")
+
+    return ReadCursorStateSpec(expect_shape=sh, expect_not_busy=nb, expect_visible=vis)
+
+
+def _default_native_cursor_state(monitor: Any) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_cursor_state
+
+        return read_win32_cursor_state(monitor)
+    except Exception:
+        return None
+
+
+async def execute_read_cursor_state(
+    spec: ReadCursorStateSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_cursor_fn: Callable[[Any], dict[str, Any] | None] | None = None,
+) -> ReadCursorStateOutcome:
+    """Zero-screenshot Win32 `GetCursorInfo` cursor shape & busy-state inspector with Tier-3 shield."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadCursorStateOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_cursor_state: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE reading live cursor info!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadCursorStateOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_cursor_state blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader = native_cursor_fn if native_cursor_fn is not None else _default_native_cursor_state
+    raw = await asyncio.to_thread(reader, mon_info)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadCursorStateOutcome(
+            ok=False,
+            status="read_failed",
+            foreground=fg_dict,
+            error_code="cursor_state_read_failed",
+            reason=f"read_cursor_state: GetCursorInfo unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    shape = str(raw.get("shape") or "custom").lower()
+    is_vis = bool(raw.get("is_visible", False))
+    is_sup = bool(raw.get("is_suppressed", False))
+    is_busy = bool(raw.get("is_busy", shape in ("wait", "appstarting")))
+    is_click = bool(raw.get("is_clickable", shape == "hand"))
+    is_text = bool(raw.get("is_text_input", shape == "ibeam"))
+    is_resize = bool(raw.get("is_resize", shape in ("sizenwse", "sizenesw", "sizewe", "sizens")))
+    pt_norm = list(raw.get("point_norm") or [0, 0])
+    pt_px = list(raw.get("point_px") or [0, 0])
+    mon_idx = int(raw.get("monitor_index") or 0)
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "is_visible": is_vis,
+        "is_suppressed": is_sup,
+        "shape": shape,
+        "point_norm": pt_norm,
+        "point_px": pt_px,
+        "monitor_index": mon_idx,
+        "is_busy": is_busy,
+        "is_clickable": is_click,
+        "is_text_input": is_text,
+        "is_resize": is_resize,
+        "foreground": fg_dict,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_visible is not None and is_vis != spec.expect_visible:
+        return ReadCursorStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="cursor_state_assertion_failed",
+            reason=f"read_cursor_state expected is_visible={spec.expect_visible}, got {is_vis} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_not_busy and is_busy:
+        return ReadCursorStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="cursor_state_busy",
+            reason=f"read_cursor_state expected non-busy cursor, got {shape!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_shape and shape != spec.expect_shape:
+        return ReadCursorStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="cursor_state_assertion_failed",
+            reason=f"read_cursor_state expected shape={spec.expect_shape!r}, got {shape!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadCursorStateOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_cursor_state: shape={shape!r}, pos_norm={pt_norm}, "
+            f"busy={is_busy}, clickable={is_click} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

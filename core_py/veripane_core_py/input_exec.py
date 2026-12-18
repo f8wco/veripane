@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import re
 import time
 from dataclasses import dataclass
 
@@ -66,7 +67,7 @@ def _sleep_ms(ms: float) -> None:
         pass
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExecutionOutcome:
     ok: bool
     dry_run: bool
@@ -134,11 +135,23 @@ _KEY_VK_MAP: dict[str, int] = {
 }
 for _i in range(1, 13):
     _KEY_VK_MAP[f"f{_i}"] = 0x6F + _i
+for _c in range(ord("a"), ord("z") + 1):
+    _vk_c = _c - ord("a") + 0x41
+    _KEY_VK_MAP[chr(_c)] = _vk_c
+    _KEY_VK_MAP[chr(_c - 32)] = _vk_c
+for _d in range(ord("0"), ord("9") + 1):
+    _KEY_VK_MAP[chr(_d)] = _d
+for _k, _v in list(_KEY_VK_MAP.items()):
+    _uk = _k.upper()
+    if _uk not in _KEY_VK_MAP:
+        _KEY_VK_MAP[_uk] = _v
 
-_EXTENDED_VKS = {
+_CTRL_CHAR_RX = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f]")
+_SIZEOF_INPUT = ctypes.sizeof(INPUT) if IS_WINDOWS else 0
+_EXTENDED_VKS = frozenset({
     0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
     0x2D, 0x2E, 0x5B, 0x5C, 0xA3, 0xA5,
-}
+})
 _MODIFIER_VKS = (0xA2, 0xA3, 0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C)
 
 # Apps where Ctrl+V paste should stay on KEYEVENTF_UNICODE instead of clipboard paste
@@ -276,24 +289,20 @@ def should_use_clipboard_paste(text: str, fg_process_name: str = "") -> bool:
     """Determines whether atomic clipboard paste-and-restore should accelerate `TypeTextAction`."""
     if not text:
         return False
-    if fg_process_name.strip().lower() in _NO_CLIPBOARD_PASTE_PROCS:
+    if fg_process_name:
+        fp = fg_process_name
+        if fp in _NO_CLIPBOARD_PASTE_PROCS or fp.strip().lower() in _NO_CLIPBOARD_PASTE_PROCS:
+            return False
+    if _CTRL_CHAR_RX.search(text) is not None:
         return False
-    if any(ord(ch) < 32 and ch not in ("\r", "\n", "\t") for ch in text):
-        return False
-    return len(text) >= 6 or any(ord(ch) > 127 for ch in text)
+    return len(text) >= 6 or (not text.isascii())
 
 
 def map_key_name_to_vk(name: str) -> int | None:
-    low = name.strip().lower()
-    if low in _KEY_VK_MAP:
-        return _KEY_VK_MAP[low]
-    if len(low) == 1:
-        code = ord(low)
-        if ord("a") <= code <= ord("z"):
-            return code - ord("a") + 0x41
-        if ord("0") <= code <= ord("9"):
-            return code
-    return None
+    vk = _KEY_VK_MAP.get(name)
+    if vk is not None:
+        return vk
+    return _KEY_VK_MAP.get(name.strip().lower())
 
 
 def _mouse_button_flags(button: MouseButton) -> tuple[int, int]:
@@ -304,10 +313,18 @@ def _mouse_button_flags(button: MouseButton) -> tuple[int, int]:
     return (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
 
 
+def _send_one_input(inp: INPUT) -> int:
+    assert user32 is not None
+    return int(user32.SendInput(1, ctypes.byref(inp), _SIZEOF_INPUT))
+
+
 def _send_inputs(items: list[INPUT]) -> int:
     assert user32 is not None
-    arr = (INPUT * len(items))(*items)
-    return int(user32.SendInput(len(items), arr, ctypes.sizeof(INPUT)))
+    n = len(items)
+    if n == 1:
+        return int(user32.SendInput(1, ctypes.byref(items[0]), _SIZEOF_INPUT))
+    arr = (INPUT * n)(*items)
+    return int(user32.SendInput(n, arr, _SIZEOF_INPUT))
 
 
 def _send_mouse_abs(abs_x: int, abs_y: int, extra_flags: int = 0, mouse_data: int = 0) -> None:
@@ -316,7 +333,7 @@ def _send_mouse_abs(abs_x: int, abs_y: int, extra_flags: int = 0, mouse_data: in
     inp.mi.dy = abs_y
     inp.mi.mouseData = mouse_data & 0xFFFFFFFF
     inp.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | extra_flags
-    if _send_inputs([inp]) != 1:
+    if _send_one_input(inp) != 1:
         raise RuntimeError(f"SendInput(mouse) failed (err={ctypes.get_last_error()})")
 
 
@@ -324,7 +341,7 @@ def _send_wheel(delta: int, horizontal: bool = False) -> None:
     inp = INPUT(type=INPUT_MOUSE)
     inp.mi.mouseData = delta & 0xFFFFFFFF
     inp.mi.dwFlags = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
-    if _send_inputs([inp]) != 1:
+    if _send_one_input(inp) != 1:
         raise RuntimeError(f"SendInput(wheel) failed (err={ctypes.get_last_error()})")
 
 
@@ -335,7 +352,7 @@ def _send_unicode_unit(utf16_unit: int) -> None:
     down.ki.wVk = 0
     down.ki.wScan = utf16_unit
     down.ki.dwFlags = KEYEVENTF_UNICODE
-    if _send_inputs([down]) != 1:
+    if _send_one_input(down) != 1:
         raise RuntimeError(f"SendInput(unicode down) failed (err={ctypes.get_last_error()})")
 
     time.sleep(0.004)
@@ -344,7 +361,7 @@ def _send_unicode_unit(utf16_unit: int) -> None:
     up.ki.wVk = 0
     up.ki.wScan = utf16_unit
     up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
-    if _send_inputs([up]) != 1:
+    if _send_one_input(up) != 1:
         raise RuntimeError(f"SendInput(unicode up) failed (err={ctypes.get_last_error()})")
 
 
@@ -363,18 +380,40 @@ def _send_key_vk(vk: int, key_up: bool = False) -> None:
     inp.ki.wVk = vk
     inp.ki.wScan = scan
     inp.ki.dwFlags = flags
-    if _send_inputs([inp]) != 1:
+    if _send_one_input(inp) != 1:
         raise RuntimeError(f"SendInput(key vk={vk:#x}) failed (err={ctypes.get_last_error()})")
 
 
+_MODIFIER_RELEASE_ARR: Any = None
+
+
 def release_all_modifiers() -> None:
+    """Atomically releases all 8 keyboard modifiers in ONE single Win32 `SendInput(8, ...)` syscall."""
+    global _MODIFIER_RELEASE_ARR
     if not IS_WINDOWS or user32 is None:
         return
-    for vk in _MODIFIER_VKS:
-        try:
-            _send_key_vk(vk, key_up=True)
-        except Exception:
-            pass
+    try:
+        if _MODIFIER_RELEASE_ARR is None:
+            arr = (INPUT * len(_MODIFIER_VKS))()
+            for idx, vk in enumerate(_MODIFIER_VKS):
+                scan = int(user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC))
+                flags = KEYEVENTF_KEYUP
+                if scan:
+                    flags |= KEYEVENTF_SCANCODE
+                if vk in _EXTENDED_VKS:
+                    flags |= KEYEVENTF_EXTENDEDKEY
+                arr[idx].type = INPUT_KEYBOARD
+                arr[idx].ki.wVk = vk
+                arr[idx].ki.wScan = scan
+                arr[idx].ki.dwFlags = flags
+            _MODIFIER_RELEASE_ARR = arr
+        user32.SendInput(len(_MODIFIER_VKS), _MODIFIER_RELEASE_ARR, _SIZEOF_INPUT)
+    except Exception:
+        for vk in _MODIFIER_VKS:
+            try:
+                _send_key_vk(vk, key_up=True)
+            except Exception:
+                pass
     logger.warning("Released all keyboard modifiers following EMERGENCY_STOP")
 
 
