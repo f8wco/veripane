@@ -1746,3 +1746,182 @@ async def execute_read_window_list(
         reason=f"read_window_list enumerated {len(pub_list)} windows ({redacted_cnt} Tier-3 redacted) in {elapsed:.1f} ms",
         elapsed_ms=elapsed,
     )
+
+
+@dataclass(frozen=True)
+class ReadMonitorsSpec:
+    include_cursor: bool = True
+    primary_only: bool = False
+
+
+@dataclass
+class ReadMonitorsOutcome:
+    ok: bool
+    status: str  # "ok" | "blocked_by_emergency_stop"
+    monitors: list[dict[str, Any]] = field(default_factory=list)
+    monitor_count: int = 0
+    primary_index: int = 0
+    virtual_screen: dict[str, int] = field(default_factory=dict)
+    cursor_px: list[int] | None = None
+    cursor_monitor_index: int | None = None
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "monitor_count": self.monitor_count,
+            "primary_index": self.primary_index,
+            "virtual_screen": self.virtual_screen,
+            "cursor_px": self.cursor_px,
+            "cursor_monitor_index": self.cursor_monitor_index,
+            "monitors": self.monitors,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_monitors_spec(raw: dict[str, Any], *, index: int = 0) -> ReadMonitorsSpec:
+    """Strictly validates a `read_monitors` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "include_cursor", "primary_only"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    inc_cur = raw.get("include_cursor", True)
+    if not isinstance(inc_cur, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_cursor': boolean required")
+
+    prim_only = raw.get("primary_only", False)
+    if not isinstance(prim_only, bool):
+        raise ValueError(f"Validation failed at '{prefix}.primary_only': boolean required")
+
+    return ReadMonitorsSpec(include_cursor=inc_cur, primary_only=prim_only)
+
+
+def _get_cursor_pos_px() -> tuple[int, int] | None:
+    if sys.platform != "win32":
+        return None
+    try:
+        from ctypes import wintypes
+
+        pt = wintypes.POINT()
+        if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+            return (int(pt.x), int(pt.y))
+    except Exception:
+        return None
+    return None
+
+
+def _default_query_monitors_detailed() -> list[dict[str, Any]]:
+    from veripane_core_py.dpi import query_monitors_detailed
+
+    return query_monitors_detailed()
+
+
+async def execute_read_monitors(
+    spec: ReadMonitorsSpec,
+    *,
+    is_emergency_stopped: Callable[[], bool],
+    query_fn: Callable[[], list[dict[str, Any]]] | None = None,
+    cursor_fn: Callable[[], tuple[int, int] | None] | None = None,
+) -> ReadMonitorsOutcome:
+    """Returns multi-monitor physical geometry, DPI scale %, taskbar-free work_area, and cursor monitor."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadMonitorsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_monitors: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    raw_mons = (
+        query_fn()
+        if query_fn is not None
+        else await asyncio.to_thread(_default_query_monitors_detailed)
+    )
+    enriched: list[dict[str, Any]] = []
+    min_l = 0
+    min_t = 0
+    max_r = 0
+    max_b = 0
+    primary_idx = 0
+    for i, m in enumerate(raw_mons):
+        left = int(m.get("left", 0))
+        top = int(m.get("top", 0))
+        width = max(1, int(m.get("width", 1920)))
+        height = max(1, int(m.get("height", 1080)))
+        dpi_x = max(72, int(m.get("dpi_x", 96)))
+        dpi_y = max(72, int(m.get("dpi_y", dpi_x)))
+        work = list(m.get("work_area") or [left, top, width, height])
+        is_prim = bool(m.get("is_primary", i == 0))
+        idx = int(m.get("index", i))
+        if is_prim:
+            primary_idx = idx
+        if i == 0:
+            min_l, min_t, max_r, max_b = left, top, left + width, top + height
+        else:
+            min_l = min(min_l, left)
+            min_t = min(min_t, top)
+            max_r = max(max_r, left + width)
+            max_b = max(max_b, top + height)
+        enriched.append(
+            {
+                "index": idx,
+                "left": left,
+                "top": top,
+                "width": width,
+                "height": height,
+                "work_area": [int(x) for x in work[:4]],
+                "dpi_x": dpi_x,
+                "dpi_y": dpi_y,
+                "scale_percent": int(round((dpi_x / 96.0) * 100.0)),
+                "is_primary": is_prim,
+            }
+        )
+
+    cursor_px: list[int] | None = None
+    cursor_mon_idx: int | None = None
+    if spec.include_cursor:
+        pt = cursor_fn() if cursor_fn is not None else _get_cursor_pos_px()
+        if pt is not None:
+            cx, cy = int(pt[0]), int(pt[1])
+            cursor_px = [cx, cy]
+            for m in enriched:
+                if m["left"] <= cx < m["left"] + m["width"] and m["top"] <= cy < m["top"] + m["height"]:
+                    cursor_mon_idx = int(m["index"])
+                    break
+
+    out_mons = [m for m in enriched if m["is_primary"]] if spec.primary_only else enriched
+    vscreen = {
+        "left": min_l,
+        "top": min_t,
+        "width": max(0, max_r - min_l),
+        "height": max(0, max_b - min_t),
+    }
+    elapsed = _ms()
+    return ReadMonitorsOutcome(
+        ok=True,
+        status="ok",
+        monitors=out_mons,
+        monitor_count=len(out_mons),
+        primary_index=primary_idx,
+        virtual_screen=vscreen,
+        cursor_px=cursor_px,
+        cursor_monitor_index=cursor_mon_idx,
+        reason=f"read_monitors enumerated {len(out_mons)} display(s) (primary=#{primary_idx}) in {elapsed:.2f} ms",
+        elapsed_ms=elapsed,
+    )

@@ -155,18 +155,21 @@ from veripane_brain.window_manager import (
     CloseWindowSpec,
     FocusWindowSpec,
     LaunchAppSpec,
+    ReadMonitorsSpec,
     ReadWindowListSpec,
     WindowArrangeSpec,
     WindowEntry,
     execute_close_window,
     execute_focus_window,
     execute_launch_app,
+    execute_read_monitors,
     execute_read_window_list,
     execute_window_arrange,
     list_desktop_windows,
     parse_close_window_spec,
     parse_focus_window_spec,
     parse_launch_app_spec,
+    parse_read_monitors_spec,
     parse_read_window_list_spec,
     parse_window_arrange_spec,
 )
@@ -730,6 +733,16 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "monitor_index": {"type": "integer", "minimum": 0, "maximum": 15},
                 "max_windows": {"type": "integer", "minimum": 1, "maximum": 100, "default": 40},
                 "require_match": {"type": "boolean", "default": False},
+            },
+        },
+        {
+            "title": "ReadMonitorsAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_monitors"},
+                "include_cursor": {"type": "boolean", "default": True, "description": "Include live physical cursor coordinates and active monitor index."},
+                "primary_only": {"type": "boolean", "default": False, "description": "Return only the primary display entry."},
             },
         },
         {
@@ -2390,6 +2403,7 @@ class VeriPanePluginRuntime:
                 "read_control_state",
                 "fill_form",
                 "read_window_list",
+                "read_monitors",
                 "invoke_control",
                 "launch_app",
                 "close_window",
@@ -2434,6 +2448,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
                         parsed_actions.append(parse_read_window_list_spec(raw, index=idx))
+                    elif kind_s == "read_monitors":
+                        parsed_actions.append(parse_read_monitors_spec(raw, index=idx))
                     elif kind_s == "invoke_control":
                         parsed_actions.append(parse_invoke_control_spec(raw, index=idx))
                     elif kind_s == "launch_app":
@@ -2634,6 +2650,7 @@ class VeriPanePluginRuntime:
                         ReadTableSpec,
                         ReadControlStateSpec,
                         ReadWindowListSpec,
+                        ReadMonitorsSpec,
                     ),
                 )
                 or (isinstance(a, ClipboardOpsSpec) and a.op == "read")
@@ -3876,6 +3893,49 @@ class VeriPanePluginRuntime:
                     top_error_code = wl_out.error_code
                     top_reason = wl_out.reason
                     if wl_out.blocked_by_emergency_stop:
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadMonitorsSpec):
+                dispatched_count += 1
+                rm_out = await execute_read_monitors(
+                    act,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_rm: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": rm_out.ok,
+                    "executed": rm_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": rm_out.blocked_by_emergency_stop,
+                    "tier": rm_out.tier,
+                    "rule_id": "",
+                    "message": rm_out.reason,
+                    "monitors_result": rm_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_monitors_{rm_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_rm)
+                if not rm_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "read_monitors"
+                    failed_tier = rm_out.tier
+                    top_status = rm_out.status
+                    top_error_code = rm_out.error_code
+                    top_reason = rm_out.reason
+                    if rm_out.blocked_by_emergency_stop:
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -5584,8 +5644,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/invoke_control/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 26 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `invoke_control`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/read_monitors/invoke_control/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 27 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

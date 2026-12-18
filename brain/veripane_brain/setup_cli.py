@@ -661,7 +661,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_val = sub.add_parser(
         "validate",
-        help="Offline static preflight linter for VeriPane JSON playbooks (validates all 25 primitives, {{var}} placeholders, hardcoded secrets, and Tier-2/3 safety risks)",
+        help="Offline static preflight linter for VeriPane JSON playbooks (validates all 27 primitives, {{var}} placeholders, hardcoded secrets, and Tier-2/3 safety risks)",
     )
     p_val.add_argument("playbook", help="Path to JSON playbook file")
     p_val.add_argument(
@@ -688,6 +688,14 @@ def main(argv: list[str] | None = None) -> int:
     p_win.add_argument("--monitor", type=int, default=None, help="Filter by zero-based monitor index")
     p_win.add_argument("--max", type=int, default=40, help="Maximum windows to return (1..100, default: 40)")
     p_win.add_argument("--json", action="store_true", help="Output structured JSON window inventory")
+
+    p_ins = sub.add_parser(
+        "inspect",
+        help="Inspect the live foreground window and its interactive COM UIA control tree (auto-redacts Tier-3 privacy windows)",
+    )
+    p_ins.add_argument("--type", dest="control_type", default="", help="Optional UIA control type filter (e.g. Button, Edit, MenuItem, CheckBox)")
+    p_ins.add_argument("--max", type=int, default=40, help="Maximum UIA controls to return (1..150, default: 40)")
+    p_ins.add_argument("--json", action="store_true", help="Output structured JSON control inventory")
 
     p_mcp = sub.add_parser("mcp", help="Launch VeriPane MCP server (forwards remaining args)")
     p_mcp.add_argument("mcp_args", nargs=argparse.REMAINDER)
@@ -946,6 +954,92 @@ def main(argv: list[str] | None = None) -> int:
                 print(
                     f"  {fg_tag} hwnd={w['hwnd']} mon#{w['monitor_index']} {w['process_name']} — "
                     f"{w['window_title']}{min_tag}"
+                )
+        return 0
+
+    if args.cmd == "inspect":
+        from veripane_brain import __version__
+        from veripane_brain.auth import AuthTier
+        from veripane_brain.clipboard_ops import contains_sensitive_secret
+        from veripane_brain.config import SafetyConfig
+        from veripane_brain.gatekeeper import PreActionGatekeeper
+        from veripane_brain.protocol import ClickAction, ForegroundWindowInfo
+        from veripane_core_py.dpi import query_monitors
+        from veripane_core_py.uia import capture_uia_snapshot
+
+        t_i0 = time.perf_counter()
+        max_el = max(1, min(150, int(args.max)))
+        ct_filter = str(args.control_type or "").strip().lower()
+        mons = query_monitors()
+        mon = mons[0] if mons else None
+        fg_raw, els_raw = capture_uia_snapshot(mon, max_elements=max(max_el, 80)) if mon is not None else (None, [])
+
+        gk = PreActionGatekeeper(SafetyConfig(strict_mode=False))
+        redacted_tier3 = False
+        fg_dict: dict[str, Any] = {}
+        if fg_raw is not None:
+            fg_info = ForegroundWindowInfo(
+                hwnd=int(fg_raw.hwnd),
+                pid=int(fg_raw.pid),
+                process_name=str(fg_raw.process_name or ""),
+                window_title=str(fg_raw.window_title or ""),
+            )
+            dec = gk.evaluate(action=ClickAction(x=500, y=500), foreground=fg_info)
+            redacted_tier3 = dec.tier == AuthTier.TIER_3_NEVER_TOUCH
+            fg_dict = {
+                "hwnd": fg_info.hwnd,
+                "pid": fg_info.pid,
+                "process_name": fg_info.process_name,
+                "window_title": "[REDACTED Tier-3 Window]" if redacted_tier3 else fg_info.window_title,
+                "redacted_tier3": redacted_tier3,
+            }
+
+        pub_els: list[dict[str, Any]] = []
+        if not redacted_tier3:
+            for el in els_raw:
+                ct_name = str(getattr(el, "control_type", "") or "")
+                if ct_filter and ct_name.lower() != ct_filter:
+                    continue
+                x1, y1, x2, y2 = getattr(el, "bbox_norm", (0, 0, 0, 0))
+                val_raw = str(getattr(el, "value", "") or "")
+                is_pwd = ct_name.lower() == "passwordbox"
+                val_pub = "[REDACTED]" if (is_pwd or (val_raw and contains_sensitive_secret(val_raw))) else val_raw
+                item_d: dict[str, Any] = {
+                    "index": len(pub_els),
+                    "name": str(getattr(el, "name", "") or ""),
+                    "control_type": ct_name,
+                    "automation_id": str(getattr(el, "automation_id", "") or ""),
+                    "bbox_norm": [int(x1), int(y1), int(x2), int(y2)],
+                    "center_norm": [(int(x1) + int(x2)) // 2, (int(y1) + int(y2)) // 2],
+                    "is_enabled": bool(getattr(el, "is_enabled", True)),
+                }
+                if val_pub:
+                    item_d["value"] = val_pub
+                pub_els.append(item_d)
+                if len(pub_els) >= max_el:
+                    break
+
+        elapsed_i = round((time.perf_counter() - t_i0) * 1000.0, 1)
+        payload = {
+            "ok": True,
+            "version": __version__,
+            "foreground": fg_dict,
+            "redacted_tier3": redacted_tier3,
+            "element_count": len(pub_els),
+            "elapsed_ms": elapsed_i,
+            "elements": pub_els,
+        }
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            fg_lbl = f"{fg_dict.get('process_name', 'unknown')} — {fg_dict.get('window_title', '')}" if fg_dict else "none"
+            print(f"VeriPane Inspect ({len(pub_els)} controls, {elapsed_i} ms) | Foreground: {fg_lbl}")
+            for it in pub_els:
+                dis = "" if it["is_enabled"] else " [DISABLED]"
+                aid = f" aid={it['automation_id']!r}" if it["automation_id"] else ""
+                print(
+                    f"  [{it['index']:02d}] {it['control_type']}{aid} name={it['name']!r} "
+                    f"center={it['center_norm']}{dis}"
                 )
         return 0
 

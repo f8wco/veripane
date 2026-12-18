@@ -36,6 +36,7 @@ _STEP_DURATION_KEYS = (
     "control_state_result",
     "form_result",
     "window_list_result",
+    "monitors_result",
     "invoke_result",
 )
 

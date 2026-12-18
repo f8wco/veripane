@@ -14,6 +14,7 @@ from __future__ import annotations
 import json
 import re
 import time
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -47,12 +48,33 @@ from veripane_brain.window_manager import (
     parse_close_window_spec,
     parse_focus_window_spec,
     parse_launch_app_spec,
+    parse_read_monitors_spec,
     parse_read_window_list_spec,
     parse_window_arrange_spec,
     resolve_launch_target,
 )
 
 _PLACEHOLDER_RX = re.compile(r"\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}")
+_STATIC_GATEKEEPER = PreActionGatekeeper(SafetyConfig(strict_mode=False))
+_DUMMY_CLICK = ClickAction(x=500, y=500)
+_DUMMY_FG = ForegroundWindowInfo(hwnd=0, pid=0, process_name="app.exe", window_title="App")
+
+
+@lru_cache(maxsize=512)
+def _static_eval_target(target_text: str) -> Any:
+    return _STATIC_GATEKEEPER.evaluate(
+        action=_DUMMY_CLICK,
+        foreground=_DUMMY_FG,
+        target_text=target_text,
+    )
+
+
+@lru_cache(maxsize=256)
+def _static_eval_launch_proc(gk_proc: str) -> Any:
+    return _STATIC_GATEKEEPER.evaluate(
+        action=_DUMMY_CLICK,
+        foreground=ForegroundWindowInfo(hwnd=0, pid=0, process_name=gk_proc, window_title=gk_proc),
+    )
 
 _SEMANTIC_PARSERS: dict[str, Any] = {
     "launch_app": parse_launch_app_spec,
@@ -70,6 +92,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_control_state": parse_read_control_state_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
+    "read_monitors": parse_read_monitors_spec,
     "invoke_control": parse_invoke_control_spec,
     "scroll_until": parse_scroll_until_spec,
     "click_text": parse_click_text_spec,
@@ -84,40 +107,112 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
 }
 
 
-def _collect_strings(obj: Any, path: str = "") -> list[tuple[str, str]]:
-    found: list[tuple[str, str]] = []
-    if isinstance(obj, str):
-        found.append((path, obj))
-    elif isinstance(obj, dict):
+def _find_secret_paths(obj: Any, parts: tuple[Any, ...] = ()) -> list[str]:
+    """Slow-path exact dotted path finder, ONLY called when the fast pre-scan detects a real secret."""
+    hits: list[str] = []
+    t = type(obj)
+    if t is str:
+        if len(obj) >= 20 and contains_sensitive_secret(obj):
+            hits.append(_format_field_path(parts))
+    elif t is dict or isinstance(obj, dict):
         for k, v in obj.items():
-            found.extend(_collect_strings(v, f"{path}.{k}" if path else str(k)))
-    elif isinstance(obj, list):
+            hits.extend(_find_secret_paths(v, parts + (str(k),)))
+    elif t is list or isinstance(obj, list):
         for i, item in enumerate(obj):
-            found.extend(_collect_strings(item, f"{path}[{i}]"))
-    return found
+            hits.extend(_find_secret_paths(item, parts + (i,)))
+    return hits
+
+
+def _format_field_path(parts: tuple[Any, ...]) -> str:
+    out = ""
+    for p in parts:
+        if type(p) is int:
+            out += f"[{p}]"
+        else:
+            out = f"{out}.{p}" if out else str(p)
+    return out
+
+
+def _scan_and_substitute_single_pass(
+    raw_actions: Any,
+    merged_vars: dict[str, str],
+) -> tuple[Any, list[str], bool]:
+    """Fused single-pass secret pre-scan + copy-on-write `{{var}}` substitution over `actions`.
+
+    Returns `(resolved_actions, unresolved_var_names, secret_hit_detected)`.
+    Allocates ZERO path tuples and ZERO copies on clean actions without `{{` placeholders!
+    """
+    unresolved: list[str] = []
+    unresolved_set: set[str] = set()
+    secret_hit = False
+    _rx_sub = _PLACEHOLDER_RX.sub
+    _has_secret = contains_sensitive_secret
+
+    def _rep(m: re.Match[str]) -> str:
+        name = m.group(1)
+        val = merged_vars.get(name)
+        if val is not None:
+            return val
+        if name not in unresolved_set:
+            unresolved_set.add(name)
+            unresolved.append(name)
+        return m.group(0)
+
+    def _walk(v: Any) -> Any:
+        nonlocal secret_hit
+        t = type(v)
+        if t is str:
+            if len(v) >= 20 and _has_secret(v):
+                secret_hit = True
+            return _rx_sub(_rep, v) if "{{" in v else v
+        if t is dict or isinstance(v, dict):
+            out_d: dict[Any, Any] | None = None
+            for k, val in v.items():
+                vt = type(val)
+                if vt is str:
+                    if len(val) >= 20 and _has_secret(val):
+                        secret_hit = True
+                    nv: Any = _rx_sub(_rep, val) if "{{" in val else val
+                elif vt is int or vt is bool or vt is float or val is None:
+                    nv = val
+                elif vt is list or vt is dict or isinstance(val, (list, dict)):
+                    nv = _walk(val)
+                else:
+                    nv = val
+                if out_d is not None:
+                    out_d[k] = nv
+                elif nv is not val:
+                    out_d = dict(v)
+                    out_d[k] = nv
+            return v if out_d is None else out_d
+        if t is list or isinstance(v, list):
+            out_l: list[Any] | None = None
+            for i, item in enumerate(v):
+                it = type(item)
+                if it is str:
+                    if len(item) >= 20 and _has_secret(item):
+                        secret_hit = True
+                    ni: Any = _rx_sub(_rep, item) if "{{" in item else item
+                elif it is int or it is bool or it is float or item is None:
+                    ni = item
+                elif it is dict or it is list or isinstance(item, (dict, list)):
+                    ni = _walk(item)
+                else:
+                    ni = item
+                if out_l is not None:
+                    out_l[i] = ni
+                elif ni is not item:
+                    out_l = list(v)
+                    out_l[i] = ni
+            return v if out_l is None else out_l
+        return v
+
+    return (_walk(raw_actions), unresolved, secret_hit)
 
 
 def _substitute_vars_lenient(obj: Any, merged_vars: dict[str, str]) -> tuple[Any, list[str]]:
-    unresolved: list[str] = []
-
-    def _walk(v: Any) -> Any:
-        if isinstance(v, str):
-            def _rep(m: re.Match[str]) -> str:
-                name = m.group(1)
-                if name in merged_vars:
-                    return merged_vars[name]
-                if name not in unresolved:
-                    unresolved.append(name)
-                return m.group(0)
-
-            return _PLACEHOLDER_RX.sub(_rep, v)
-        if isinstance(v, dict):
-            return {k: _walk(val) for k, val in v.items()}
-        if isinstance(v, list):
-            return [_walk(item) for item in v]
-        return v
-
-    return (_walk(obj), unresolved)
+    resolved, unresolved, _ = _scan_and_substitute_single_pass(obj, merged_vars)
+    return (resolved, unresolved)
 
 
 def validate_playbook_payload(
@@ -160,7 +255,9 @@ def validate_playbook_payload(
     if cli_vars:
         merged_vars.update(cli_vars)
 
-    resolved_actions, unresolved_vars = _substitute_vars_lenient(raw_actions, merged_vars)
+    resolved_actions, unresolved_vars, actions_secret_hit = _scan_and_substitute_single_pass(
+        raw_actions, merged_vars
+    )
     if unresolved_vars:
         errors.append(
             {
@@ -171,9 +268,26 @@ def validate_playbook_payload(
             }
         )
 
-    # Check raw + resolved strings for hardcoded secrets / API keys / private keys!
-    for fpath, sval in _collect_strings(raw_payload):
-        if sval and contains_sensitive_secret(sval):
+    # Check non-action top-level fields (`name`, `vars`, extra keys) for secrets + resolve exact paths only on hit!
+    meta_secret_hit = False
+    if isinstance(raw_payload, dict):
+        _hs = contains_sensitive_secret
+        for k, v in raw_payload.items():
+            if k == "actions":
+                continue
+            vt = type(v)
+            if vt is str:
+                if len(v) >= 20 and _hs(v):
+                    meta_secret_hit = True
+            elif vt is dict:
+                for mv in v.values():
+                    if type(mv) is str and len(mv) >= 20 and _hs(mv):
+                        meta_secret_hit = True
+            elif vt is list:
+                if _find_secret_paths(v):
+                    meta_secret_hit = True
+    if actions_secret_hit or meta_secret_hit:
+        for fpath in _find_secret_paths(raw_payload):
             errors.append(
                 {
                     "step": 0,
@@ -183,14 +297,17 @@ def validate_playbook_payload(
                 }
             )
 
-    gk = PreActionGatekeeper(SafetyConfig(strict_mode=False))
+    _eval_target = _static_eval_target
+    _eval_launch = _static_eval_launch_proc
+    _parsers = _SEMANTIC_PARSERS
+    _validate_low_level = ACTION_ADAPTER.validate_python
     semantic_count = 0
     low_level_count = 0
     kind_counts: dict[str, int] = {}
 
     for idx, act in enumerate(resolved_actions if isinstance(resolved_actions, list) else []):
         step_no = idx + 1
-        if not isinstance(act, dict):
+        if type(act) is not dict and not isinstance(act, dict):
             errors.append({"step": step_no, "code": "invalid_action", "message": f"actions[{idx}] must be an object"})
             continue
         kind = str(act.get("kind") or "")
@@ -199,7 +316,7 @@ def validate_playbook_payload(
             continue
 
         kind_counts[kind] = kind_counts.get(kind, 0) + 1
-        parser_fn = _SEMANTIC_PARSERS.get(kind)
+        parser_fn = _parsers.get(kind)
         parsed: Any = None
         if parser_fn is not None:
             semantic_count += 1
@@ -211,7 +328,7 @@ def validate_playbook_payload(
         else:
             low_level_count += 1
             try:
-                parsed = ACTION_ADAPTER.validate_python(act)
+                parsed = _validate_low_level(act)
             except Exception as exc:
                 errors.append({"step": step_no, "kind": kind, "code": "schema_error", "message": str(exc)})
                 continue
@@ -219,10 +336,7 @@ def validate_playbook_payload(
         # Static safety & Tier-2/3 risk audit!
         if kind == "launch_app":
             _exe, _mp, gk_proc = resolve_launch_target(parsed.app)
-            dec = gk.evaluate(
-                action=ClickAction(x=500, y=500),
-                foreground=ForegroundWindowInfo(hwnd=0, pid=0, process_name=gk_proc, window_title=gk_proc),
-            )
+            dec = _eval_launch(gk_proc)
             if dec.tier == AuthTier.TIER_3_NEVER_TOUCH or dec.verdict == GateVerdict.DENY:
                 errors.append(
                     {
@@ -263,11 +377,7 @@ def validate_playbook_payload(
                 )
         elif kind in ("context_menu", "invoke_menu_bar"):
             leaf = parsed.menu_path[-1]
-            dec = gk.evaluate(
-                action=ClickAction(x=500, y=500),
-                foreground=ForegroundWindowInfo(hwnd=0, pid=0, process_name="app.exe", window_title="App"),
-                target_text=leaf,
-            )
+            dec = _eval_target(leaf)
             if dec.verdict == GateVerdict.REQUIRE_CONFIRMATION:
                 warnings.append(
                     {
@@ -279,11 +389,7 @@ def validate_playbook_payload(
                 )
         elif kind == "fill_form":
             if parsed.submit_button:
-                dec = gk.evaluate(
-                    action=ClickAction(x=500, y=500),
-                    foreground=ForegroundWindowInfo(hwnd=0, pid=0, process_name="app.exe", window_title="App"),
-                    target_text=parsed.submit_button,
-                )
+                dec = _eval_target(parsed.submit_button)
                 if dec.verdict == GateVerdict.REQUIRE_CONFIRMATION:
                     warnings.append(
                         {
@@ -296,11 +402,7 @@ def validate_playbook_payload(
         elif kind == "invoke_control":
             lbl = " ".join(p for p in (parsed.target, parsed.automation_id) if p).strip()
             if lbl:
-                dec = gk.evaluate(
-                    action=ClickAction(x=500, y=500),
-                    foreground=ForegroundWindowInfo(hwnd=0, pid=0, process_name="app.exe", window_title="App"),
-                    target_text=lbl,
-                )
+                dec = _eval_target(lbl)
                 if dec.verdict == GateVerdict.REQUIRE_CONFIRMATION:
                     warnings.append(
                         {
