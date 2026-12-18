@@ -36,6 +36,44 @@ from veripane_brain.text_grounding import VALID_MATCH_MODES
 
 _VALID_TOGGLE_EXPECT = frozenset({"on", "off", "indeterminate"})
 _VALID_EXPAND_EXPECT = frozenset({"collapsed", "expanded", "partially_expanded", "leaf"})
+_CS_SAFE_PROBE_RANK: dict[str, int] = {
+    ch: rank for rank, ch in enumerate("zqxjvbpfgwymucldrhsnoate")
+}
+
+
+def _pick_cs_probes(needle_low: str) -> tuple[str, str, str, str]:
+    """Selects up to two lossless zero-allocation prefilter probes `(p1_lo, p1_hi, p2_lo, p2_hi)`.
+
+    Using two distinct rare probes prevents single-character collisions (e.g. `'m'` hitting `'Item'`)
+    from forcing `.strip().lower()` allocations across all UIA elements.
+    """
+    if not needle_low:
+        return ("", "", "", "")
+    inv1 = ""
+    inv2 = ""
+    b1 = ""
+    r1 = 999
+    b2 = ""
+    r2 = 999
+    for ch in needle_low:
+        o = ord(ch)
+        if ("\u4e00" <= ch <= "\u9fff") or (32 < o < 128 and not (97 <= o <= 122)):
+            if ch != inv1:
+                inv2 = inv1
+                inv1 = ch
+        else:
+            r = _CS_SAFE_PROBE_RANK.get(ch)
+            if r is not None and ch != b1 and ch != b2:
+                if r < r1:
+                    b2, r2 = b1, r1
+                    b1, r1 = ch, r
+                elif r < r2:
+                    b2, r2 = ch, r
+    p1_lo = inv1 or b1
+    p1_hi = "" if inv1 else (b1.upper() if b1 else "")
+    p2_lo = inv2 or (b1 if (inv1 and b1) else b2)
+    p2_hi = "" if inv2 else (p2_lo.upper() if p2_lo else "")
+    return (p1_lo, p1_hi, p2_lo, p2_hi)
 
 
 @dataclass(frozen=True)
@@ -213,36 +251,177 @@ def _match_snapshot_elements(
     spec: ReadControlStateSpec,
 ) -> dict[str, Any] | None:
     """Fallback control-state extraction from cached `UiaSnapshotEvent.elements`."""
+    if not elements:
+        return None
 
-    def _m(cand: str, needle: str) -> bool:
-        if not needle:
-            return True
-        c = (cand or "").strip()
-        if not c:
-            return False
-        if spec.match_mode == "regex":
-            return bool(spec.compiled_regex is not None and spec.compiled_regex.search(c))
-        if spec.match_mode == "exact":
-            return c.lower() == needle.lower()
-        return needle.lower() in c.lower()
+    mode = spec.match_mode
+    rx = spec.compiled_regex
+    ct_raw = spec.control_type
+    ct_low = ct_raw.lower() if ct_raw else ""
+    aid_needle = spec.automation_id
+    aid_low = aid_needle.lower() if aid_needle else ""
+    tgt_needle = spec.target
+    tgt_low = tgt_needle.lower() if tgt_needle else ""
 
-    ct_low = spec.control_type.lower()
     matched: list[UiaElementInfo] = []
-    for el in elements:
-        if ct_low and (el.control_type or "").lower() != ct_low:
-            continue
-        if spec.automation_id and not _m(el.automation_id or "", spec.automation_id):
-            continue
-        if spec.target and not (_m(el.name or "", spec.target) or _m(el.automation_id or "", spec.target)):
-            continue
-        matched.append(el)
+    if mode == "contains" and not aid_needle and tgt_low:
+        p1_lo, p1_hi, p2_lo, p2_hi = _pick_cs_probes(tgt_low)
+        min_len = len(tgt_low)
+        if p1_lo and not p1_hi and not p2_lo:
+            for el in elements:
+                if ct_low:
+                    ect = el.control_type
+                    if ect != ct_raw and (not ect or ect.lower() != ct_low):
+                        continue
+                nm = el.name
+                hit = bool(nm and p1_lo in nm and len(nm) >= min_len and tgt_low in nm.strip().lower())
+                if not hit:
+                    aid = el.automation_id
+                    hit = bool(aid and p1_lo in aid and len(aid) >= min_len and tgt_low in aid.strip().lower())
+                if hit:
+                    matched.append(el)
+        elif p1_lo and not p1_hi and p2_lo and not p2_hi:
+            for el in elements:
+                if ct_low:
+                    ect = el.control_type
+                    if ect != ct_raw and (not ect or ect.lower() != ct_low):
+                        continue
+                nm = el.name
+                hit = bool(
+                    nm and p1_lo in nm and p2_lo in nm and len(nm) >= min_len and tgt_low in nm.strip().lower()
+                )
+                if not hit:
+                    aid = el.automation_id
+                    hit = bool(
+                        aid and p1_lo in aid and p2_lo in aid and len(aid) >= min_len and tgt_low in aid.strip().lower()
+                    )
+                if hit:
+                    matched.append(el)
+        elif p1_lo and p2_lo:
+            for el in elements:
+                if ct_low:
+                    ect = el.control_type
+                    if ect != ct_raw and (not ect or ect.lower() != ct_low):
+                        continue
+                nm = el.name
+                hit = bool(
+                    nm
+                    and (p1_lo in nm or (p1_hi and p1_hi in nm))
+                    and (p2_lo in nm or (p2_hi and p2_hi in nm))
+                    and len(nm) >= min_len
+                    and tgt_low in nm.strip().lower()
+                )
+                if not hit:
+                    aid = el.automation_id
+                    hit = bool(
+                        aid
+                        and (p1_lo in aid or (p1_hi and p1_hi in aid))
+                        and (p2_lo in aid or (p2_hi and p2_hi in aid))
+                        and len(aid) >= min_len
+                        and tgt_low in aid.strip().lower()
+                    )
+                if hit:
+                    matched.append(el)
+        elif p1_lo:
+            for el in elements:
+                if ct_low:
+                    ect = el.control_type
+                    if ect != ct_raw and (not ect or ect.lower() != ct_low):
+                        continue
+                nm = el.name
+                hit = bool(
+                    nm and (p1_lo in nm or p1_hi in nm) and len(nm) >= min_len and tgt_low in nm.strip().lower()
+                )
+                if not hit:
+                    aid = el.automation_id
+                    hit = bool(
+                        aid and (p1_lo in aid or p1_hi in aid) and len(aid) >= min_len and tgt_low in aid.strip().lower()
+                    )
+                if hit:
+                    matched.append(el)
+        else:
+            for el in elements:
+                if ct_low:
+                    ect = el.control_type
+                    if ect != ct_raw and (not ect or ect.lower() != ct_low):
+                        continue
+                nm = el.name
+                hit = bool(nm and tgt_low in nm.strip().lower())
+                if not hit:
+                    aid = el.automation_id
+                    hit = bool(aid and tgt_low in aid.strip().lower())
+                if hit:
+                    matched.append(el)
+    elif mode == "exact" and not aid_needle and tgt_low:
+        p1_lo, p1_hi, p2_lo, p2_hi = _pick_cs_probes(tgt_low)
+        min_len = len(tgt_low)
+        for el in elements:
+            if ct_low:
+                ect = el.control_type
+                if ect != ct_raw and (not ect or ect.lower() != ct_low):
+                    continue
+            nm = el.name
+            hit = False
+            if (
+                nm
+                and (not p1_lo or (p1_lo in nm or (p1_hi and p1_hi in nm)))
+                and (not p2_lo or (p2_lo in nm or (p2_hi and p2_hi in nm)))
+                and (not p1_lo or len(nm) >= min_len)
+            ):
+                hit = nm.strip().lower() == tgt_low
+            if not hit:
+                aid = el.automation_id
+                if (
+                    aid
+                    and (not p1_lo or (p1_lo in aid or (p1_hi and p1_hi in aid)))
+                    and (not p2_lo or (p2_lo in aid or (p2_hi and p2_hi in aid)))
+                    and (not p1_lo or len(aid) >= min_len)
+                ):
+                    hit = aid.strip().lower() == tgt_low
+            if hit:
+                matched.append(el)
+    else:
+        for el in elements:
+            if ct_low:
+                ect = el.control_type
+                if ect != ct_raw and (not ect or ect.lower() != ct_low):
+                    continue
+            if aid_needle:
+                aid_c = (el.automation_id or "").strip()
+                if not aid_c:
+                    continue
+                if mode == "regex":
+                    if rx is None or rx.search(aid_c) is None:
+                        continue
+                elif mode == "exact":
+                    if aid_c.lower() != aid_low:
+                        continue
+                else:
+                    if aid_low not in aid_c.lower():
+                        continue
+            if tgt_needle:
+                nm_c = (el.name or "").strip()
+                aid_c2 = (el.automation_id or "").strip()
+                if mode == "regex":
+                    ok_t = bool(
+                        rx is not None
+                        and ((nm_c and rx.search(nm_c) is not None) or (aid_c2 and rx.search(aid_c2) is not None))
+                    )
+                elif mode == "exact":
+                    ok_t = (bool(nm_c) and nm_c.lower() == tgt_low) or (bool(aid_c2) and aid_c2.lower() == tgt_low)
+                else:
+                    ok_t = (bool(nm_c) and tgt_low in nm_c.lower()) or (bool(aid_c2) and tgt_low in aid_c2.lower())
+                if not ok_t:
+                    continue
+            matched.append(el)
 
     if not matched or spec.index >= len(matched):
         return None
 
     el = matched[spec.index]
     x1, y1, x2, y2 = el.bbox_norm
-    is_pwd = (el.control_type or "").lower() == "passwordbox"
+    ect_final = el.control_type or ""
+    is_pwd = ect_final == "PasswordBox" or (bool(ect_final) and ect_final[0] in "pP" and ect_final.lower() == "passwordbox")
     val = None if is_pwd else (el.value if el.value else None)
     return {
         "found": True,
@@ -1165,37 +1344,89 @@ def _default_native_read_control_tree(hwnd: int, monitor: Any, spec: ReadControl
         return None
 
 
-def _sanitize_tree_node(node: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Recursively scrubs `PasswordBox` values and high-confidence secrets from tree nodes."""
-    clean = dict(node)
+def _scrub_tree_secrets_inplace(node: dict[str, Any]) -> bool:
+    """In-place per-node secret redaction on an already-copied tree (called only on secret hit)."""
     redacted = False
-    pwd = bool(clean.pop("password_control_detected", False))
-    ct = str(clean.get("control_type") or "")
-    if pwd or ct.lower() == "passwordbox":
-        clean["value"] = "[REDACTED]"
-        redacted = True
-    else:
-        val = clean.get("value")
-        if isinstance(val, str) and val and contains_sensitive_secret(val):
-            clean["value"] = "[REDACTED]"
+    stack: list[dict[str, Any]] = [node]
+    while stack:
+        cur = stack.pop()
+        val = cur.get("value")
+        if type(val) is str and val != "[REDACTED]" and len(val) >= 12 and contains_sensitive_secret(val):
+            cur["value"] = "[REDACTED]"
             redacted = True
-    nm = clean.get("name")
-    if isinstance(nm, str) and nm and contains_sensitive_secret(nm):
-        clean["name"] = "[REDACTED]"
-        redacted = True
+        nm = cur.get("name")
+        if type(nm) is str and len(nm) >= 12 and contains_sensitive_secret(nm):
+            cur["name"] = "[REDACTED]"
+            redacted = True
+        ch = cur.get("children")
+        if ch:
+            stack.extend(ch)
+    return redacted
 
-    raw_ch = clean.get("children")
-    if isinstance(raw_ch, list) and raw_ch:
-        out_ch: list[dict[str, Any]] = []
-        for ch in raw_ch:
-            sc, rc = _sanitize_tree_node(ch)
-            out_ch.append(sc)
-            if rc:
-                redacted = True
-        clean["children"] = out_ch
+
+def _sanitize_tree_node(node: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Single-pass closure-free iterative PasswordBox copy + whole-tree secret pre-scan scrubber."""
+    texts: list[str] = []
+    texts_append = texts.append
+    redacted = False
+
+    root_clean = dict(node)
+    if root_clean.pop("password_control_detected", False):
+        root_clean["value"] = "[REDACTED]"
+        redacted = True
     else:
-        clean["children"] = []
-    return (clean, redacted)
+        ct0 = root_clean.get("control_type")
+        if type(ct0) is str and ct0 and (ct0 == "PasswordBox" or (ct0[0] in "pP" and ct0.lower() == "passwordbox")):
+            root_clean["value"] = "[REDACTED]"
+            redacted = True
+        else:
+            v0 = root_clean.get("value")
+            if type(v0) is str and len(v0) >= 12:
+                texts_append(v0)
+    n0 = root_clean.get("name")
+    if type(n0) is str and len(n0) >= 12:
+        texts_append(n0)
+
+    raw_root_ch = root_clean.get("children")
+    if type(raw_root_ch) is list and raw_root_ch:
+        work: list[tuple[dict[str, Any], list[dict[str, Any]]]] = [(root_clean, raw_root_ch)]
+        work_pop = work.pop
+        work_append = work.append
+        while work:
+            parent_clean, raw_ch = work_pop()
+            out_ch: list[dict[str, Any]] = []
+            append_out = out_ch.append
+            for ch in raw_ch:
+                cc = dict(ch)
+                if cc.pop("password_control_detected", False):
+                    cc["value"] = "[REDACTED]"
+                    redacted = True
+                else:
+                    ct = cc.get("control_type")
+                    if type(ct) is str and ct and (ct == "PasswordBox" or (ct[0] in "pP" and ct.lower() == "passwordbox")):
+                        cc["value"] = "[REDACTED]"
+                        redacted = True
+                    else:
+                        v = cc.get("value")
+                        if type(v) is str and len(v) >= 12:
+                            texts_append(v)
+                nm = cc.get("name")
+                if type(nm) is str and len(nm) >= 12:
+                    texts_append(nm)
+                sub_ch = cc.get("children")
+                if type(sub_ch) is list and sub_ch:
+                    work_append((cc, sub_ch))
+                else:
+                    cc["children"] = []
+                append_out(cc)
+            parent_clean["children"] = out_ch
+    else:
+        root_clean["children"] = []
+
+    if texts and contains_sensitive_secret("\n".join(texts)):
+        if _scrub_tree_secrets_inplace(root_clean):
+            redacted = True
+    return (root_clean, redacted)
 
 
 async def execute_read_control_tree(
@@ -9007,6 +9238,329 @@ async def execute_read_window_zorder(
             f"read_window_zorder: {len(sanitized)} visible window(s), topmost={topmost_cnt}, "
             f"target={common['target_process']!r}@z={common['target_z_index']} "
             f"occluded={occluded_ratio:.2%} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 58th Zero-Coordinate Semantic Primitive: `read_power_profile`
+# ---------------------------------------------------------------------------
+
+_VALID_POWER_PLANS = frozenset({"balanced", "high_performance", "power_saver", "ultimate_performance", "custom", "unknown"})
+_VALID_PLATFORM_ROLES = frozenset(
+    {"desktop", "mobile", "workstation", "enterprise_server", "soho_server", "appliance_pc", "performance_server", "slate", "unknown"}
+)
+
+
+@dataclass(frozen=True)
+class ReadPowerProfileSpec:
+    expect_power_plan: str = ""
+    expect_ac_online: bool | None = None
+    expect_battery_saver_active: bool | None = None
+    expect_has_battery: bool | None = None
+    expect_min_battery_percent: int | None = None
+    expect_platform_role: str = ""
+    expect_min_uptime_seconds: int | None = None
+
+
+@dataclass
+class ReadPowerProfileOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    power_plan: str = "unknown"
+    ac_line_status: str = "unknown"
+    ac_online: bool = False
+    has_battery: bool = False
+    battery_charging: bool = False
+    battery_low: bool = False
+    battery_percent: int | None = None
+    battery_life_sec: int | None = None
+    battery_saver_active: bool = False
+    platform_role: str = "unknown"
+    uptime_seconds: int = 0
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "power_plan": self.power_plan,
+            "ac_line_status": self.ac_line_status,
+            "ac_online": self.ac_online,
+            "has_battery": self.has_battery,
+            "battery_charging": self.battery_charging,
+            "battery_low": self.battery_low,
+            "battery_percent": self.battery_percent,
+            "battery_life_sec": self.battery_life_sec,
+            "battery_saver_active": self.battery_saver_active,
+            "platform_role": self.platform_role,
+            "uptime_seconds": self.uptime_seconds,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_power_profile_spec(
+    raw: dict[str, Any], *, index: int = 0
+) -> ReadPowerProfileSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "expect_power_plan",
+        "expect_ac_online",
+        "expect_battery_saver_active",
+        "expect_has_battery",
+        "expect_min_battery_percent",
+        "expect_platform_role",
+        "expect_min_uptime_seconds",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    plan_raw = raw.get("expect_power_plan", "")
+    if plan_raw is None:
+        exp_plan = ""
+    elif not isinstance(plan_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_power_plan': string required")
+    else:
+        exp_plan = plan_raw.strip().lower()
+        if exp_plan and exp_plan not in _VALID_POWER_PLANS:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_power_plan': must be one of {sorted(_VALID_POWER_PLANS)}"
+            )
+
+    role_raw = raw.get("expect_platform_role", "")
+    if role_raw is None:
+        exp_role = ""
+    elif not isinstance(role_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_platform_role': string required")
+    else:
+        exp_role = role_raw.strip().lower()
+        if exp_role and exp_role not in _VALID_PLATFORM_ROLES:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_platform_role': must be one of {sorted(_VALID_PLATFORM_ROLES)}"
+            )
+
+    opt_bools: dict[str, bool | None] = {}
+    for bk in ("expect_ac_online", "expect_battery_saver_active", "expect_has_battery"):
+        bv = raw.get(bk)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
+        opt_bools[bk] = bv
+
+    def _opt_int(key: str, lo: int, hi: int) -> int | None:
+        v = raw.get(key)
+        if v is None:
+            return None
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
+        return int(v)
+
+    return ReadPowerProfileSpec(
+        expect_power_plan=exp_plan,
+        expect_ac_online=opt_bools["expect_ac_online"],
+        expect_battery_saver_active=opt_bools["expect_battery_saver_active"],
+        expect_has_battery=opt_bools["expect_has_battery"],
+        expect_min_battery_percent=_opt_int("expect_min_battery_percent", 0, 100),
+        expect_platform_role=exp_role,
+        expect_min_uptime_seconds=_opt_int("expect_min_uptime_seconds", 0, 315_360_000),
+    )
+
+
+def _default_native_power_profile() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_power_profile
+
+        return read_win32_power_profile()
+    except Exception:
+        return None
+
+
+async def execute_read_power_profile(
+    spec: ReadPowerProfileSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_power_profile_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadPowerProfileOutcome:
+    """Zero-screenshot, zero-PII Windows power plan, AC/battery, platform role & uptime sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadPowerProfileOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_power_profile: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadPowerProfileOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_power_profile blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_power_profile_fn if native_power_profile_fn is not None else _default_native_power_profile
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadPowerProfileOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="power_profile_unavailable",
+            reason=f"read_power_profile: Windows power status unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    p_plan = str(raw.get("power_plan") or "unknown").strip().lower()
+    if p_plan not in _VALID_POWER_PLANS:
+        p_plan = "custom"
+    ac_st = str(raw.get("ac_line_status") or "unknown").strip().lower()
+    ac_on = bool(raw.get("ac_online", ac_st == "online"))
+    has_bat = bool(raw.get("has_battery", False))
+    bat_chg = bool(raw.get("battery_charging", False)) if has_bat else False
+    bat_low = bool(raw.get("battery_low", False)) if has_bat else False
+    bp_raw = raw.get("battery_percent")
+    bat_pct = max(0, min(100, int(bp_raw))) if (has_bat and bp_raw is not None) else None
+    bl_raw = raw.get("battery_life_sec")
+    bat_life = max(0, int(bl_raw)) if (has_bat and bl_raw is not None) else None
+    bat_saver = bool(raw.get("battery_saver_active", False))
+    p_role = str(raw.get("platform_role") or "unknown").strip().lower()
+    if p_role not in _VALID_PLATFORM_ROLES:
+        p_role = "unknown"
+    up_sec = max(0, int(raw.get("uptime_seconds") or 0))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "power_plan": p_plan,
+        "ac_line_status": ac_st,
+        "ac_online": ac_on,
+        "has_battery": has_bat,
+        "battery_charging": bat_chg,
+        "battery_low": bat_low,
+        "battery_percent": bat_pct,
+        "battery_life_sec": bat_life,
+        "battery_saver_active": bat_saver,
+        "platform_role": p_role,
+        "uptime_seconds": up_sec,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_power_plan and p_plan != spec.expect_power_plan:
+        return ReadPowerProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="power_plan_mismatch",
+            reason=f"read_power_profile expected power_plan={spec.expect_power_plan!r}, got {p_plan!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_ac_online is not None and ac_on != spec.expect_ac_online:
+        return ReadPowerProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="power_ac_online_mismatch",
+            reason=f"read_power_profile expected ac_online={spec.expect_ac_online}, got {ac_on} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_battery_saver_active is not None and bat_saver != spec.expect_battery_saver_active:
+        return ReadPowerProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="power_battery_saver_mismatch",
+            reason=f"read_power_profile expected battery_saver_active={spec.expect_battery_saver_active}, got {bat_saver} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_has_battery is not None and has_bat != spec.expect_has_battery:
+        return ReadPowerProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="power_has_battery_mismatch",
+            reason=f"read_power_profile expected has_battery={spec.expect_has_battery}, got {has_bat} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_battery_percent is not None:
+        if bat_pct is None or bat_pct < spec.expect_min_battery_percent:
+            return ReadPowerProfileOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="power_battery_percent_below_min",
+                reason=f"read_power_profile expected battery_percent >= {spec.expect_min_battery_percent}, got {bat_pct} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    if spec.expect_platform_role and p_role != spec.expect_platform_role:
+        return ReadPowerProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="power_platform_role_mismatch",
+            reason=f"read_power_profile expected platform_role={spec.expect_platform_role!r}, got {p_role!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_uptime_seconds is not None and up_sec < spec.expect_min_uptime_seconds:
+        return ReadPowerProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="power_uptime_below_min",
+            reason=f"read_power_profile expected uptime_seconds >= {spec.expect_min_uptime_seconds}, got {up_sec} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadPowerProfileOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_power_profile: plan={p_plan}, ac={ac_st}, role={p_role}, "
+            f"battery={bat_pct}% (saver={bat_saver}), uptime={up_sec}s in {elapsed:.2f} ms"
+            if has_bat
+            else f"read_power_profile: plan={p_plan}, ac={ac_st}, role={p_role}, "
+            f"no_battery (saver={bat_saver}), uptime={up_sec}s in {elapsed:.2f} ms"
         ),
         **common,
     )

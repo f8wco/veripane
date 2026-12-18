@@ -61,6 +61,7 @@ _STEP_DURATION_KEYS = (
     "input_devices_result",
     "screen_orientation_result",
     "window_zorder_result",
+    "power_profile_result",
     "form_result",
     "window_list_result",
     "monitors_result",

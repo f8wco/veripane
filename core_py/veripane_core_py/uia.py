@@ -10589,3 +10589,123 @@ def read_win32_window_zorder(*, max_windows: int = 40) -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_window_zorder failed: %s", exc)
         return None
+
+
+class _POWER_GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", wintypes.DWORD),
+        ("Data2", wintypes.WORD),
+        ("Data3", wintypes.WORD),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+class _SYSTEM_POWER_STATUS_EX(ctypes.Structure):
+    _fields_ = [
+        ("ACLineStatus", ctypes.c_ubyte),
+        ("BatteryFlag", ctypes.c_ubyte),
+        ("BatteryLifePercent", ctypes.c_ubyte),
+        ("SystemStatusFlag", ctypes.c_ubyte),
+        ("BatteryLifeTime", wintypes.DWORD),
+        ("BatteryFullLifeTime", wintypes.DWORD),
+    ]
+
+
+_KNOWN_POWER_SCHEMES: dict[str, str] = {
+    "381b4222-f694-41f0-9685-ff5bb260df2e": "balanced",
+    "8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c": "high_performance",
+    "a1841308-3541-4fab-bc81-f71556f20b4a": "power_saver",
+    "e9a42b02-d5df-448d-aa00-03f14749eb61": "ultimate_performance",
+}
+
+_PLATFORM_ROLE_NAMES: dict[int, str] = {
+    1: "desktop",
+    2: "mobile",
+    3: "workstation",
+    4: "enterprise_server",
+    5: "soho_server",
+    6: "appliance_pc",
+    7: "performance_server",
+    8: "slate",
+}
+
+
+def read_win32_power_profile() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows power plan, AC/battery, platform role & uptime sentinel.
+
+    Uses only Microsoft-signed `powrprof.dll` (`PowerGetActiveScheme` + `PowerDeterminePlatformRoleEx`)
+    and `kernel32.dll` (`GetSystemPowerStatus` + `GetTickCount64` + `LocalFree`). Never reads custom
+    user scheme names, raw scheme GUIDs, battery serials, or manufacturer metadata.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetSystemPowerStatus.argtypes = [ctypes.POINTER(_SYSTEM_POWER_STATUS_EX)]
+        k32.GetSystemPowerStatus.restype = wintypes.BOOL
+        k32.GetTickCount64.argtypes = []
+        k32.GetTickCount64.restype = ctypes.c_uint64
+        k32.LocalFree.argtypes = [ctypes.c_void_p]
+        k32.LocalFree.restype = ctypes.c_void_p
+
+        sps = _SYSTEM_POWER_STATUS_EX()
+        if not k32.GetSystemPowerStatus(ctypes.byref(sps)):
+            return None
+
+        ac_raw = int(sps.ACLineStatus)
+        ac_status = "online" if ac_raw == 1 else ("offline" if ac_raw == 0 else "unknown")
+        ac_online = ac_raw == 1
+        bflag = int(sps.BatteryFlag)
+        has_battery = not bool(bflag & 0x80) and bflag != 255
+        battery_charging = bool(has_battery and (bflag & 0x08))
+        battery_low = bool(has_battery and (bflag & 0x06))
+        bpct_raw = int(sps.BatteryLifePercent)
+        battery_percent: int | None = bpct_raw if (has_battery and 0 <= bpct_raw <= 100) else None
+        blife_raw = int(sps.BatteryLifeTime)
+        battery_life_sec: int | None = blife_raw if (has_battery and blife_raw != 0xFFFFFFFF) else None
+        battery_saver = bool(int(sps.SystemStatusFlag) & 0x01)
+        uptime_sec = int(k32.GetTickCount64() // 1000)
+
+        power_plan = "unknown"
+        platform_role = "unknown"
+        try:
+            pp = ctypes.WinDLL("powrprof", use_last_error=True)
+            pp.PowerGetActiveScheme.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.POINTER(_POWER_GUID)),
+            ]
+            pp.PowerGetActiveScheme.restype = wintypes.DWORD
+            pp.PowerDeterminePlatformRoleEx.argtypes = [wintypes.ULONG]
+            pp.PowerDeterminePlatformRoleEx.restype = wintypes.ULONG
+
+            pguid = ctypes.POINTER(_POWER_GUID)()
+            if pp.PowerGetActiveScheme(None, ctypes.byref(pguid)) == 0 and pguid:
+                try:
+                    g = pguid.contents
+                    d4 = bytes(g.Data4)
+                    gstr = f"{g.Data1:08x}-{g.Data2:04x}-{g.Data3:04x}-{d4[:2].hex()}-{d4[2:].hex()}"
+                    power_plan = _KNOWN_POWER_SCHEMES.get(gstr, "custom")
+                finally:
+                    k32.LocalFree(ctypes.cast(pguid, ctypes.c_void_p))
+
+            role_id = int(pp.PowerDeterminePlatformRoleEx(2))  # POWER_PLATFORM_ROLE_V2
+            platform_role = _PLATFORM_ROLE_NAMES.get(role_id, "unknown")
+        except Exception:
+            pass
+
+        return {
+            "power_plan": power_plan,
+            "ac_line_status": ac_status,
+            "ac_online": ac_online,
+            "has_battery": has_battery,
+            "battery_charging": battery_charging,
+            "battery_low": battery_low,
+            "battery_percent": battery_percent,
+            "battery_life_sec": battery_life_sec,
+            "battery_saver_active": battery_saver,
+            "platform_role": platform_role,
+            "uptime_seconds": uptime_sec,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_power_profile failed: %s", exc)
+        return None

@@ -103,6 +103,7 @@ from veripane_brain.control_state import (
     ReadKeyboardStateSpec,
     ReadNetworkStateSpec,
     ReadPixelColorSpec,
+    ReadPowerProfileSpec,
     ReadProcessListSpec,
     ReadProgressBarSpec,
     ReadScreenOrientationSpec,
@@ -130,6 +131,7 @@ from veripane_brain.control_state import (
     execute_read_keyboard_state,
     execute_read_network_state,
     execute_read_pixel_color,
+    execute_read_power_profile,
     execute_read_process_list,
     execute_read_progress_bar,
     execute_read_screen_orientation,
@@ -157,6 +159,7 @@ from veripane_brain.control_state import (
     parse_read_keyboard_state_spec,
     parse_read_network_state_spec,
     parse_read_pixel_color_spec,
+    parse_read_power_profile_spec,
     parse_read_process_list_spec,
     parse_read_progress_bar_spec,
     parse_read_screen_orientation_spec,
@@ -265,6 +268,165 @@ from veripane_brain.window_manager import (
 )
 
 logger = logging.getLogger(__name__)
+
+# O(1) semantic action parser dispatch & prebuilt module-level spec tuples (replaces 58-branch linear elif!)
+_MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
+    "wait_until": parse_wait_until_spec,
+    "assert_screen": parse_assert_screen_spec,
+    "focus_window": parse_focus_window_spec,
+    "window_arrange": parse_window_arrange_spec,
+    "clipboard_ops": parse_clipboard_ops_spec,
+    "file_dialog": parse_file_dialog_spec,
+    "read_table": parse_read_table_spec,
+    "context_menu": parse_context_menu_spec,
+    "set_slider": parse_set_slider_spec,
+    "select_tab": parse_select_tab_spec,
+    "expand_tree": parse_expand_tree_spec,
+    "invoke_menu_bar": parse_menu_bar_spec,
+    "read_control_state": parse_read_control_state_spec,
+    "read_focused_control": parse_read_focused_control_spec,
+    "read_text_selection": parse_read_text_selection_spec,
+    "read_control_tree": parse_read_control_tree_spec,
+    "read_active_dialog": parse_read_active_dialog_spec,
+    "read_caret_position": parse_read_caret_position_spec,
+    "read_status_bar": parse_read_status_bar_spec,
+    "read_pixel_color": parse_read_pixel_color_spec,
+    "read_progress_bar": parse_read_progress_bar_spec,
+    "read_tooltip": parse_read_tooltip_spec,
+    "read_scroll_position": parse_read_scroll_position_spec,
+    "read_cursor_state": parse_read_cursor_state_spec,
+    "read_keyboard_state": parse_read_keyboard_state_spec,
+    "read_system_metrics": parse_read_system_metrics_spec,
+    "read_active_menu": parse_read_active_menu_spec,
+    "read_window_state": parse_read_window_state_spec,
+    "read_clipboard_meta": parse_read_clipboard_meta_spec,
+    "read_audio_state": parse_read_audio_state_spec,
+    "read_tray_icons": parse_read_tray_icons_spec,
+    "read_network_state": parse_read_network_state_spec,
+    "read_process_list": parse_read_process_list_spec,
+    "read_disk_space": parse_read_disk_space_spec,
+    "read_display_theme": parse_read_display_theme_spec,
+    "read_system_locale": parse_read_system_locale_spec,
+    "read_input_devices": parse_read_input_devices_spec,
+    "read_screen_orientation": parse_read_screen_orientation_spec,
+    "read_window_zorder": parse_read_window_zorder_spec,
+    "read_power_profile": parse_read_power_profile_spec,
+    "fill_form": parse_fill_form_spec,
+    "read_window_list": parse_read_window_list_spec,
+    "read_monitors": parse_read_monitors_spec,
+    "invoke_control": parse_invoke_control_spec,
+    "focus_control": parse_focus_control_spec,
+    "set_value": parse_set_value_spec,
+    "scroll_control": parse_scroll_control_spec,
+    "select_list_item": parse_select_list_item_spec,
+    "launch_app": parse_launch_app_spec,
+    "close_window": parse_close_window_spec,
+    "click_text": parse_click_text_spec,
+    "hover_text": parse_hover_text_spec,
+    "drag_text": parse_drag_text_spec,
+    "set_toggle": parse_set_toggle_spec,
+    "select_option": parse_select_option_spec,
+    "type_into": parse_type_into_spec,
+    "scroll_until": parse_scroll_until_spec,
+    "read_text": parse_read_text_spec,
+}
+
+_READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
+    WaitUntilSpec,
+    AssertScreenSpec,
+    ReadTextSpec,
+    ReadTableSpec,
+    ReadControlStateSpec,
+    ReadFocusedControlSpec,
+    ReadTextSelectionSpec,
+    ReadControlTreeSpec,
+    ReadActiveDialogSpec,
+    ReadCaretPositionSpec,
+    ReadStatusBarSpec,
+    ReadPixelColorSpec,
+    ReadProgressBarSpec,
+    ReadTooltipSpec,
+    ReadScrollPositionSpec,
+    ReadCursorStateSpec,
+    ReadKeyboardStateSpec,
+    ReadSystemMetricsSpec,
+    ReadActiveMenuSpec,
+    ReadWindowStateSpec,
+    ReadClipboardMetaSpec,
+    ReadAudioStateSpec,
+    ReadTrayIconsSpec,
+    ReadNetworkStateSpec,
+    ReadProcessListSpec,
+    ReadDiskSpaceSpec,
+    ReadDisplayThemeSpec,
+    ReadSystemLocaleSpec,
+    ReadInputDevicesSpec,
+    ReadScreenOrientationSpec,
+    ReadWindowZOrderSpec,
+    ReadPowerProfileSpec,
+    ReadWindowListSpec,
+    ReadMonitorsSpec,
+)
+
+_SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
+    AssertScreenSpec,
+    FocusWindowSpec,
+    WindowArrangeSpec,
+    ClipboardOpsSpec,
+    FileDialogSpec,
+    ReadTableSpec,
+    ReadControlStateSpec,
+    ReadFocusedControlSpec,
+    ReadTextSelectionSpec,
+    ReadControlTreeSpec,
+    ReadActiveDialogSpec,
+    ReadCaretPositionSpec,
+    ReadStatusBarSpec,
+    ReadPixelColorSpec,
+    ReadProgressBarSpec,
+    ReadTooltipSpec,
+    ReadScrollPositionSpec,
+    ReadCursorStateSpec,
+    ReadKeyboardStateSpec,
+    ReadSystemMetricsSpec,
+    ReadActiveMenuSpec,
+    ReadWindowStateSpec,
+    ReadClipboardMetaSpec,
+    ReadAudioStateSpec,
+    ReadTrayIconsSpec,
+    ReadNetworkStateSpec,
+    ReadProcessListSpec,
+    ReadDiskSpaceSpec,
+    ReadDisplayThemeSpec,
+    ReadSystemLocaleSpec,
+    ReadInputDevicesSpec,
+    ReadScreenOrientationSpec,
+    ReadWindowZOrderSpec,
+    ReadPowerProfileSpec,
+    ReadWindowListSpec,
+    ReadMonitorsSpec,
+    FillFormSpec,
+    MenuBarSpec,
+    InvokeControlSpec,
+    FocusControlSpec,
+    SetValueSpec,
+    ScrollControlSpec,
+    SelectListItemSpec,
+    ContextMenuSpec,
+    SetSliderSpec,
+    SelectTabSpec,
+    ExpandTreeSpec,
+    LaunchAppSpec,
+    CloseWindowSpec,
+    ClickTextSpec,
+    HoverTextSpec,
+    DragTextSpec,
+    SetToggleSpec,
+    SelectOptionSpec,
+    TypeIntoSpec,
+    ScrollUntilSpec,
+    ReadTextSpec,
+)
 
 # Friendly app name aliases for desktop_read_result target binding (Item #11)
 _APP_PROCESS_ALIASES: dict[str, set[str]] = {
@@ -1296,6 +1458,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_target_is_top": {"type": "boolean", "description": "Optional assertion that target window is at Z-index 0 (topmost visible)."},
                 "expect_point_process": {"type": "string", "description": "Optional assertion that window owning (at_x, at_y) belongs to this process."},
                 "expect_max_topmost_count": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Optional upper bound on WS_EX_TOPMOST floating windows."},
+            },
+        },
+        {
+            "title": "ReadPowerProfileAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_power_profile"},
+                "expect_power_plan": {"type": "string", "enum": ["balanced", "high_performance", "power_saver", "ultimate_performance", "custom", "unknown"], "description": "Optional assertion on active Windows power plan category (zero custom scheme name/GUID PII)."},
+                "expect_ac_online": {"type": "boolean", "description": "Optional assertion on AC mains power status."},
+                "expect_battery_saver_active": {"type": "boolean", "description": "Optional assertion on Windows Battery Saver state."},
+                "expect_has_battery": {"type": "boolean", "description": "Optional assertion on system battery presence."},
+                "expect_min_battery_percent": {"type": "integer", "minimum": 0, "maximum": 100, "description": "Optional minimum battery charge percent [0..100] assertion."},
+                "expect_platform_role": {"type": "string", "enum": ["desktop", "mobile", "workstation", "enterprise_server", "soho_server", "appliance_pc", "performance_server", "slate", "unknown"], "description": "Optional assertion on Windows PowerDeterminePlatformRoleEx form factor."},
+                "expect_min_uptime_seconds": {"type": "integer", "minimum": 0, "maximum": 315360000, "description": "Optional minimum system uptime in seconds."},
             },
         },
     ]
@@ -2898,207 +3075,14 @@ class VeriPanePluginRuntime:
                 "results": [],
             }
 
-        parsed_actions: list[
-            Action
-            | WaitUntilSpec
-            | AssertScreenSpec
-            | FocusWindowSpec
-            | WindowArrangeSpec
-            | ClipboardOpsSpec
-            | FileDialogSpec
-            | ReadTableSpec
-            | ContextMenuSpec
-            | SetSliderSpec
-            | SelectTabSpec
-            | ExpandTreeSpec
-            | LaunchAppSpec
-            | CloseWindowSpec
-            | ClickTextSpec
-            | HoverTextSpec
-            | DragTextSpec
-            | SetToggleSpec
-            | SelectOptionSpec
-            | TypeIntoSpec
-            | ScrollUntilSpec
-            | ReadTextSpec
-        ] = []
+        parsed_actions: list[Any] = []
         resolved_som_meta: list[SomElement | None] = []
+        _parsers = _MCP_SEMANTIC_PARSERS
         for idx, raw in enumerate(actions):
-            if isinstance(raw, dict) and raw.get("kind") in (
-                "wait_until",
-                "assert_screen",
-                "focus_window",
-                "window_arrange",
-                "clipboard_ops",
-                "file_dialog",
-                "read_table",
-                "context_menu",
-                "set_slider",
-                "select_tab",
-                "expand_tree",
-                "invoke_menu_bar",
-                "read_control_state",
-                "read_focused_control",
-                "read_text_selection",
-                "read_control_tree",
-                "read_active_dialog",
-                "read_caret_position",
-                "read_status_bar",
-                "read_pixel_color",
-                "read_progress_bar",
-                "read_tooltip",
-                "read_scroll_position",
-                "read_cursor_state",
-                "read_keyboard_state",
-                "read_system_metrics",
-                "read_active_menu",
-                "read_window_state",
-                "read_clipboard_meta",
-                "read_audio_state",
-                "read_tray_icons",
-                "read_network_state",
-                "read_process_list",
-                "read_disk_space",
-                "read_display_theme",
-                "read_system_locale",
-                "read_input_devices",
-                "read_screen_orientation",
-                "read_window_zorder",
-                "fill_form",
-                "read_window_list",
-                "read_monitors",
-                "invoke_control",
-                "focus_control",
-                "set_value",
-                "scroll_control",
-                "select_list_item",
-                "launch_app",
-                "close_window",
-                "click_text",
-                "hover_text",
-                "drag_text",
-                "set_toggle",
-                "select_option",
-                "type_into",
-                "scroll_until",
-                "read_text",
-            ):
+            parser_fn = _parsers.get(raw.get("kind")) if isinstance(raw, dict) else None
+            if parser_fn is not None:
                 try:
-                    kind_s = raw.get("kind")
-                    if kind_s == "wait_until":
-                        parsed_actions.append(parse_wait_until_spec(raw, index=idx))
-                    elif kind_s == "assert_screen":
-                        parsed_actions.append(parse_assert_screen_spec(raw, index=idx))
-                    elif kind_s == "focus_window":
-                        parsed_actions.append(parse_focus_window_spec(raw, index=idx))
-                    elif kind_s == "window_arrange":
-                        parsed_actions.append(parse_window_arrange_spec(raw, index=idx))
-                    elif kind_s == "clipboard_ops":
-                        parsed_actions.append(parse_clipboard_ops_spec(raw, index=idx))
-                    elif kind_s == "file_dialog":
-                        parsed_actions.append(parse_file_dialog_spec(raw, index=idx))
-                    elif kind_s == "read_table":
-                        parsed_actions.append(parse_read_table_spec(raw, index=idx))
-                    elif kind_s == "context_menu":
-                        parsed_actions.append(parse_context_menu_spec(raw, index=idx))
-                    elif kind_s == "set_slider":
-                        parsed_actions.append(parse_set_slider_spec(raw, index=idx))
-                    elif kind_s == "select_tab":
-                        parsed_actions.append(parse_select_tab_spec(raw, index=idx))
-                    elif kind_s == "expand_tree":
-                        parsed_actions.append(parse_expand_tree_spec(raw, index=idx))
-                    elif kind_s == "invoke_menu_bar":
-                        parsed_actions.append(parse_menu_bar_spec(raw, index=idx))
-                    elif kind_s == "read_control_state":
-                        parsed_actions.append(parse_read_control_state_spec(raw, index=idx))
-                    elif kind_s == "read_focused_control":
-                        parsed_actions.append(parse_read_focused_control_spec(raw, index=idx))
-                    elif kind_s == "read_text_selection":
-                        parsed_actions.append(parse_read_text_selection_spec(raw, index=idx))
-                    elif kind_s == "read_control_tree":
-                        parsed_actions.append(parse_read_control_tree_spec(raw, index=idx))
-                    elif kind_s == "read_active_dialog":
-                        parsed_actions.append(parse_read_active_dialog_spec(raw, index=idx))
-                    elif kind_s == "read_caret_position":
-                        parsed_actions.append(parse_read_caret_position_spec(raw, index=idx))
-                    elif kind_s == "read_status_bar":
-                        parsed_actions.append(parse_read_status_bar_spec(raw, index=idx))
-                    elif kind_s == "read_pixel_color":
-                        parsed_actions.append(parse_read_pixel_color_spec(raw, index=idx))
-                    elif kind_s == "read_progress_bar":
-                        parsed_actions.append(parse_read_progress_bar_spec(raw, index=idx))
-                    elif kind_s == "read_tooltip":
-                        parsed_actions.append(parse_read_tooltip_spec(raw, index=idx))
-                    elif kind_s == "read_scroll_position":
-                        parsed_actions.append(parse_read_scroll_position_spec(raw, index=idx))
-                    elif kind_s == "read_cursor_state":
-                        parsed_actions.append(parse_read_cursor_state_spec(raw, index=idx))
-                    elif kind_s == "read_keyboard_state":
-                        parsed_actions.append(parse_read_keyboard_state_spec(raw, index=idx))
-                    elif kind_s == "read_system_metrics":
-                        parsed_actions.append(parse_read_system_metrics_spec(raw, index=idx))
-                    elif kind_s == "read_active_menu":
-                        parsed_actions.append(parse_read_active_menu_spec(raw, index=idx))
-                    elif kind_s == "read_window_state":
-                        parsed_actions.append(parse_read_window_state_spec(raw, index=idx))
-                    elif kind_s == "read_clipboard_meta":
-                        parsed_actions.append(parse_read_clipboard_meta_spec(raw, index=idx))
-                    elif kind_s == "read_audio_state":
-                        parsed_actions.append(parse_read_audio_state_spec(raw, index=idx))
-                    elif kind_s == "read_tray_icons":
-                        parsed_actions.append(parse_read_tray_icons_spec(raw, index=idx))
-                    elif kind_s == "read_network_state":
-                        parsed_actions.append(parse_read_network_state_spec(raw, index=idx))
-                    elif kind_s == "read_process_list":
-                        parsed_actions.append(parse_read_process_list_spec(raw, index=idx))
-                    elif kind_s == "read_disk_space":
-                        parsed_actions.append(parse_read_disk_space_spec(raw, index=idx))
-                    elif kind_s == "read_display_theme":
-                        parsed_actions.append(parse_read_display_theme_spec(raw, index=idx))
-                    elif kind_s == "read_system_locale":
-                        parsed_actions.append(parse_read_system_locale_spec(raw, index=idx))
-                    elif kind_s == "read_input_devices":
-                        parsed_actions.append(parse_read_input_devices_spec(raw, index=idx))
-                    elif kind_s == "read_screen_orientation":
-                        parsed_actions.append(parse_read_screen_orientation_spec(raw, index=idx))
-                    elif kind_s == "read_window_zorder":
-                        parsed_actions.append(parse_read_window_zorder_spec(raw, index=idx))
-                    elif kind_s == "fill_form":
-                        parsed_actions.append(parse_fill_form_spec(raw, index=idx))
-                    elif kind_s == "read_window_list":
-                        parsed_actions.append(parse_read_window_list_spec(raw, index=idx))
-                    elif kind_s == "read_monitors":
-                        parsed_actions.append(parse_read_monitors_spec(raw, index=idx))
-                    elif kind_s == "invoke_control":
-                        parsed_actions.append(parse_invoke_control_spec(raw, index=idx))
-                    elif kind_s == "focus_control":
-                        parsed_actions.append(parse_focus_control_spec(raw, index=idx))
-                    elif kind_s == "set_value":
-                        parsed_actions.append(parse_set_value_spec(raw, index=idx))
-                    elif kind_s == "scroll_control":
-                        parsed_actions.append(parse_scroll_control_spec(raw, index=idx))
-                    elif kind_s == "select_list_item":
-                        parsed_actions.append(parse_select_list_item_spec(raw, index=idx))
-                    elif kind_s == "launch_app":
-                        parsed_actions.append(parse_launch_app_spec(raw, index=idx))
-                    elif kind_s == "close_window":
-                        parsed_actions.append(parse_close_window_spec(raw, index=idx))
-                    elif kind_s == "click_text":
-                        parsed_actions.append(parse_click_text_spec(raw, index=idx))
-                    elif kind_s == "hover_text":
-                        parsed_actions.append(parse_hover_text_spec(raw, index=idx))
-                    elif kind_s == "drag_text":
-                        parsed_actions.append(parse_drag_text_spec(raw, index=idx))
-                    elif kind_s == "set_toggle":
-                        parsed_actions.append(parse_set_toggle_spec(raw, index=idx))
-                    elif kind_s == "select_option":
-                        parsed_actions.append(parse_select_option_spec(raw, index=idx))
-                    elif kind_s == "type_into":
-                        parsed_actions.append(parse_type_into_spec(raw, index=idx))
-                    elif kind_s == "scroll_until":
-                        parsed_actions.append(parse_scroll_until_spec(raw, index=idx))
-                    else:
-                        parsed_actions.append(parse_read_text_spec(raw, index=idx))
+                    parsed_actions.append(parser_fn(raw, index=idx))
                     resolved_som_meta.append(None)
                 except ValueError as exc:
                     reason = str(exc)
@@ -3268,44 +3252,7 @@ class VeriPanePluginRuntime:
 
         batch_has_writes = any(
             not (
-                isinstance(
-                    a,
-                    (
-                        WaitUntilSpec,
-                        AssertScreenSpec,
-                        ReadTextSpec,
-                        ReadTableSpec,
-                        ReadControlStateSpec,
-                        ReadFocusedControlSpec,
-                        ReadTextSelectionSpec,
-                        ReadControlTreeSpec,
-                        ReadActiveDialogSpec,
-                        ReadCaretPositionSpec,
-                        ReadStatusBarSpec,
-                        ReadPixelColorSpec,
-                        ReadProgressBarSpec,
-                        ReadTooltipSpec,
-                        ReadScrollPositionSpec,
-                        ReadCursorStateSpec,
-                        ReadKeyboardStateSpec,
-                        ReadSystemMetricsSpec,
-                        ReadActiveMenuSpec,
-                        ReadWindowStateSpec,
-                        ReadClipboardMetaSpec,
-                        ReadAudioStateSpec,
-                        ReadTrayIconsSpec,
-                        ReadNetworkStateSpec,
-                        ReadProcessListSpec,
-                        ReadDiskSpaceSpec,
-                        ReadDisplayThemeSpec,
-                        ReadSystemLocaleSpec,
-                        ReadInputDevicesSpec,
-                        ReadScreenOrientationSpec,
-                        ReadWindowZOrderSpec,
-                        ReadWindowListSpec,
-                        ReadMonitorsSpec,
-                    ),
-                )
+                isinstance(a, _READ_ONLY_SPEC_TYPES)
                 or (isinstance(a, ClipboardOpsSpec) and a.op == "read")
             )
             for a in parsed_actions
@@ -3344,66 +3291,8 @@ class VeriPanePluginRuntime:
         # Optimization: defer initial COM UIA snapshot when step 1 is a self-grounding action
         # (focus_window / click_text / type_into) and no Set-of-Mark element_id needs HWND validation!
         first_act = parsed_actions[0]
-        _self_grounding_types = (
-            AssertScreenSpec,
-            FocusWindowSpec,
-            WindowArrangeSpec,
-            ClipboardOpsSpec,
-            FileDialogSpec,
-            ReadTableSpec,
-            ReadControlStateSpec,
-            ReadFocusedControlSpec,
-            ReadTextSelectionSpec,
-            ReadControlTreeSpec,
-            ReadActiveDialogSpec,
-            ReadCaretPositionSpec,
-            ReadStatusBarSpec,
-            ReadPixelColorSpec,
-            ReadProgressBarSpec,
-            ReadTooltipSpec,
-            ReadScrollPositionSpec,
-            ReadCursorStateSpec,
-            ReadKeyboardStateSpec,
-            ReadSystemMetricsSpec,
-            ReadActiveMenuSpec,
-            ReadWindowStateSpec,
-            ReadClipboardMetaSpec,
-            ReadAudioStateSpec,
-            ReadTrayIconsSpec,
-            ReadNetworkStateSpec,
-            ReadProcessListSpec,
-            ReadDiskSpaceSpec,
-            ReadDisplayThemeSpec,
-            ReadSystemLocaleSpec,
-            ReadInputDevicesSpec,
-            ReadScreenOrientationSpec,
-            ReadWindowZOrderSpec,
-            ReadWindowListSpec,
-            ReadMonitorsSpec,
-            FillFormSpec,
-            MenuBarSpec,
-            InvokeControlSpec,
-            FocusControlSpec,
-            SetValueSpec,
-            ScrollControlSpec,
-            SelectListItemSpec,
-            ContextMenuSpec,
-            SetSliderSpec,
-            SelectTabSpec,
-            ExpandTreeSpec,
-            LaunchAppSpec,
-            CloseWindowSpec,
-            ClickTextSpec,
-            HoverTextSpec,
-            DragTextSpec,
-            SetToggleSpec,
-            SelectOptionSpec,
-            TypeIntoSpec,
-            ScrollUntilSpec,
-            ReadTextSpec,
-        )
         need_initial_uia = any(m is not None for m in resolved_som_meta) or not isinstance(
-            first_act, _self_grounding_types
+            first_act, _SELF_GROUNDING_SPEC_TYPES
         )
         uia: Any = await ipc.request_uia(max_elements=60) if need_initial_uia else None
         # Guard: if any action used a Set-of-Mark element_id, ensure foreground window hasn't switched!
@@ -3689,7 +3578,7 @@ class VeriPanePluginRuntime:
                     break
                 executed_count += 1
                 next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
-                if next_act is not None and not isinstance(next_act, _self_grounding_types):
+                if next_act is not None and not isinstance(next_act, _SELF_GROUNDING_SPEC_TYPES):
                     uia = await ipc.request_uia(max_elements=60)
                 else:
                     uia = None
@@ -3759,7 +3648,7 @@ class VeriPanePluginRuntime:
                     break
                 executed_count += 1
                 next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
-                if next_act is not None and not isinstance(next_act, _self_grounding_types):
+                if next_act is not None and not isinstance(next_act, _SELF_GROUNDING_SPEC_TYPES):
                     uia = await ipc.request_uia(max_elements=60)
                 else:
                     uia = None
@@ -3820,7 +3709,7 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
                 if next_act is not None and not isinstance(
-                    next_act, _self_grounding_types
+                    next_act, _SELF_GROUNDING_SPEC_TYPES
                 ):
                     uia = await ipc.request_uia(max_elements=60)
                 else:
@@ -3904,7 +3793,7 @@ class VeriPanePluginRuntime:
                     break
                 executed_count += 1
                 next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
-                if next_act is not None and not isinstance(next_act, _self_grounding_types):
+                if next_act is not None and not isinstance(next_act, _SELF_GROUNDING_SPEC_TYPES):
                     uia = await ipc.request_uia(max_elements=60)
                 else:
                     uia = None
@@ -5665,6 +5554,52 @@ class VeriPanePluginRuntime:
                     top_error_code = zo_out.error_code
                     top_reason = zo_out.reason
                     if zo_out.blocked_by_emergency_stop or zo_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadPowerProfileSpec):
+                dispatched_count += 1
+                pp_out = await execute_read_power_profile(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_pp: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": pp_out.ok,
+                    "executed": pp_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": pp_out.blocked_by_emergency_stop,
+                    "tier": pp_out.tier,
+                    "rule_id": pp_out.rule_id,
+                    "message": pp_out.reason,
+                    "power_profile_result": pp_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_power_profile_{pp_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_pp)
+                if not pp_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if pp_out.status == "denied" else "read_power_profile"
+                    failed_tier = pp_out.tier
+                    failed_rule_id = pp_out.rule_id
+                    top_status = pp_out.status
+                    top_error_code = pp_out.error_code
+                    top_reason = pp_out.reason
+                    if pp_out.blocked_by_emergency_stop or pp_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -7764,8 +7699,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 57 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 58 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
