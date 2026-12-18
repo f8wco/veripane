@@ -45,6 +45,7 @@ from veripane_brain.control_state import (
     parse_read_progress_bar_spec,
     parse_read_status_bar_spec,
     parse_read_text_selection_spec,
+    parse_read_tooltip_spec,
 )
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -114,6 +115,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_status_bar": parse_read_status_bar_spec,
     "read_pixel_color": parse_read_pixel_color_spec,
     "read_progress_bar": parse_read_progress_bar_spec,
+    "read_tooltip": parse_read_tooltip_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,

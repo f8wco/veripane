@@ -97,6 +97,7 @@ from veripane_brain.control_state import (
     ReadProgressBarSpec,
     ReadStatusBarSpec,
     ReadTextSelectionSpec,
+    ReadTooltipSpec,
     execute_read_active_dialog,
     execute_read_caret_position,
     execute_read_control_state,
@@ -106,6 +107,7 @@ from veripane_brain.control_state import (
     execute_read_progress_bar,
     execute_read_status_bar,
     execute_read_text_selection,
+    execute_read_tooltip,
     parse_read_active_dialog_spec,
     parse_read_caret_position_spec,
     parse_read_control_state_spec,
@@ -115,6 +117,7 @@ from veripane_brain.control_state import (
     parse_read_progress_bar_spec,
     parse_read_status_bar_spec,
     parse_read_text_selection_spec,
+    parse_read_tooltip_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -974,6 +977,17 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "require_found": {"type": "boolean", "default": False, "description": "Fail if no matching progress bar is found."},
                 "expect_min_percent": {"type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Optional lower bound assertion on primary progress percentage."},
                 "expect_max_percent": {"type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Optional upper bound assertion on primary progress percentage."},
+            },
+        },
+        {
+            "title": "ReadTooltipAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_tooltip"},
+                "max_items": {"type": "integer", "minimum": 1, "maximum": 30, "default": 12},
+                "require_found": {"type": "boolean", "default": False, "description": "Fail if no active tooltip is visible."},
+                "expect_contains": {"type": "string", "default": "", "description": "Optional case-insensitive substring assertion across visible tooltip texts."},
             },
         },
     ]
@@ -2624,6 +2638,7 @@ class VeriPanePluginRuntime:
                 "read_status_bar",
                 "read_pixel_color",
                 "read_progress_bar",
+                "read_tooltip",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2687,6 +2702,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_pixel_color_spec(raw, index=idx))
                     elif kind_s == "read_progress_bar":
                         parsed_actions.append(parse_read_progress_bar_spec(raw, index=idx))
+                    elif kind_s == "read_tooltip":
+                        parsed_actions.append(parse_read_tooltip_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -2908,6 +2925,7 @@ class VeriPanePluginRuntime:
                         ReadStatusBarSpec,
                         ReadPixelColorSpec,
                         ReadProgressBarSpec,
+                        ReadTooltipSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -4407,6 +4425,52 @@ class VeriPanePluginRuntime:
                     top_error_code = pb_out.error_code
                     top_reason = pb_out.reason
                     if pb_out.blocked_by_emergency_stop or pb_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadTooltipSpec):
+                dispatched_count += 1
+                tt_out = await execute_read_tooltip(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_tt: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": tt_out.ok,
+                    "executed": tt_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": tt_out.blocked_by_emergency_stop,
+                    "tier": tt_out.tier,
+                    "rule_id": tt_out.rule_id,
+                    "message": tt_out.reason,
+                    "tooltip_result": tt_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_tooltip_{tt_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_tt)
+                if not tt_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if tt_out.status == "denied" else "read_tooltip"
+                    failed_tier = tt_out.tier
+                    failed_rule_id = tt_out.rule_id
+                    top_status = tt_out.status
+                    top_error_code = tt_out.error_code
+                    top_reason = tt_out.reason
+                    if tt_out.blocked_by_emergency_stop or tt_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -6506,8 +6570,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 39 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 40 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

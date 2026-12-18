@@ -4316,6 +4316,241 @@ def read_com_uia_progress_bars(
                 _com_release(p)
 
 
+def read_com_uia_tooltips(
+    fg_hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    max_items: int = 12,
+) -> dict[str, Any] | None:
+    """Zero-screenshot active Windows ToolTip reader combining Win32 `tooltips_class32` + COM UIA `50022`.
+
+    Engine 1: Enumerates visible top-level Win32 tooltip popups (`tooltips_class32`, `msctls_tooltip32`,
+    `*tooltip*`) via `EnumWindows` + `GetWindowTextW`/`WM_GETTEXT` in ~0.5-1.5 ms.
+    Engine 2: Targeted COM UIA `FindAll(ControlType == 50022 [ToolTip])` on the foreground window
+    (and same-PID popup hosts) to catch modern WinUI 3 / XAML / WPF / Chromium / Electron tooltips.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+    try:
+        mon = monitor
+        if mon is None:
+            from veripane_core_py.dpi import get_primary_monitor_info
+
+            mon = get_primary_monitor_info()
+
+        cap = max(1, min(30, int(max_items)))
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
+        fg_pid_dw = wintypes.DWORD(0)
+        if fg_hwnd:
+            u32.GetWindowThreadProcessId(int(fg_hwnd), ctypes.byref(fg_pid_dw))
+        fg_pid = int(fg_pid_dw.value)
+
+        items: list[dict[str, Any]] = []
+        seen_texts: set[str] = set()
+        extra_popup_hwnds: list[int] = []
+        WM_GETTEXT = 0x000D
+        SMTO_ABORTIFHUNG = 0x0002
+
+        # Engine 1: Fast top-level Win32 tooltip popup scan (~0.5 ms)
+        @WNDENUMPROC
+        def _tt_cb(hwnd_val, _lparam):
+            h = int(hwnd_val)
+            if not u32.IsWindowVisible(h):
+                return True
+            cls = _get_class_name(h)
+            cls_low = cls.lower()
+            is_tt_cls = ("tooltip" in cls_low) or (cls_low == "tooltips_class32") or (cls_low == "msctls_tooltip32")
+            if is_tt_cls:
+                rc = RECT()
+                if not user32.GetWindowRect(h, ctypes.byref(rc)):
+                    return True
+                if (rc.right - rc.left) < 4 or (rc.bottom - rc.top) < 4:
+                    return True
+                txt = _get_window_text(h).strip()
+                if not txt:
+                    buf = ctypes.create_unicode_buffer(512)
+                    out_len = ctypes.c_size_t(0)
+                    if u32.SendMessageTimeoutW(
+                        h, WM_GETTEXT, 512, ctypes.addressof(buf), SMTO_ABORTIFHUNG, 60, ctypes.byref(out_len)
+                    ):
+                        txt = buf.value.strip()
+                txt = " ".join(txt.split())[:500]
+                if txt:
+                    sig = txt.lower()
+                    if sig not in seen_texts and len(items) < cap:
+                        seen_texts.add(sig)
+                        x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), mon)
+                        x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), mon)
+                        items.append(
+                            {
+                                "text": txt,
+                                "class_name": cls[:80],
+                                "automation_id": "",
+                                "bbox_norm": [x1n, y1n, x2n, y2n],
+                                "source": "win32_tooltip",
+                            }
+                        )
+            elif fg_pid and h != int(fg_hwnd) and len(extra_popup_hwnds) < 6:
+                if "popup" in cls_low or "xaml" in cls_low or "netui" in cls_low or "chrome_widgetwin" in cls_low:
+                    p_dw = wintypes.DWORD(0)
+                    u32.GetWindowThreadProcessId(h, ctypes.byref(p_dw))
+                    if int(p_dw.value) == fg_pid:
+                        extra_popup_hwnds.append(h)
+            return True
+
+        user32.EnumWindows(_tt_cb, 0)
+
+        # Engine 2: Targeted COM UIA FindAll(ControlType == 50022 [ToolTip]) on foreground + same-PID popups
+        ctx = _get_thread_uia()
+        scan_hwnds: list[int] = []
+        if fg_hwnd:
+            scan_hwnds.append(int(fg_hwnd))
+        scan_hwnds.extend(extra_popup_hwnds)
+
+        if ctx.ready and scan_hwnds and len(items) < cap:
+            prop_cond = ctypes.c_void_p()
+            var_ct = _COM_VARIANT()
+            var_ct.vt = 3  # VT_I4
+            var_ct.lVal = 50022  # UIA_ToolTipControlTypeId
+            if (
+                _vcall(
+                    ctx.uia,
+                    23,  # CreatePropertyCondition
+                    ctypes.c_long,
+                    [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)],
+                    _UIA_PROP_CONTROL_TYPE,
+                    var_ct,
+                    ctypes.byref(prop_cond),
+                )
+                >= 0
+                and prop_cond.value
+            ):
+                to_release.append(prop_cond)
+                for sh in scan_hwnds:
+                    if len(items) >= cap:
+                        break
+                    root = ctypes.c_void_p()
+                    if (
+                        _vcall(
+                            ctx.uia,
+                            _VT_UIA_ELEMENT_FROM_HANDLE,
+                            ctypes.c_long,
+                            [wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)],
+                            sh,
+                            ctypes.byref(root),
+                        )
+                        < 0
+                        or not root.value
+                    ):
+                        continue
+                    to_release.append(root)
+                    tt_arr = ctypes.c_void_p()
+                    if (
+                        _vcall(
+                            root,
+                            6,  # FindAll
+                            ctypes.c_long,
+                            [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                            4,  # TreeScope_Descendants
+                            prop_cond,
+                            ctypes.byref(tt_arr),
+                        )
+                        < 0
+                        or not tt_arr.value
+                    ):
+                        continue
+                    to_release.append(tt_arr)
+                    tt_len = ctypes.c_int(0)
+                    if (
+                        _vcall(tt_arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(tt_len)) < 0
+                        or tt_len.value <= 0
+                    ):
+                        continue
+                    for i in range(min(int(tt_len.value), cap * 2)):
+                        if len(items) >= cap:
+                            break
+                        el = ctypes.c_void_p()
+                        if (
+                            _vcall(
+                                tt_arr,
+                                _VT_ARR_GET_ELEMENT,
+                                ctypes.c_long,
+                                [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+                                i,
+                                ctypes.byref(el),
+                            )
+                            < 0
+                            or not el.value
+                        ):
+                            continue
+                        to_release.append(el)
+                        off_b = wintypes.BOOL(0)
+                        _vcall(el, _VT_ELEM_CURRENT_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(off_b))
+                        if off_b.value:
+                            continue
+                        rc = RECT()
+                        if _vcall(el, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)], ctypes.byref(rc)) < 0:
+                            continue
+                        if (rc.right - rc.left) < 4 or (rc.bottom - rc.top) < 4:
+                            continue
+                        b_nm = ctypes.c_void_p()
+                        nm = ""
+                        if _vcall(el, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(b_nm)) >= 0 and b_nm.value:
+                            nm = " ".join(ctypes.wstring_at(b_nm).split())[:500]
+                            oleaut32.SysFreeString(b_nm)
+                        b_aid = ctypes.c_void_p()
+                        aid = ""
+                        if _vcall(el, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(b_aid)) >= 0 and b_aid.value:
+                            aid = ctypes.wstring_at(b_aid).strip()[:80]
+                            oleaut32.SysFreeString(b_aid)
+                        if not nm:
+                            continue
+                        sig = nm.lower()
+                        if sig in seen_texts:
+                            continue
+                        seen_texts.add(sig)
+                        x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), mon)
+                        x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), mon)
+                        items.append(
+                            {
+                                "text": nm,
+                                "class_name": "",
+                                "automation_id": aid,
+                                "bbox_norm": [x1n, y1n, x2n, y2n],
+                                "source": "com_uia_tooltip",
+                            }
+                        )
+
+        return {
+            "found": len(items) > 0,
+            "items": items,
+        }
+    except Exception as exc:
+        logger.debug("read_com_uia_tooltips failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,

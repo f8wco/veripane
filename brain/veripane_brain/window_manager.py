@@ -171,7 +171,7 @@ class LaunchAppOutcome:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WindowEntry:
     hwnd: int
     pid: int
@@ -278,12 +278,36 @@ def parse_focus_window_spec(raw: dict[str, Any], *, index: int = 0) -> FocusWind
     )
 
 
+_DUMMY_CLICK_WM = ClickAction(x=500, y=500)
+_CALC_ALIAS_NAMES = frozenset({"calculator", "calculatorapp", "calculatorapp.exe", "calc", "计算器"})
+_IGNORED_SHELL_PROCS = frozenset({"textinputhost.exe", "shellexperiencehost.exe"})
+
+
+class _FgShim:
+    __slots__ = ("hwnd", "pid", "process_name", "window_title")
+
+    def __init__(self, hwnd: int, pid: int, process_name: str, window_title: str) -> None:
+        self.hwnd = hwnd
+        self.pid = pid
+        self.process_name = process_name
+        self.window_title = window_title
+
+
 def _is_tier3_window(
-    fg: ForegroundWindowInfo, gatekeeper: PreActionGatekeeper | None
+    fg: Any, gatekeeper: PreActionGatekeeper | None
 ) -> bool:
     if gatekeeper is None:
         return False
-    dec = gatekeeper.evaluate(action=ClickAction(x=500, y=500), foreground=fg, session_id="")
+    if type(gatekeeper) is PreActionGatekeeper:
+        dec = gatekeeper._check_never_touch(
+            action=_DUMMY_CLICK_WM,
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        return dec is not None and dec.verdict == GateVerdict.DENY and dec.tier == AuthTier.TIER_3_NEVER_TOUCH
+    dec = gatekeeper.evaluate(action=_DUMMY_CLICK_WM, foreground=fg, session_id="")
     return dec.verdict == GateVerdict.DENY and dec.tier == AuthTier.TIER_3_NEVER_TOUCH
 
 
@@ -292,47 +316,84 @@ def _match_process_filter(want_proc: str, entry: WindowEntry) -> bool:
     if not want:
         return True
     have = (entry.process_name or "").strip().lower()
-    have_stem = have[:-4] if have.endswith(".exe") else have
-    want_stem = want[:-4] if want.endswith(".exe") else want
-    title_low = (entry.raw_title or entry.window_title or "").lower()
-
-    if want in _FRIENDLY_PROCESS_ALIASES:
-        allowed = _FRIENDLY_PROCESS_ALIASES[want]
+    allowed = _FRIENDLY_PROCESS_ALIASES.get(want)
+    if allowed is not None:
         if have in allowed:
             if have == "applicationframehost.exe":
-                if want in ("calculator", "calculatorapp", "calculatorapp.exe", "calc", "计算器"):
+                title_low = (entry.raw_title or entry.window_title or "").lower()
+                if want in _CALC_ALIAS_NAMES:
                     return "calculator" in title_low or "计算器" in title_low
+                want_stem = want[:-4] if want.endswith(".exe") else want
                 return want_stem in title_low
             return True
         return False
 
-    if have == want or have_stem == want_stem:
+    if have == want:
         return True
-    if have == "applicationframehost.exe" and want_stem and want_stem in title_low:
+    have_stem = have[:-4] if have.endswith(".exe") else have
+    want_stem = want[:-4] if want.endswith(".exe") else want
+    if have_stem == want_stem:
         return True
+    if have == "applicationframehost.exe" and want_stem:
+        title_low = (entry.raw_title or entry.window_title or "").lower()
+        return want_stem in title_low
     return False
 
 
 def match_window_entry(spec: FocusWindowSpec, windows: list[WindowEntry]) -> WindowEntry | None:
-    """Finds the best matching desktop window (prefers visible non-minimized windows)."""
-    candidates: list[WindowEntry] = []
-    title_want = spec.title_contains.lower()
-    for w in windows:
-        if spec.hwnd is not None and int(w.hwnd) != int(spec.hwnd):
-            continue
-        if spec.process_name and not _match_process_filter(spec.process_name, w):
-            continue
-        if title_want:
-            cand_title = (w.raw_title or w.window_title or "").lower()
-            if title_want not in cand_title:
-                continue
-        candidates.append(w)
-
-    if not candidates:
+    """Finds the best matching desktop window (prefers foreground -> visible non-minimized -> minimized)."""
+    if not windows:
         return None
-    # Prefer foreground -> visible non-minimized -> minimized
-    candidates.sort(key=lambda c: (not c.is_foreground, c.is_minimized))
-    return candidates[0]
+    want_hwnd = int(spec.hwnd) if spec.hwnd is not None else None
+    want_proc = spec.process_name.strip().lower() if spec.process_name else ""
+    allowed_procs = _FRIENDLY_PROCESS_ALIASES.get(want_proc) if want_proc else None
+    want_stem = (want_proc[:-4] if want_proc.endswith(".exe") else want_proc) if want_proc else ""
+    is_calc_alias = want_proc in _CALC_ALIAS_NAMES if allowed_procs is not None else False
+    title_want = spec.title_contains.lower() if spec.title_contains else ""
+
+    best: WindowEntry | None = None
+    best_prio = 4  # 0=(fg,not min), 1=(fg,min), 2=(not fg,not min), 3=(not fg,min)
+
+    for w in windows:
+        if want_hwnd is not None and w.hwnd != want_hwnd:
+            continue
+        title_low: str | None = None
+        if want_proc:
+            pn = w.process_name
+            have = pn.strip().lower() if pn else ""
+            if allowed_procs is not None:
+                if have not in allowed_procs:
+                    continue
+                if have == "applicationframehost.exe":
+                    title_low = (w.raw_title or w.window_title or "").lower()
+                    if is_calc_alias:
+                        if "calculator" not in title_low and "计算器" not in title_low:
+                            continue
+                    elif want_stem not in title_low:
+                        continue
+            elif have != want_proc:
+                have_stem = have[:-4] if have.endswith(".exe") else have
+                if have_stem != want_stem:
+                    if have == "applicationframehost.exe" and want_stem:
+                        title_low = (w.raw_title or w.window_title or "").lower()
+                        if want_stem not in title_low:
+                            continue
+                    else:
+                        continue
+        if title_want:
+            if title_low is None:
+                title_low = (w.raw_title or w.window_title or "").lower()
+            if title_want not in title_low:
+                continue
+
+        prio = (0 if w.is_foreground else 2) + (1 if w.is_minimized else 0)
+        if prio == 0:
+            return w
+        if prio < best_prio:
+            best_prio = prio
+            best = w
+
+    return best
 
 
 # Cached Win32 DLL bindings (avoid per-call ctypes WinDLL + argtypes setup overhead)
@@ -426,11 +487,6 @@ def list_desktop_windows(
     """Enumerates visible & minimized user top-level Windows with Tier-3 title redaction."""
     if not IS_WINDOWS or _WM_USER32 is None or _WM_WNDENUMPROC is None:
         return []
-    try:
-        from veripane_core_py.dpi import query_monitors
-        from veripane_core_py.uia import get_window_rect
-    except Exception:
-        return []
 
     u32 = _WM_USER32
     all_mons = list(monitors) if monitors else []
@@ -439,6 +495,8 @@ def list_desktop_windows(
             all_mons = [monitor]
         else:
             try:
+                from veripane_core_py.dpi import query_monitors
+
                 all_mons = [MonitorInfo(**m.model_dump()) for m in query_monitors()]
             except Exception:
                 all_mons = []
@@ -451,83 +509,133 @@ def list_desktop_windows(
     now_mono = time.monotonic()
     rc_buf = wintypes.RECT()
     tbuf_shared = ctypes.create_unicode_buffer(256)
+    fast_gk = type(gatekeeper) is PreActionGatekeeper if gatekeeper is not None else False
+    has_gk = gatekeeper is not None
+    ignored_procs = _IGNORED_SHELL_PROCS
+    internal_titles = _INTERNAL_VERIPANE_TITLES
+    round_fn = round
+    fg_shim = _FgShim(0, 0, "", "") if fast_gk else None
+    mon_count = len(all_mons)
+    entries_append = entries.append
+    win_cls = WindowEntry
 
     @_WM_WNDENUMPROC
     def _cb(hwnd_val: int, _lp: int) -> bool:
-        h = int(hwnd_val)
-        if not u32.IsWindowVisible(h):
+        if not u32.IsWindowVisible(hwnd_val):
             return True
-        ex_style = int(u32.GetWindowLongW(h, _GWL_EXSTYLE))
+        ex_style = u32.GetWindowLongW(hwnd_val, _GWL_EXSTYLE)
         if (ex_style & _WS_EX_TOOLWINDOW) and not (ex_style & _WS_EX_APPWINDOW):
             return True
         # Fast-reject empty-title windows BEFORE calling OpenProcess or GetWindowRect!
-        tlen = int(u32.GetWindowTextLengthW(h))
+        tlen = u32.GetWindowTextLengthW(hwnd_val)
         if tlen <= 0:
             return True
 
-        minimized = bool(u32.IsIconic(h))
-        rc = (
-            (int(rc_buf.left), int(rc_buf.top), int(rc_buf.right), int(rc_buf.bottom))
-            if u32.GetWindowRect(h, ctypes.byref(rc_buf))
-            else None
-        )
+        minimized = bool(u32.IsIconic(hwnd_val))
+        has_rc = bool(u32.GetWindowRect(hwnd_val, ctypes.byref(rc_buf)))
+        if has_rc:
+            rl = rc_buf.left
+            rt = rc_buf.top
+            rr = rc_buf.right
+            rb = rc_buf.bottom
+        else:
+            rl = rt = rr = rb = 0
         if not minimized:
-            if rc is None or (rc[2] - rc[0]) < 80 or (rc[3] - rc[1]) < 60:
+            if not has_rc or (rr - rl) < 80 or (rb - rt) < 60:
                 return True
 
         if tlen < 255:
-            u32.GetWindowTextW(h, tbuf_shared, tlen + 1)
+            u32.GetWindowTextW(hwnd_val, tbuf_shared, tlen + 1)
             title = tbuf_shared.value[:tlen].strip()
         else:
             tbuf = ctypes.create_unicode_buffer(tlen + 1)
-            u32.GetWindowTextW(h, tbuf, tlen + 1)
+            u32.GetWindowTextW(hwnd_val, tbuf, tlen + 1)
             title = tbuf.value.strip()
         if not title:
             return True
-        t_low = title.lower()
-        if any(it in t_low for it in _INTERNAL_VERIPANE_TITLES):
-            return True
+        if "veripane" in title.lower():
+            t_low = title.lower()
+            if any(it in t_low for it in internal_titles):
+                return True
 
         pid_out.value = 0
-        u32.GetWindowThreadProcessId(h, ctypes.byref(pid_out))
-        pid_i = int(pid_out.value)
+        u32.GetWindowThreadProcessId(hwnd_val, ctypes.byref(pid_out))
+        pid_i = pid_out.value
         proc_name = _query_process_name_cached(pid_i, pid_cache, now_mono)
-        if proc_name.lower() in ("textinputhost.exe", "shellexperiencehost.exe"):
+        if proc_name and proc_name.lower() in ignored_procs:
             return True
 
         # Determine which monitor contains the window center
         mon_idx = 0
         bbox_norm = (0, 0, 0, 0)
-        if rc is not None and not minimized and primary is not None:
-            cx = (rc[0] + rc[2]) // 2
-            cy = (rc[1] + rc[3]) // 2
+        if has_rc and not minimized and primary is not None:
             ref_mon = primary
-            for m in all_mons:
-                if m.left <= cx < (m.left + m.width) and m.top <= cy < (m.top + m.height):
-                    mon_idx = int(m.index)
-                    ref_mon = m
-                    break
-            nx1 = max(0, min(1000, int(round((rc[0] - ref_mon.left) * 1000.0 / max(1, ref_mon.width)))))
-            ny1 = max(0, min(1000, int(round((rc[1] - ref_mon.top) * 1000.0 / max(1, ref_mon.height)))))
-            nx2 = max(nx1, min(1000, int(round((rc[2] - ref_mon.left) * 1000.0 / max(1, ref_mon.width)))))
-            ny2 = max(ny1, min(1000, int(round((rc[3] - ref_mon.top) * 1000.0 / max(1, ref_mon.height)))))
+            if mon_count > 1:
+                cx = (rl + rr) >> 1
+                cy = (rt + rb) >> 1
+                for m in all_mons:
+                    if m.left <= cx < (m.left + m.width) and m.top <= cy < (m.top + m.height):
+                        mon_idx = int(m.index)
+                        ref_mon = m
+                        break
+            else:
+                mon_idx = int(primary.index)
+            ml = ref_mon.left
+            mt = ref_mon.top
+            inv_w = 1000.0 / (ref_mon.width if ref_mon.width > 1 else 1)
+            inv_h = 1000.0 / (ref_mon.height if ref_mon.height > 1 else 1)
+            nx1 = round_fn((rl - ml) * inv_w)
+            if nx1 < 0:
+                nx1 = 0
+            elif nx1 > 1000:
+                nx1 = 1000
+            ny1 = round_fn((rt - mt) * inv_h)
+            if ny1 < 0:
+                ny1 = 0
+            elif ny1 > 1000:
+                ny1 = 1000
+            nx2 = round_fn((rr - ml) * inv_w)
+            if nx2 < nx1:
+                nx2 = nx1
+            elif nx2 > 1000:
+                nx2 = 1000
+            ny2 = round_fn((rb - mt) * inv_h)
+            if ny2 < ny1:
+                ny2 = ny1
+            elif ny2 > 1000:
+                ny2 = 1000
             bbox_norm = (nx1, ny1, nx2, ny2)
 
-        fg_model = ForegroundWindowInfo(
-            hwnd=h, pid=pid_i, process_name=proc_name, window_title=title
-        )
-        t3 = _is_tier3_window(fg_model, gatekeeper)
+        h_int = int(hwnd_val)
+        if fast_gk:
+            fg_shim.hwnd = h_int  # type: ignore[union-attr]
+            fg_shim.pid = pid_i  # type: ignore[union-attr]
+            fg_shim.process_name = proc_name  # type: ignore[union-attr]
+            fg_shim.window_title = title  # type: ignore[union-attr]
+            dec = gatekeeper._check_never_touch(  # type: ignore[union-attr]
+                action=_DUMMY_CLICK_WM,
+                foreground=fg_shim,  # type: ignore[arg-type]
+                matched_uia=None,
+                target_text="",
+                screen_uia=None,
+            )
+            t3 = dec is not None and dec.verdict == GateVerdict.DENY and dec.tier == AuthTier.TIER_3_NEVER_TOUCH
+        elif has_gk:
+            fg_model = ForegroundWindowInfo(hwnd=h_int, pid=pid_i, process_name=proc_name, window_title=title)
+            t3 = _is_tier3_window(fg_model, gatekeeper)
+        else:
+            t3 = False
         t1 = bool(auth_manager and auth_manager.is_guarded_app(proc_name))
         public_title = "[REDACTED Tier-3 Window]" if t3 else title
-        entries.append(
-            WindowEntry(
-                hwnd=h,
+        entries_append(
+            win_cls(
+                hwnd=h_int,
                 pid=pid_i,
                 process_name=proc_name,
                 window_title=public_title,
                 bbox_norm=bbox_norm,
                 is_minimized=minimized,
-                is_foreground=(h == fg_hwnd),
+                is_foreground=(h_int == fg_hwnd),
                 monitor_index=mon_idx,
                 blocked_tier3=t3,
                 requires_session_tier1=t1,
@@ -538,7 +646,8 @@ def list_desktop_windows(
 
     u32.EnumWindows(_cb, 0)
     entries.sort(key=lambda e: (not e.is_foreground, e.is_minimized, e.process_name.lower()))
-    return entries[: max(1, min(100, int(max_windows)))]
+    lim = max_windows if 1 <= max_windows <= 100 else (1 if max_windows < 1 else 100)
+    return entries[:lim]
 
 
 def _default_win32_focus(hwnd: int) -> bool:

@@ -2991,3 +2991,227 @@ async def execute_read_progress_bar(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 40th Zero-Coordinate Primitive (Milestone!): `read_tooltip` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadTooltipSpec:
+    max_items: int = 12
+    require_found: bool = False
+    expect_contains: str = ""
+
+
+@dataclass
+class ReadTooltipOutcome:
+    ok: bool
+    status: str  # "ok" | "not_found" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
+    found: bool = False
+    count: int = 0
+    primary_text: str = ""
+    texts: list[str] = field(default_factory=list)
+    items: list[dict[str, Any]] = field(default_factory=list)
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "found": self.found,
+            "count": self.count,
+            "primary_text": self.primary_text,
+            "texts": self.texts,
+            "items": self.items,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_tooltip_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTooltipSpec:
+    """Strictly validates a `read_tooltip` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "max_items", "require_found", "expect_contains"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    max_it = raw.get("max_items", 12)
+    if not isinstance(max_it, int) or isinstance(max_it, bool) or max_it < 1 or max_it > 30:
+        raise ValueError(f"Validation failed at '{prefix}.max_items': integer in [1, 30] required")
+
+    req_f = raw.get("require_found", False)
+    if not isinstance(req_f, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_found': boolean required")
+
+    exp_c = raw.get("expect_contains", "")
+    if exp_c is None:
+        exp_c = ""
+    if not isinstance(exp_c, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_contains': string required")
+
+    return ReadTooltipSpec(
+        max_items=int(max_it),
+        require_found=req_f,
+        expect_contains=exp_c.strip(),
+    )
+
+
+def _default_native_tooltips(fg_hwnd: int, monitor: Any, spec: ReadTooltipSpec) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_com_uia_tooltips
+
+        return read_com_uia_tooltips(fg_hwnd, monitor, max_items=spec.max_items)
+    except Exception:
+        return None
+
+
+async def execute_read_tooltip(
+    spec: ReadTooltipSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_tooltip_fn: Callable[[int, Any, ReadTooltipSpec], dict[str, Any] | None] | None = None,
+) -> ReadTooltipOutcome:
+    """Zero-screenshot active Windows ToolTip reader (`tooltips_class32` + COM UIA `50022`) with Tier-3 shield."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadTooltipOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_tooltip: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE touching Win32 EnumWindows or COM UIA!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadTooltipOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_tooltip blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader = native_tooltip_fn if native_tooltip_fn is not None else _default_native_tooltips
+    raw_res = await asyncio.to_thread(reader, fg_hwnd, mon_info, spec)
+    raw_items = list(raw_res.get("items") or []) if isinstance(raw_res, dict) else []
+
+    clean_items: list[dict[str, Any]] = []
+    texts: list[str] = []
+    any_redacted = False
+    for it in raw_items[: spec.max_items]:
+        txt = str(it.get("text") or "").strip()
+        if not txt:
+            continue
+        if contains_sensitive_secret(txt):
+            txt = "[REDACTED]"
+            any_redacted = True
+        d = dict(it)
+        d["text"] = txt
+        clean_items.append(d)
+        texts.append(txt)
+
+    found = len(clean_items) > 0
+    primary_text = texts[0] if texts else ""
+    elapsed = _ms()
+
+    if not found:
+        need_fail = bool(spec.require_found or spec.expect_contains)
+        return ReadTooltipOutcome(
+            ok=not need_fail,
+            status="not_found",
+            found=False,
+            count=0,
+            primary_text="",
+            texts=[],
+            items=[],
+            foreground=fg_dict,
+            redacted=any_redacted,
+            error_code="tooltip_not_found" if need_fail else "",
+            reason=f"read_tooltip: no active tooltip visible ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    if spec.expect_contains:
+        joined_low = " | ".join(texts).lower()
+        if spec.expect_contains.lower() not in joined_low:
+            return ReadTooltipOutcome(
+                ok=False,
+                status="assertion_failed",
+                found=True,
+                count=len(clean_items),
+                primary_text=primary_text,
+                texts=texts,
+                items=clean_items,
+                foreground=fg_dict,
+                redacted=any_redacted,
+                error_code="tooltip_assertion_failed",
+                reason=(
+                    f"read_tooltip expected substring {spec.expect_contains!r}, "
+                    f"got {primary_text!r} ({elapsed:.2f} ms)"
+                ),
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+
+    return ReadTooltipOutcome(
+        ok=True,
+        status="ok",
+        found=True,
+        count=len(clean_items),
+        primary_text=primary_text,
+        texts=texts,
+        items=clean_items,
+        foreground=fg_dict,
+        redacted=any_redacted,
+        reason=f"read_tooltip captured {len(clean_items)} tooltip(s) ({primary_text[:60]!r}) in {elapsed:.2f} ms",
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )
