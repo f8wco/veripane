@@ -27,6 +27,14 @@ DIST = ROOT / "dist"
 MAIN_ENTRY = '''"""Entry point for single-file veripane-portable.pyz."""
 from __future__ import annotations
 import sys
+
+for _stream in (sys.stdout, sys.stderr):
+    if hasattr(_stream, "reconfigure"):
+        try:
+            _stream.reconfigure(encoding="utf-8", errors="replace")
+        except Exception:
+            pass
+
 from veripane_brain.setup_cli import main
 
 if __name__ == "__main__":
@@ -93,6 +101,8 @@ def build_portable(*, skip_doctor: bool = False) -> dict:
             env=clean_env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=15,
         )
         assert p.returncode == 0, f"Portable --help failed: {p.stderr}"
@@ -103,6 +113,8 @@ def build_portable(*, skip_doctor: bool = False) -> dict:
         env=clean_env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=15,
     )
     assert p_setup.returncode == 0, f"Portable setup failed: {p_setup.stderr}"
@@ -112,6 +124,8 @@ def build_portable(*, skip_doctor: bool = False) -> dict:
         env=clean_env,
         capture_output=True,
         text=True,
+        encoding="utf-8",
+        errors="replace",
         timeout=15,
     )
     assert p_mcp.returncode == 0, f"Portable mcp --help failed: {p_mcp.stderr}"
@@ -124,6 +138,8 @@ def build_portable(*, skip_doctor: bool = False) -> dict:
             env=clean_env,
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=20,
         )
         doc_ms = round((time.perf_counter() - t_doc) * 1000.0, 1)

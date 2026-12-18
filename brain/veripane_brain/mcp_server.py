@@ -1894,7 +1894,7 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
 def build_parser() -> argparse.ArgumentParser:
     p = argparse.ArgumentParser(
         prog="veripane-mcp",
-        description="MCP Computer-Use Plugin Server for external AI tools (Claude/Codex/Gemini/甜豆)",
+        description="MCP Computer-Use Plugin Server for external AI tools (Claude / Codex / Cursor / Antigravity)",
     )
     p.add_argument("--config", default=None, help="Optional Brain TOML config path")
     p.add_argument(
@@ -1938,6 +1938,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
     args = build_parser().parse_args(argv)
     # CRITICAL for MCP stdio transport: all logs MUST go to stderr so stdout stays pure JSON-RPC!
     logging.basicConfig(

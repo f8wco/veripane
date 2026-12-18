@@ -356,6 +356,13 @@ def _print_setup_human(cfgs: dict[str, Any], target: str) -> None:
 
 
 def main(argv: list[str] | None = None) -> int:
+    for _stream in (sys.stdout, sys.stderr):
+        if hasattr(_stream, "reconfigure"):
+            try:
+                _stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
     raw_argv = list(sys.argv[1:] if argv is None else argv)
     if raw_argv and raw_argv[0] == "mcp":
         from veripane_brain.mcp_server import main as mcp_main
@@ -364,7 +371,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="veripane",
-        description="VeriPane Windows Computer-Use Agent — doctor, bench, one-click MCP setup & server",
+        description="VeriPane Windows Computer-Use Agent - doctor, bench, one-click MCP setup & server",
     )
     sub = parser.add_subparsers(dest="cmd", required=True)
 
