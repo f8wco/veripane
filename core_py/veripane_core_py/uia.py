@@ -5199,6 +5199,161 @@ def read_win32_keyboard_state(hwnd: int = 0) -> dict[str, Any] | None:
         return None
 
 
+class _LASTINPUTINFO(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("dwTime", wintypes.DWORD),
+    ]
+
+
+class _SYSTEM_POWER_STATUS(ctypes.Structure):
+    _fields_ = [
+        ("ACLineStatus", ctypes.c_ubyte),
+        ("BatteryFlag", ctypes.c_ubyte),
+        ("BatteryLifePercent", ctypes.c_ubyte),
+        ("SystemStatusFlag", ctypes.c_ubyte),
+        ("BatteryLifeTime", wintypes.DWORD),
+        ("BatteryFullLifeTime", wintypes.DWORD),
+    ]
+
+
+class _MEMORYSTATUSEX(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wintypes.DWORD),
+        ("dwMemoryLoad", wintypes.DWORD),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
+def read_win32_system_metrics() -> dict[str, Any] | None:
+    """Sub-millisecond pure-`ctypes` Windows workstation/session health & idle metrics reader.
+
+    Uses Microsoft-signed `user32.dll` and `kernel32.dll` (`GetLastInputInfo`, `GetTickCount64`,
+    `GetSystemPowerStatus`, `GlobalMemoryStatusEx`, `OpenInputDesktop` + `GetUserObjectInformationW`,
+    `GetSystemMetrics`, `GetDpiForSystem`) with zero screenshots and zero cursor movement.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        u32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
+        u32.GetLastInputInfo.restype = wintypes.BOOL
+        k32.GetTickCount64.restype = ctypes.c_uint64
+        k32.GetSystemPowerStatus.argtypes = [ctypes.POINTER(_SYSTEM_POWER_STATUS)]
+        k32.GetSystemPowerStatus.restype = wintypes.BOOL
+        k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MEMORYSTATUSEX)]
+        k32.GlobalMemoryStatusEx.restype = wintypes.BOOL
+        u32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        u32.OpenInputDesktop.restype = wintypes.HANDLE
+        u32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        u32.CloseDesktop.restype = wintypes.BOOL
+        u32.GetUserObjectInformationW.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        u32.GetUserObjectInformationW.restype = wintypes.BOOL
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+
+        tick64 = int(k32.GetTickCount64())
+        uptime_sec = tick64 // 1000
+        lii = _LASTINPUTINFO(cbSize=ctypes.sizeof(_LASTINPUTINFO))
+        idle_ms: int | None = None
+        if u32.GetLastInputInfo(ctypes.byref(lii)):
+            idle_ms = int(((tick64 & 0xFFFFFFFF) - int(lii.dwTime)) & 0xFFFFFFFF)
+
+        sps = _SYSTEM_POWER_STATUS()
+        on_ac_power: bool | None = None
+        has_battery = False
+        battery_percent: int | None = None
+        power_saver_on = False
+        if k32.GetSystemPowerStatus(ctypes.byref(sps)):
+            if sps.ACLineStatus == 1:
+                on_ac_power = True
+            elif sps.ACLineStatus == 0:
+                on_ac_power = False
+            bflag = int(sps.BatteryFlag)
+            has_battery = (bflag != 255) and ((bflag & 128) == 0)
+            bpct = int(sps.BatteryLifePercent)
+            if has_battery and 0 <= bpct <= 100:
+                battery_percent = bpct
+            power_saver_on = bool(int(sps.SystemStatusFlag) & 1)
+
+        mem = _MEMORYSTATUSEX(dwLength=ctypes.sizeof(_MEMORYSTATUSEX))
+        mem_load = 0
+        mem_total_mb = 0
+        mem_avail_mb = 0
+        if k32.GlobalMemoryStatusEx(ctypes.byref(mem)):
+            mem_load = int(mem.dwMemoryLoad)
+            mem_total_mb = int(mem.ullTotalPhys // (1024 * 1024))
+            mem_avail_mb = int(mem.ullAvailPhys // (1024 * 1024))
+
+        desktop_name = ""
+        is_desktop_locked = True
+        hdesk = u32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+        if hdesk:
+            try:
+                buf = ctypes.create_unicode_buffer(128)
+                needed = wintypes.DWORD(0)
+                # UOI_NAME = 2
+                if u32.GetUserObjectInformationW(hdesk, 2, buf, ctypes.sizeof(buf), ctypes.byref(needed)):
+                    desktop_name = buf.value
+                is_desktop_locked = desktop_name.lower() != "default"
+            finally:
+                u32.CloseDesktop(hdesk)
+
+        v_left = int(u32.GetSystemMetrics(76))    # SM_XVIRTUALSCREEN
+        v_top = int(u32.GetSystemMetrics(77))     # SM_YVIRTUALSCREEN
+        v_w = int(u32.GetSystemMetrics(78))       # SM_CXVIRTUALSCREEN
+        v_h = int(u32.GetSystemMetrics(79))       # SM_CYVIRTUALSCREEN
+        mon_cnt = int(u32.GetSystemMetrics(80))   # SM_CMONITORS
+        is_rdp = bool(u32.GetSystemMetrics(0x1000))  # SM_REMOTESESSION
+
+        primary_dpi = 96
+        try:
+            get_dpi = getattr(u32, "GetDpiForSystem", None)
+            if get_dpi is not None:
+                get_dpi.restype = wintypes.UINT
+                d = int(get_dpi() or 96)
+                if d >= 48:
+                    primary_dpi = d
+        except Exception:
+            pass
+
+        return {
+            "idle_ms": idle_ms,
+            "uptime_sec": uptime_sec,
+            "desktop_name": desktop_name,
+            "is_desktop_locked": is_desktop_locked,
+            "is_remote_session": is_rdp,
+            "on_ac_power": on_ac_power,
+            "has_battery": has_battery,
+            "battery_percent": battery_percent,
+            "power_saver_on": power_saver_on,
+            "memory_load_pct": mem_load,
+            "memory_total_mb": mem_total_mb,
+            "memory_avail_mb": mem_avail_mb,
+            "monitor_count": mon_cnt,
+            "virtual_screen": [v_left, v_top, v_w, v_h],
+            "primary_dpi": primary_dpi,
+            "primary_scale_pct": int(round(primary_dpi * 100.0 / 96.0)),
+        }
+    except Exception as exc:
+        logger.debug("read_win32_system_metrics failed cleanly: %s", exc)
+        return None
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,

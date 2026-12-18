@@ -44,22 +44,43 @@ DEFAULT_GUARDED_APPS: frozenset[str] = frozenset(
 )
 
 
+def _expand_app_names(apps: set[str] | frozenset[str]) -> frozenset[str]:
+    """Pre-expands normalized process names to include both bare stem and `.exe` forms for O(1) lookup."""
+    out: set[str] = set()
+    for a in apps:
+        if not a:
+            continue
+        out.add(a)
+        if a == "*":
+            continue
+        if a.endswith(".exe"):
+            out.add(a[:-4])
+        else:
+            out.add(f"{a}.exe")
+    return frozenset(out)
+
+
+_DEFAULT_GUARDED_MATCH: frozenset[str] = _expand_app_names(DEFAULT_GUARDED_APPS)
+
+
 def format_remaining_human(remaining_sec: int | None, duration_mode: str = "session") -> str:
     """Formats remaining authorization lifetime concisely for HUD & API responses."""
     if remaining_sec is None:
         return "本次会话" if duration_mode == "session" else "有效"
     if remaining_sec <= 0:
         return "0s"
-    hours, rem = divmod(int(remaining_sec), 3600)
-    minutes, secs = divmod(rem, 60)
-    if hours > 0:
-        return f"{hours}h{minutes:02d}m"
-    if minutes > 0:
+    sec_i = int(remaining_sec)
+    if sec_i < 60:
+        return f"{sec_i}s"
+    if sec_i < 3600:
+        minutes, secs = divmod(sec_i, 60)
         return f"{minutes}m{secs:02d}s"
-    return f"{secs}s"
+    hours, rem = divmod(sec_i, 3600)
+    minutes = rem // 60
+    return f"{hours}h{minutes:02d}m"
 
 
-@dataclass
+@dataclass(slots=True)
 class OneTimeGrant:
     """User-confirmed One-Time Authorization grant (all / allowlist / read_only; session / 24h).
 
@@ -85,48 +106,79 @@ class OneTimeGrant:
     actions_executed: int = 0
     granted_by: str = "local_user"
     note: str = ""
+    _match_apps: frozenset[str] = field(init=False, repr=False)
+    _has_wildcard: bool = field(init=False, repr=False)
+    _allowed_sorted: tuple[str, ...] = field(init=False, repr=False)
+    _all_reason_prefix: str = field(init=False, repr=False)
+    _session_all_reason: str = field(init=False, repr=False)
+    _allow_reason_prefix: str = field(init=False, repr=False)
+    _not_in_allowlist_suffix: str = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._match_apps = _expand_app_names(self.allowed_apps)
+        self._has_wildcard = "*" in self.allowed_apps
+        self._allowed_sorted = tuple(sorted(self.allowed_apps))
+        self._all_reason_prefix = f"Authorized by one-time grant '{self.grant_id}' (scope=all, remaining="
+        eff_idle = self.idle_timeout_sec if (self.idle_timeout_sec is not None and self.idle_timeout_sec > 0) else None
+        self._session_all_reason = f"{self._all_reason_prefix}{format_remaining_human(eff_idle, self.duration_mode)})"
+        self._allow_reason_prefix = f"Authorized by one-time grant '{self.grant_id}' (allowlist includes '"
+        self._not_in_allowlist_suffix = f"(allowed: {list(self._allowed_sorted)})"
 
     def remaining_sec(self, now: float | None = None) -> int | None:
-        t = time.time() if now is None else now
         if self.revoked:
             return 0
-        caps: list[float] = []
-        if self.expires_at is not None:
-            caps.append(self.expires_at - t)
-        if self.idle_timeout_sec is not None and self.idle_timeout_sec > 0:
-            caps.append((self.last_activity_at + self.idle_timeout_sec) - t)
-        if not caps:
-            return None
-        return max(0, int(min(caps)))
+        t = time.time() if now is None else now
+        exp = self.expires_at
+        idle = self.idle_timeout_sec
+        if exp is None:
+            if idle is None or idle <= 0:
+                return None
+            rem = (self.last_activity_at + idle) - t
+            return 0 if rem <= 0.0 else int(rem)
+        rem = exp - t
+        if idle is not None and idle > 0:
+            idle_rem = (self.last_activity_at + idle) - t
+            if idle_rem < rem:
+                rem = idle_rem
+        return 0 if rem <= 0.0 else int(rem)
 
     def is_expired(self, now: float | None = None) -> bool:
         if self.revoked:
             return False
         t = time.time() if now is None else now
-        if self.expires_at is not None and t >= self.expires_at:
+        exp = self.expires_at
+        if exp is not None and t >= exp:
             return True
-        if self.idle_timeout_sec is not None and self.idle_timeout_sec > 0:
-            if (t - self.last_activity_at) >= self.idle_timeout_sec:
-                return True
+        idle = self.idle_timeout_sec
+        if idle is not None and idle > 0 and (t - self.last_activity_at) >= idle:
+            return True
         return False
 
     def is_active(self, now: float | None = None) -> bool:
-        return (not self.revoked) and (not self.is_expired(now))
+        if self.revoked:
+            return False
+        t = time.time() if now is None else now
+        exp = self.expires_at
+        if exp is not None and t >= exp:
+            return False
+        idle = self.idle_timeout_sec
+        if idle is not None and idle > 0 and (t - self.last_activity_at) >= idle:
+            return False
+        return True
 
     def covers_app(self, process_name: str) -> bool:
-        if self.scope == "read_only":
+        scope = self.scope
+        if scope == "read_only":
             return False
-        if self.scope == "all":
+        if scope == "all" or self._has_wildcard:
+            return True
+        if not process_name:
+            return False
+        match_apps = self._match_apps
+        if process_name in match_apps:
             return True
         norm = process_name.strip().lower()
-        if not norm:
-            return False
-        if "*" in self.allowed_apps:
-            return True
-        if norm in self.allowed_apps:
-            return True
-        stem = norm[:-4] if norm.endswith(".exe") else norm
-        return stem in self.allowed_apps or f"{stem}.exe" in self.allowed_apps
+        return bool(norm) and (norm in match_apps)
 
     def touch(self, now: float | None = None) -> None:
         self.last_activity_at = time.time() if now is None else now
@@ -134,40 +186,63 @@ class OneTimeGrant:
 
     def to_public_dict(self, now: float | None = None) -> dict:
         t = time.time() if now is None else now
-        active = self.is_active(t)
-        expired = self.is_expired(t)
-        rem = self.remaining_sec(t)
-        if self.revoked:
+        revoked = self.revoked
+        if revoked:
+            expired = False
+            active = False
+            rem: int | None = 0
             state = "revoked"
-        elif expired:
-            state = "expired"
-        elif self.scope == "read_only":
-            state = "read_only"
+            rem_human = "已撤销"
         else:
-            state = "authorized"
+            exp = self.expires_at
+            idle = self.idle_timeout_sec
+            expired = False
+            rem = None
+            if exp is not None:
+                rem_f = exp - t
+                if rem_f <= 0.0:
+                    expired = True
+                    rem = 0
+                else:
+                    rem = int(rem_f)
+            if idle is not None and idle > 0:
+                idle_f = (self.last_activity_at + idle) - t
+                if idle_f <= 0.0:
+                    expired = True
+                    rem = 0
+                elif rem is None or int(idle_f) < rem:
+                    rem = int(idle_f)
+            active = not expired
+            if expired:
+                state = "expired"
+                rem_human = "已过期"
+            elif self.scope == "read_only":
+                state = "read_only"
+                rem_human = format_remaining_human(rem, self.duration_mode)
+            else:
+                state = "authorized"
+                rem_human = format_remaining_human(rem, self.duration_mode)
         return {
             "grant_id": self.grant_id,
             "client_name": self.client_name,
             "granted_by": self.granted_by,
             "scope": self.scope,
-            "allowed_apps": sorted(self.allowed_apps),
+            "allowed_apps": list(self._allowed_sorted),
             "duration_mode": self.duration_mode,
             "active": active,
             "state": state,
             "can_write": bool(active and self.scope != "read_only"),
-            "revoked": self.revoked,
+            "revoked": revoked,
             "revoked_reason": self.revoked_reason,
             "expired": expired,
             "remaining_sec": rem,
-            "remaining_human": (
-                "已撤销" if self.revoked else ("已过期" if expired else format_remaining_human(rem, self.duration_mode))
-            ),
+            "remaining_human": rem_human,
             "actions_executed": self.actions_executed,
             "note": self.note,
         }
 
 
-@dataclass
+@dataclass(slots=True)
 class SessionGrant:
     session_id: str
     client_name: str
@@ -178,31 +253,45 @@ class SessionGrant:
     revoked: bool = False
     actions_executed: int = 0
     note: str = ""
+    _match_apps: frozenset[str] = field(init=False, repr=False)
+    _has_wildcard: bool = field(init=False, repr=False)
+    _allowed_sorted: tuple[str, ...] = field(init=False, repr=False)
+    _ok_reason: str = field(init=False, repr=False)
+
+    def __post_init__(self) -> None:
+        self._match_apps = _expand_app_names(self.allowed_apps)
+        self._has_wildcard = "*" in self.allowed_apps
+        self._allowed_sorted = tuple(sorted(self.allowed_apps))
+        self._ok_reason = f"Authorized by session '{self.session_id}' ({self.client_name})"
 
     def is_active(self, now: float | None = None) -> bool:
-        t = time.time() if now is None else now
-        return (not self.revoked) and (t < self.expires_at)
+        if self.revoked:
+            return False
+        return (time.time() if now is None else now) < self.expires_at
 
     def covers_app(self, process_name: str) -> bool:
+        if self._has_wildcard:
+            return True
+        if not process_name:
+            return False
+        match_apps = self._match_apps
+        if process_name in match_apps:
+            return True
         norm = process_name.strip().lower()
-        if "*" in self.allowed_apps:
-            return True
-        if norm in self.allowed_apps:
-            return True
-        # Allow matching without .exe suffix (e.g. "msedge" matches "msedge.exe")
-        stem = norm[:-4] if norm.endswith(".exe") else norm
-        return stem in self.allowed_apps or f"{stem}.exe" in self.allowed_apps
+        return bool(norm) and (norm in match_apps)
 
     def to_public_dict(self) -> dict:
         now = time.time()
+        rem = self.expires_at - now
+        active = (not self.revoked) and (rem > 0.0)
         return {
             "session_id": self.session_id,
             "client_name": self.client_name,
-            "allowed_apps": sorted(self.allowed_apps),
+            "allowed_apps": list(self._allowed_sorted),
             "allow_login": self.allow_login,
-            "active": self.is_active(now),
+            "active": active,
             "revoked": self.revoked,
-            "remaining_sec": max(0, int(self.expires_at - now)),
+            "remaining_sec": 0 if rem <= 0.0 else int(rem),
             "actions_executed": self.actions_executed,
             "note": self.note,
         }
@@ -231,18 +320,21 @@ class AuthorizationManager:
         self._sessions: dict[str, SessionGrant] = {}
         self._one_time_grant: OneTimeGrant | None = None
         self._one_time_history: list[dict] = []
-        self.guarded_apps: set[str] = {
-            a.strip().lower() for a in (guarded_apps if guarded_apps is not None else DEFAULT_GUARDED_APPS)
-        }
+        if guarded_apps is None:
+            self.guarded_apps: set[str] = set(DEFAULT_GUARDED_APPS)
+            self._guarded_match: frozenset[str] = _DEFAULT_GUARDED_MATCH
+        else:
+            self.guarded_apps = {a.strip().lower() for a in guarded_apps}
+            self._guarded_match = _expand_app_names(self.guarded_apps)
 
     def is_guarded_app(self, process_name: str) -> bool:
-        norm = process_name.strip().lower()
-        if not norm:
+        if not process_name:
             return False
-        if norm in self.guarded_apps:
+        gm = self._guarded_match
+        if process_name in gm:
             return True
-        stem = norm[:-4] if norm.endswith(".exe") else norm
-        return stem in self.guarded_apps or f"{stem}.exe" in self.guarded_apps
+        norm = process_name.strip().lower()
+        return bool(norm) and (norm in gm)
 
     # ---- One-Time Authorization (Default Mode) ----
 
@@ -373,38 +465,55 @@ class AuthorizationManager:
                     "one_time_auth_revoked",
                     "One-Time Authorization was revoked — reverted to read-only mode; local user must re-authorize.",
                 )
-            if g.is_expired(t):
+            exp = g.expires_at
+            idle = g.idle_timeout_sec
+            if (exp is not None and t >= exp) or (
+                idle is not None and idle > 0 and (t - g.last_activity_at) >= idle
+            ):
                 return (
                     False,
                     "one_time_auth_expired",
                     "One-Time Authorization expired — automatically reverted to read-only mode; local user must re-authorize.",
                 )
-            if g.scope == "read_only":
+            scope = g.scope
+            if scope == "read_only":
                 return (
                     False,
                     "one_time_auth_read_only",
                     "One-Time Authorization is set to read-only mode — write operations are blocked.",
                 )
-            if g.scope == "all":
-                g.touch(t)
+            if scope == "all":
+                g.last_activity_at = t
+                g.actions_executed += 1
+                if exp is None:
+                    return (True, "one_time_auth_all", g._session_all_reason)
+                rem_f = exp - t
+                if idle is not None and idle > 0 and idle < rem_f:
+                    rem_f = float(idle)
+                rem_sec = 0 if rem_f <= 0.0 else int(rem_f)
                 return (
                     True,
                     "one_time_auth_all",
-                    f"Authorized by one-time grant '{g.grant_id}' (scope=all, remaining={format_remaining_human(g.remaining_sec(t), g.duration_mode)})",
+                    f"{g._all_reason_prefix}{format_remaining_human(rem_sec, g.duration_mode)})",
                 )
             # scope == "allowlist"
-            if process_name and g.covers_app(process_name):
-                g.touch(t)
+            if process_name and (
+                g._has_wildcard
+                or (process_name in g._match_apps)
+                or (process_name.strip().lower() in g._match_apps)
+            ):
+                g.last_activity_at = t
+                g.actions_executed += 1
                 return (
                     True,
                     "one_time_auth_allowlist",
-                    f"Authorized by one-time grant '{g.grant_id}' (allowlist includes '{process_name}')",
+                    f"{g._allow_reason_prefix}{process_name}')",
                 )
             return (
                 False,
                 "one_time_auth_not_in_allowlist",
                 f"One-Time Authorization allowlist does not include '{process_name or 'unknown'}' "
-                f"(allowed: {sorted(g.allowed_apps)})",
+                f"{g._not_in_allowlist_suffix}",
             )
 
     # ---- Legacy Tier-1 Per-App Session Grants (Strict Mode & Backward Compatibility) ----
@@ -498,19 +607,27 @@ class AuthorizationManager:
             need = "login flow" if requires_login else f"guarded app '{process_name}'"
             return (False, f"Tier-1 session authorization required for {need} (call session_open first)")
 
+        now = time.time()
         with self._lock:
             grant = self._sessions.get(session_id)
             if grant is None:
                 return (False, f"Unknown session_id '{session_id}'")
-            if not grant.is_active():
+            if grant.revoked or now >= grant.expires_at:
                 return (False, f"Session '{session_id}' has expired or been revoked")
             if requires_login and not grant.allow_login:
                 return (False, f"Session '{session_id}' does not grant login authorization (allow_login=False)")
-            if process_name and self.is_guarded_app(process_name) and not grant.covers_app(process_name):
-                return (
-                    False,
-                    f"Session '{session_id}' does not authorize app '{process_name}' "
-                    f"(allowed: {sorted(grant.allowed_apps)})",
-                )
+            if process_name:
+                gm = self._guarded_match
+                is_guarded = (process_name in gm) or (process_name.strip().lower() in gm)
+                if is_guarded and not (
+                    grant._has_wildcard
+                    or (process_name in grant._match_apps)
+                    or (process_name.strip().lower() in grant._match_apps)
+                ):
+                    return (
+                        False,
+                        f"Session '{session_id}' does not authorize app '{process_name}' "
+                        f"(allowed: {list(grant._allowed_sorted)})",
+                    )
             grant.actions_executed += 1
-            return (True, f"Authorized by session '{session_id}' ({grant.client_name})")
+            return (True, grant._ok_reason)

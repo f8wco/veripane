@@ -46,6 +46,7 @@ _STEP_DURATION_KEYS = (
     "scroll_position_result",
     "cursor_state_result",
     "keyboard_state_result",
+    "system_metrics_result",
     "form_result",
     "window_list_result",
     "monitors_result",

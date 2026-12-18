@@ -4166,3 +4166,321 @@ async def execute_read_keyboard_state(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 44th Zero-Coordinate Primitive: `read_system_metrics`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadSystemMetricsSpec:
+    expect_unlocked: bool = False
+    expect_min_idle_ms: int | None = None
+    expect_max_memory_load_pct: int | None = None
+    expect_on_ac_power: bool | None = None
+    expect_min_battery_pct: int | None = None
+
+
+@dataclass
+class ReadSystemMetricsOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "read_failed" | "denied" | "blocked_by_emergency_stop"
+    idle_ms: int | None = None
+    uptime_sec: int = 0
+    desktop_name: str = ""
+    is_desktop_locked: bool = False
+    is_remote_session: bool = False
+    on_ac_power: bool | None = None
+    has_battery: bool = False
+    battery_percent: int | None = None
+    power_saver_on: bool = False
+    memory_load_pct: int = 0
+    memory_total_mb: int = 0
+    memory_avail_mb: int = 0
+    monitor_count: int = 0
+    virtual_screen: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    primary_dpi: int = 96
+    primary_scale_pct: int = 100
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = "tier0_read"
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "idle_ms": self.idle_ms,
+            "uptime_sec": self.uptime_sec,
+            "desktop_name": self.desktop_name,
+            "is_desktop_locked": self.is_desktop_locked,
+            "is_remote_session": self.is_remote_session,
+            "on_ac_power": self.on_ac_power,
+            "has_battery": self.has_battery,
+            "battery_percent": self.battery_percent,
+            "power_saver_on": self.power_saver_on,
+            "memory_load_pct": self.memory_load_pct,
+            "memory_total_mb": self.memory_total_mb,
+            "memory_avail_mb": self.memory_avail_mb,
+            "monitor_count": self.monitor_count,
+            "virtual_screen": list(self.virtual_screen),
+            "primary_dpi": self.primary_dpi,
+            "primary_scale_pct": self.primary_scale_pct,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_SYSTEM_METRICS_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_unlocked",
+        "expect_min_idle_ms",
+        "expect_max_memory_load_pct",
+        "expect_on_ac_power",
+        "expect_min_battery_pct",
+    }
+)
+
+
+def parse_read_system_metrics_spec(raw: dict[str, Any], *, index: int = 0) -> ReadSystemMetricsSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_system_metrics":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_system_metrics'")
+    extra = sorted(set(raw.keys()) - _READ_SYSTEM_METRICS_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    unlocked = raw.get("expect_unlocked", False)
+    if not isinstance(unlocked, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_unlocked': boolean required")
+
+    min_idle = raw.get("expect_min_idle_ms")
+    if min_idle is not None:
+        if isinstance(min_idle, bool) or not isinstance(min_idle, int) or min_idle < 0 or min_idle > 86_400_000:
+            raise ValueError(f"Validation failed at '{prefix}.expect_min_idle_ms': integer in [0, 86400000] required")
+
+    max_mem = raw.get("expect_max_memory_load_pct")
+    if max_mem is not None:
+        if isinstance(max_mem, bool) or not isinstance(max_mem, int) or max_mem < 1 or max_mem > 100:
+            raise ValueError(f"Validation failed at '{prefix}.expect_max_memory_load_pct': integer in [1, 100] required")
+
+    on_ac = raw.get("expect_on_ac_power")
+    if on_ac is not None and not isinstance(on_ac, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_on_ac_power': boolean required")
+
+    min_batt = raw.get("expect_min_battery_pct")
+    if min_batt is not None:
+        if isinstance(min_batt, bool) or not isinstance(min_batt, int) or min_batt < 0 or min_batt > 100:
+            raise ValueError(f"Validation failed at '{prefix}.expect_min_battery_pct': integer in [0, 100] required")
+
+    return ReadSystemMetricsSpec(
+        expect_unlocked=unlocked,
+        expect_min_idle_ms=min_idle,
+        expect_max_memory_load_pct=max_mem,
+        expect_on_ac_power=on_ac,
+        expect_min_battery_pct=min_batt,
+    )
+
+
+def _default_native_system_metrics() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_system_metrics
+
+        return read_win32_system_metrics()
+    except Exception:
+        return None
+
+
+async def execute_read_system_metrics(
+    spec: ReadSystemMetricsSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_metrics_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadSystemMetricsOutcome:
+    """Zero-screenshot Win32 idle time, lock-screen, power, memory & DPI metrics reader with Tier-3 shield."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadSystemMetricsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_system_metrics: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+
+    # Hard-block Tier-3 foreground windows BEFORE reading live system telemetry!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadSystemMetricsOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_system_metrics blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader = native_metrics_fn if native_metrics_fn is not None else _default_native_system_metrics
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadSystemMetricsOutcome(
+            ok=False,
+            status="read_failed",
+            foreground=fg_dict,
+            error_code="system_metrics_read_failed",
+            reason=f"read_system_metrics: Win32 system metrics unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    idle_raw = raw.get("idle_ms")
+    idle_ms = int(idle_raw) if isinstance(idle_raw, int) and not isinstance(idle_raw, bool) else None
+    uptime_sec = int(raw.get("uptime_sec") or 0)
+    desk_name = str(raw.get("desktop_name") or "")
+    is_locked = bool(raw.get("is_desktop_locked", False))
+    is_rdp = bool(raw.get("is_remote_session", False))
+    on_ac = raw.get("on_ac_power") if isinstance(raw.get("on_ac_power"), bool) else None
+    has_batt = bool(raw.get("has_battery", False))
+    batt_raw = raw.get("battery_percent")
+    batt_pct = int(batt_raw) if isinstance(batt_raw, int) and not isinstance(batt_raw, bool) else None
+    saver = bool(raw.get("power_saver_on", False))
+    mem_load = int(raw.get("memory_load_pct") or 0)
+    mem_total = int(raw.get("memory_total_mb") or 0)
+    mem_avail = int(raw.get("memory_avail_mb") or 0)
+    mon_cnt = int(raw.get("monitor_count") or 0)
+    vscreen = list(raw.get("virtual_screen") or [0, 0, 0, 0])
+    dpi = int(raw.get("primary_dpi") or 96)
+    scale_pct = int(raw.get("primary_scale_pct") or 100)
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "idle_ms": idle_ms,
+        "uptime_sec": uptime_sec,
+        "desktop_name": desk_name,
+        "is_desktop_locked": is_locked,
+        "is_remote_session": is_rdp,
+        "on_ac_power": on_ac,
+        "has_battery": has_batt,
+        "battery_percent": batt_pct,
+        "power_saver_on": saver,
+        "memory_load_pct": mem_load,
+        "memory_total_mb": mem_total,
+        "memory_avail_mb": mem_avail,
+        "monitor_count": mon_cnt,
+        "virtual_screen": vscreen,
+        "primary_dpi": dpi,
+        "primary_scale_pct": scale_pct,
+        "foreground": fg_dict,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_unlocked and is_locked:
+        return ReadSystemMetricsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="system_desktop_locked",
+            reason=f"read_system_metrics: desktop is locked/secure ({desk_name or 'unavailable'}) ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_idle_ms is not None:
+        if idle_ms is None or idle_ms < spec.expect_min_idle_ms:
+            return ReadSystemMetricsOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="system_user_active",
+                reason=(
+                    f"read_system_metrics expected idle_ms >= {spec.expect_min_idle_ms}, "
+                    f"got {idle_ms} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_max_memory_load_pct is not None and mem_load > spec.expect_max_memory_load_pct:
+        return ReadSystemMetricsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="system_memory_pressure",
+            reason=(
+                f"read_system_metrics expected memory_load_pct <= {spec.expect_max_memory_load_pct}%, "
+                f"got {mem_load}% ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_on_ac_power is not None and on_ac != spec.expect_on_ac_power:
+        return ReadSystemMetricsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="system_power_mismatch",
+            reason=f"read_system_metrics expected on_ac_power={spec.expect_on_ac_power}, got {on_ac} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_battery_pct is not None and has_batt:
+        if batt_pct is None or batt_pct < spec.expect_min_battery_pct:
+            return ReadSystemMetricsOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="system_battery_low",
+                reason=(
+                    f"read_system_metrics expected battery_percent >= {spec.expect_min_battery_pct}%, "
+                    f"got {batt_pct} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadSystemMetricsOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_system_metrics: desktop={desk_name or 'unknown'} (locked={is_locked}), "
+            f"idle={idle_ms}ms, mem={mem_load}% ({mem_avail}/{mem_total}MB), ac={on_ac} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
