@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from veripane_brain.audit import iter_lines_reverse
 from veripane_brain.trace_report import _sanitize_for_trace
 
 
@@ -24,20 +25,26 @@ def load_audit_entries(
     session_id: str = "",
     tool_filter: str = "",
 ) -> list[dict[str, Any]]:
-    """Loads & filters JSONL audit entries (newest-bounded `limit`, chronological order)."""
+    """Loads & filters JSONL audit entries via O(1) reverse-chunk tail seek (chronological order)."""
     p = Path(audit_path)
     if not p.is_file():
         raise FileNotFoundError(f"Audit log file not found: {p}")
 
+    lim = max(1, min(5000, int(limit)))
     sid_want = session_id.strip()
     tool_want = tool_filter.strip().lower()
-    rows: list[dict[str, Any]] = []
-    for raw in p.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = raw.strip()
-        if not line:
+    # Exact ASCII byte prefilters avoid decoding & parsing non-matching lines!
+    sid_bytes = sid_want.encode("utf-8") if (sid_want and sid_want.isascii()) else b""
+    tool_bytes = tool_want.encode("ascii") if (tool_want and tool_want.isascii()) else b""
+
+    rev_rows: list[dict[str, Any]] = []
+    for raw_b in iter_lines_reverse(p):
+        if sid_bytes and sid_bytes not in raw_b:
+            continue
+        if tool_bytes and tool_bytes not in raw_b.lower():
             continue
         try:
-            obj = json.loads(line)
+            obj = json.loads(raw_b.decode("utf-8", errors="replace"))
         except Exception:
             continue
         if not isinstance(obj, dict):
@@ -46,10 +53,12 @@ def load_audit_entries(
             continue
         if tool_want and str(obj.get("tool") or "").strip().lower() != tool_want:
             continue
-        rows.append(obj)
+        rev_rows.append(obj)
+        if len(rev_rows) >= lim:
+            break
 
-    lim = max(1, min(5000, int(limit)))
-    return rows[-lim:]
+    rev_rows.reverse()
+    return rev_rows
 
 
 def summarize_audit_entries(entries: list[dict[str, Any]]) -> dict[str, Any]:

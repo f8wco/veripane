@@ -63,6 +63,11 @@ from veripane_brain.protocol import (
     TypeTextAction,
 )
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
+from veripane_brain.table_reader import (
+    ReadTableSpec,
+    execute_read_table,
+    parse_read_table_spec,
+)
 from veripane_brain.text_grounding import (
     ClickTextSpec,
     DragTextSpec,
@@ -526,6 +531,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "overwrite": {"type": "boolean", "default": False, "description": "Allow overwriting an existing file on mode='save' (still requires Tier-2 local confirmation)."},
                 "timeout_ms": {"type": "integer", "minimum": 500, "maximum": 15000, "default": 4000},
                 "verify_file": {"type": "boolean", "default": True, "description": "Verify the saved file exists on disk after dialog closes (mode='save')."},
+            },
+        },
+        {
+            "title": "ReadTableAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_table"},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto", "description": "Cell extraction source ('auto' enriches single-column Win32 ListViews with offline Windows OCR)."},
+                "max_rows": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
+                "row_tolerance_norm": {"type": "integer", "minimum": 2, "maximum": 50, "default": 10},
+                "filter": {"type": "string", "default": "", "description": "Optional row text/regex filter."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "include_headers": {"type": "boolean", "default": True},
+                "require_match": {"type": "boolean", "default": False},
             },
         },
     ]
@@ -2136,6 +2156,7 @@ class VeriPanePluginRuntime:
             | WindowArrangeSpec
             | ClipboardOpsSpec
             | FileDialogSpec
+            | ReadTableSpec
             | LaunchAppSpec
             | CloseWindowSpec
             | ClickTextSpec
@@ -2156,6 +2177,7 @@ class VeriPanePluginRuntime:
                 "window_arrange",
                 "clipboard_ops",
                 "file_dialog",
+                "read_table",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2181,6 +2203,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_clipboard_ops_spec(raw, index=idx))
                     elif kind_s == "file_dialog":
                         parsed_actions.append(parse_file_dialog_spec(raw, index=idx))
+                    elif kind_s == "read_table":
+                        parsed_actions.append(parse_read_table_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -2370,7 +2394,7 @@ class VeriPanePluginRuntime:
 
         batch_has_writes = any(
             not (
-                isinstance(a, (WaitUntilSpec, AssertScreenSpec, ReadTextSpec))
+                isinstance(a, (WaitUntilSpec, AssertScreenSpec, ReadTextSpec, ReadTableSpec))
                 or (isinstance(a, ClipboardOpsSpec) and a.op == "read")
             )
             for a in parsed_actions
@@ -2415,6 +2439,7 @@ class VeriPanePluginRuntime:
             WindowArrangeSpec,
             ClipboardOpsSpec,
             FileDialogSpec,
+            ReadTableSpec,
             LaunchAppSpec,
             CloseWindowSpec,
             ClickTextSpec,
@@ -3089,6 +3114,61 @@ class VeriPanePluginRuntime:
                     break
                 executed_count += 1
                 uia = None
+                continue
+
+            if isinstance(act, ReadTableSpec):
+                dispatched_count += 1
+
+                def _tbl_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                tbl_out = await execute_read_table(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_tbl_ocr,
+                )
+                if tbl_out.last_uia is not None:
+                    uia = tbl_out.last_uia
+                step_rec_tb: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": tbl_out.ok,
+                    "executed": tbl_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": tbl_out.blocked_by_emergency_stop,
+                    "tier": tbl_out.tier,
+                    "rule_id": tbl_out.rule_id,
+                    "message": tbl_out.reason,
+                    "table_result": tbl_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_table_{tbl_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_tb)
+                if not tbl_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if tbl_out.status == "denied" else "read_table"
+                    failed_tier = tbl_out.tier
+                    failed_rule_id = tbl_out.rule_id
+                    top_status = tbl_out.status
+                    top_error_code = tbl_out.error_code
+                    top_reason = tbl_out.reason
+                    if tbl_out.blocked_by_emergency_stop or tbl_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -4735,8 +4815,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 16 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 17 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

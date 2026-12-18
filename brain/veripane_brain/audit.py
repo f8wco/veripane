@@ -1,15 +1,45 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 import time
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterator
 
 _REDACT_RX = re.compile(
     r"(sk-[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{30,}|ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,})"
 )
+
+
+def iter_lines_reverse(path: Path, *, chunk_size: int = 16384) -> Iterator[bytes]:
+    """Yields raw lines (stripped of trailing CR/LF) from EOF toward BOF in O(k) disk reads.
+
+    UTF-8 safe: keeps partial line bytes in `carry` across chunk boundaries so multi-byte
+    sequences are never split mid-character.
+    """
+    with path.open("rb") as f:
+        f.seek(0, os.SEEK_END)
+        pos = f.tell()
+        if pos <= 0:
+            return
+        carry = b""
+        while pos > 0:
+            read_sz = min(chunk_size, pos)
+            pos -= read_sz
+            f.seek(pos)
+            buf = f.read(read_sz) + carry
+            parts = buf.split(b"\n")
+            carry = parts[0]
+            for raw_line in reversed(parts[1:]):
+                stripped = raw_line.rstrip(b"\r")
+                if stripped:
+                    yield stripped
+        if carry:
+            stripped = carry.rstrip(b"\r")
+            if stripped:
+                yield stripped
 
 
 def _sanitize(obj: Any) -> Any:
@@ -63,14 +93,18 @@ class AuditLogger:
 
     def recent(self, limit: int = 20) -> list[dict[str, Any]]:
         limit = max(1, min(200, limit))
+        rev_entries: list[dict[str, Any]] = []
         with self._lock:
             if not self.log_path.exists():
                 return []
-            lines = self.log_path.read_text(encoding="utf-8").splitlines()
-        out: list[dict[str, Any]] = []
-        for raw in lines[-limit:]:
-            try:
-                out.append(json.loads(raw))
-            except json.JSONDecodeError:
-                continue
-        return out
+            for raw_b in iter_lines_reverse(self.log_path):
+                try:
+                    obj = json.loads(raw_b.decode("utf-8", errors="replace"))
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(obj, dict):
+                    rev_entries.append(obj)
+                    if len(rev_entries) >= limit:
+                        break
+        rev_entries.reverse()
+        return rev_entries
