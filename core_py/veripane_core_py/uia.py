@@ -10709,3 +10709,310 @@ def read_win32_power_profile() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_power_profile failed: %s", exc)
         return None
+
+
+_CLSID_VIRTUAL_DESKTOP_MANAGER = _POWER_GUID(
+    0xAA509086,
+    0x5CA9,
+    0x4C25,
+    (ctypes.c_ubyte * 8)(0x8F, 0x95, 0x58, 0x9D, 0x3C, 0x07, 0xB4, 0x8A),
+)
+_IID_VIRTUAL_DESKTOP_MANAGER = _POWER_GUID(
+    0xA5CD92FF,
+    0x29BE,
+    0x454C,
+    (ctypes.c_ubyte * 8)(0x8D, 0x04, 0xD8, 0x28, 0x79, 0xFB, 0x3F, 0x1B),
+)
+_VDM_INTERNAL_TITLES = frozenset(
+    {
+        "program manager",
+        "windows input experience",
+        "default ime",
+        "msctfime ui",
+    }
+)
+_VDM_INTERNAL_PROCS = frozenset({"textinputhost.exe", "shellexperiencehost.exe"})
+
+
+def _read_virtual_desktop_registry_counts() -> tuple[int | None, int | None]:
+    """Reads desktop count and 0-based current index from HKCU VirtualDesktops without exposing any raw GUIDs."""
+    try:
+        import winreg
+    except Exception:
+        return (None, None)
+
+    reg_count: int | None = None
+    reg_index: int | None = None
+    ids_bytes: bytes | None = None
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\CurrentVersion\Explorer\VirtualDesktops",
+        ) as k:
+            raw_ids, _ = winreg.QueryValueEx(k, "VirtualDesktopIDs")
+            if isinstance(raw_ids, bytes) and len(raw_ids) >= 16 and len(raw_ids) % 16 == 0:
+                ids_bytes = raw_ids
+                reg_count = len(raw_ids) // 16
+                try:
+                    cur_bytes, _ = winreg.QueryValueEx(k, "CurrentVirtualDesktop")
+                    if isinstance(cur_bytes, bytes) and len(cur_bytes) == 16:
+                        for idx in range(reg_count):
+                            if ids_bytes[idx * 16 : (idx + 1) * 16] == cur_bytes:
+                                reg_index = idx
+                                break
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+    if ids_bytes is not None and reg_count is not None and reg_index is None:
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\SessionInfo",
+            ) as sk:
+                n_sub = winreg.QueryInfoKey(sk)[0]
+                for i in range(n_sub):
+                    sub = winreg.EnumKey(sk, i)
+                    try:
+                        with winreg.OpenKey(sk, sub + r"\VirtualDesktops") as vk:
+                            cur_bytes, _ = winreg.QueryValueEx(vk, "CurrentVirtualDesktop")
+                            if isinstance(cur_bytes, bytes) and len(cur_bytes) == 16:
+                                for idx in range(reg_count):
+                                    if ids_bytes[idx * 16 : (idx + 1) * 16] == cur_bytes:
+                                        reg_index = idx
+                                        break
+                        if reg_index is not None:
+                            break
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+
+    return (reg_count, reg_index)
+
+
+def read_win32_virtual_desktop() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Virtual Desktop topology & window-placement inspector.
+
+    Uses only Microsoft-signed `ole32.dll` (documented COM `IVirtualDesktopManager`), `user32.dll`,
+    `kernel32.dll`, and stdlib `winreg`. Never exposes raw desktop GUID bytes/strings or user-assigned
+    custom desktop names; GUID equality is compared strictly in-memory.
+    """
+    if not IS_WINDOWS:
+        return None
+    vdm = ctypes.c_void_p()
+    must_uninit = False
+    ole32 = None
+    try:
+        ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        ole32.CoInitializeEx.restype = ctypes.c_long
+        ole32.CoUninitialize.argtypes = []
+        ole32.CoCreateInstance.argtypes = [
+            ctypes.POINTER(_POWER_GUID),
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(_POWER_GUID),
+            ctypes.POINTER(ctypes.c_void_p),
+        ]
+        ole32.CoCreateInstance.restype = ctypes.c_long
+
+        u32.GetForegroundWindow.argtypes = []
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        u32.GetWindowTextLengthW.restype = ctypes.c_int
+        u32.GetWindowTextW.argtypes = [wintypes.HWND, ctypes.c_wchar_p, ctypes.c_int]
+        u32.GetWindowTextW.restype = ctypes.c_int
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_wchar_p,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+
+        hr_init = int(ole32.CoInitializeEx(None, 0x2))  # COINIT_APARTMENTTHREADED
+        if hr_init in (0, 1):
+            must_uninit = True
+
+        # CLSCTX_INPROC_SERVER (0x1), fallback to CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER (0x5)
+        hr_ci = int(
+            ole32.CoCreateInstance(
+                ctypes.byref(_CLSID_VIRTUAL_DESKTOP_MANAGER),
+                None,
+                0x1,
+                ctypes.byref(_IID_VIRTUAL_DESKTOP_MANAGER),
+                ctypes.byref(vdm),
+            )
+        )
+        if hr_ci < 0 or not vdm.value:
+            hr_ci = int(
+                ole32.CoCreateInstance(
+                    ctypes.byref(_CLSID_VIRTUAL_DESKTOP_MANAGER),
+                    None,
+                    0x5,
+                    ctypes.byref(_IID_VIRTUAL_DESKTOP_MANAGER),
+                    ctypes.byref(vdm),
+                )
+            )
+        com_ok = hr_ci >= 0 and bool(vdm.value)
+        fn_is_on_cur = None
+        fn_get_id = None
+        fn_release = None
+        if com_ok:
+            vt = ctypes.cast(vdm, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+            fn_release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])
+            fn_is_on_cur = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, wintypes.HWND, ctypes.POINTER(wintypes.BOOL)
+            )(vt[3])
+            fn_get_id = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, wintypes.HWND, ctypes.POINTER(_POWER_GUID)
+            )(vt[4])
+
+        fg_hwnd = int(u32.GetForegroundWindow() or 0)
+        fg_on_cur = True
+        fg_gid_bytes: bytes | None = None
+        if com_ok and fg_hwnd:
+            b_fg = wintypes.BOOL(1)
+            if fn_is_on_cur is not None and fn_is_on_cur(vdm, fg_hwnd, ctypes.byref(b_fg)) >= 0:
+                fg_on_cur = bool(b_fg.value)
+            g_fg = _POWER_GUID()
+            if fn_get_id is not None and fn_get_id(vdm, fg_hwnd, ctypes.byref(g_fg)) >= 0:
+                raw_fg = ctypes.string_at(ctypes.addressof(g_fg), ctypes.sizeof(g_fg))
+                if any(raw_fg):
+                    fg_gid_bytes = raw_fg
+
+        tbuf = ctypes.create_unicode_buffer(256)
+        pbuf = ctypes.create_unicode_buffer(512)
+        pid_out = wintypes.DWORD(0)
+        pid_cache: dict[int, str] = {}
+        distinct_ids: set[bytes] = set()
+        if fg_gid_bytes is not None:
+            distinct_ids.add(fg_gid_bytes)
+
+        on_cur_cnt = 0
+        other_cnt = 0
+        windows_meta: list[dict[str, Any]] = []
+
+        ENUM_CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _enum_cb(hwnd: int, _lp: int) -> bool:
+            nonlocal on_cur_cnt, other_cnt
+            if not u32.IsWindowVisible(hwnd):
+                return True
+            tlen = int(u32.GetWindowTextLengthW(hwnd) or 0)
+            if tlen <= 0:
+                return True
+            if tlen < 255:
+                u32.GetWindowTextW(hwnd, tbuf, tlen + 1)
+                title = tbuf.value[:tlen].strip()
+            else:
+                big = ctypes.create_unicode_buffer(tlen + 2)
+                u32.GetWindowTextW(hwnd, big, tlen + 1)
+                title = big.value[:tlen].strip()
+            if not title or title.lower() in _VDM_INTERNAL_TITLES:
+                return True
+
+            pid_out.value = 0
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_out))
+            pid_i = int(pid_out.value)
+            proc_name = pid_cache.get(pid_i)
+            if proc_name is None:
+                proc_name = ""
+                if pid_i:
+                    hproc = k32.OpenProcess(0x1000, False, pid_i)
+                    if hproc:
+                        try:
+                            psz = wintypes.DWORD(512)
+                            if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(psz)):
+                                full = pbuf.value[: psz.value]
+                                proc_name = full.replace("/", "\\").rsplit("\\", 1)[-1]
+                        finally:
+                            k32.CloseHandle(hproc)
+                pid_cache[pid_i] = proc_name
+            if proc_name.lower() in _VDM_INTERNAL_PROCS:
+                return True
+
+            win_on_cur = True
+            same_as_fg: bool | None = None
+            if com_ok:
+                b_win = wintypes.BOOL(1)
+                if fn_is_on_cur is not None and fn_is_on_cur(vdm, hwnd, ctypes.byref(b_win)) >= 0:
+                    win_on_cur = bool(b_win.value)
+                g_win = _POWER_GUID()
+                if fn_get_id is not None and fn_get_id(vdm, hwnd, ctypes.byref(g_win)) >= 0:
+                    raw_w = ctypes.string_at(ctypes.addressof(g_win), ctypes.sizeof(g_win))
+                    if any(raw_w):
+                        distinct_ids.add(raw_w)
+                        if fg_gid_bytes is not None:
+                            same_as_fg = raw_w == fg_gid_bytes
+            if win_on_cur:
+                on_cur_cnt += 1
+            else:
+                other_cnt += 1
+            if same_as_fg is None:
+                same_as_fg = win_on_cur == fg_on_cur
+
+            if len(windows_meta) < 120:
+                windows_meta.append(
+                    {
+                        "hwnd": int(hwnd),
+                        "pid": pid_i,
+                        "process_name": proc_name,
+                        "window_title": title[:160],
+                        "on_current_desktop": win_on_cur,
+                        "same_desktop_as_foreground": same_as_fg,
+                    }
+                )
+            return True
+
+        u32.EnumWindows(ENUM_CB(_enum_cb), 0)
+
+        reg_count, reg_index = _read_virtual_desktop_registry_counts()
+        observed_count = max(1, len(distinct_ids))
+        if reg_count is not None and reg_count >= 1:
+            desktop_count = max(reg_count, observed_count)
+            current_index = reg_index if (reg_index is not None and 0 <= reg_index < desktop_count) else 0
+        else:
+            desktop_count = observed_count
+            current_index = 0
+
+        return {
+            "desktop_count": desktop_count,
+            "current_desktop_index": current_index,
+            "multi_desktop_active": desktop_count > 1,
+            "foreground_hwnd": fg_hwnd,
+            "foreground_on_current_desktop": fg_on_cur,
+            "visible_windows_on_current_desktop": on_cur_cnt,
+            "visible_windows_on_other_desktops": other_cnt,
+            "com_available": com_ok,
+            "windows": windows_meta,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_virtual_desktop failed: %s", exc)
+        return None
+    finally:
+        if vdm.value:
+            try:
+                vt = ctypes.cast(vdm, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+                ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])(vdm)
+            except Exception:
+                pass
+        if must_uninit and ole32 is not None:
+            try:
+                ole32.CoUninitialize()
+            except Exception:
+                pass

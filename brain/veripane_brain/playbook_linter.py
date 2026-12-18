@@ -62,6 +62,7 @@ from veripane_brain.control_state import (
     parse_read_text_selection_spec,
     parse_read_tooltip_spec,
     parse_read_tray_icons_spec,
+    parse_read_virtual_desktop_spec,
     parse_read_window_state_spec,
     parse_read_window_zorder_spec,
 )
@@ -152,6 +153,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_screen_orientation": parse_read_screen_orientation_spec,
     "read_window_zorder": parse_read_window_zorder_spec,
     "read_power_profile": parse_read_power_profile_spec,
+    "read_virtual_desktop": parse_read_virtual_desktop_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,

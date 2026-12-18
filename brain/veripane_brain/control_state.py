@@ -9564,3 +9564,403 @@ async def execute_read_power_profile(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 59th Zero-Coordinate Semantic Primitive: `kind: "read_virtual_desktop"`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadVirtualDesktopSpec:
+    """Zero-screenshot, zero-PII Windows Virtual Desktop topology & window-placement reader."""
+
+    target_process: str = ""
+    target_title: str = ""
+    expect_min_desktop_count: int | None = None
+    expect_max_desktop_count: int | None = None
+    expect_current_desktop_index: int | None = None
+    expect_multi_desktop_active: bool | None = None
+    expect_foreground_on_current_desktop: bool | None = None
+    expect_target_on_current_desktop: bool | None = None
+    expect_max_other_desktop_windows: int | None = None
+
+
+@dataclass
+class ReadVirtualDesktopOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    desktop_count: int = 0
+    current_desktop_index: int = 0
+    multi_desktop_active: bool = False
+    foreground_on_current_desktop: bool = False
+    visible_windows_on_current_desktop: int = 0
+    visible_windows_on_other_desktops: int = 0
+    target_found: bool | None = None
+    target_on_current_desktop: bool | None = None
+    target_same_desktop_as_foreground: bool | None = None
+    target_hwnd: int | None = None
+    target_process: str = ""
+    com_available: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "desktop_count": self.desktop_count,
+            "current_desktop_index": self.current_desktop_index,
+            "multi_desktop_active": self.multi_desktop_active,
+            "foreground_on_current_desktop": self.foreground_on_current_desktop,
+            "visible_windows_on_current_desktop": self.visible_windows_on_current_desktop,
+            "visible_windows_on_other_desktops": self.visible_windows_on_other_desktops,
+            "target_found": self.target_found,
+            "target_on_current_desktop": self.target_on_current_desktop,
+            "target_same_desktop_as_foreground": self.target_same_desktop_as_foreground,
+            "target_hwnd": self.target_hwnd,
+            "target_process": self.target_process,
+            "com_available": self.com_available,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_VIRTUAL_DESKTOP_ALLOWED = frozenset(
+    {
+        "kind",
+        "target_process",
+        "target_title",
+        "expect_min_desktop_count",
+        "expect_max_desktop_count",
+        "expect_current_desktop_index",
+        "expect_multi_desktop_active",
+        "expect_foreground_on_current_desktop",
+        "expect_target_on_current_desktop",
+        "expect_max_other_desktop_windows",
+    }
+)
+
+
+def parse_read_virtual_desktop_spec(raw: dict[str, Any], *, index: int = 0) -> ReadVirtualDesktopSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if raw.get("kind") != "read_virtual_desktop":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_virtual_desktop'")
+    extra = sorted(set(raw.keys()) - _READ_VIRTUAL_DESKTOP_ALLOWED)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _opt_str(key: str, max_len: int) -> str:
+        v = raw.get(key, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{key}': string required")
+        s = v.strip()
+        if len(s) > max_len:
+            raise ValueError(f"Validation failed at '{prefix}.{key}': max length {max_len} exceeded")
+        return s
+
+    def _opt_int(key: str, lo: int, hi: int) -> int | None:
+        v = raw.get(key)
+        if v is None:
+            return None
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
+        return int(v)
+
+    opt_bools: dict[str, bool | None] = {}
+    for bk in (
+        "expect_multi_desktop_active",
+        "expect_foreground_on_current_desktop",
+        "expect_target_on_current_desktop",
+    ):
+        bv = raw.get(bk)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
+        opt_bools[bk] = bv
+
+    t_proc = _opt_str("target_process", 120)
+    t_title = _opt_str("target_title", 160)
+    if opt_bools["expect_target_on_current_desktop"] is not None and not (t_proc or t_title):
+        raise ValueError(
+            f"Validation failed at '{prefix}.expect_target_on_current_desktop': "
+            "requires 'target_process' or 'target_title'"
+        )
+
+    min_d = _opt_int("expect_min_desktop_count", 1, 64)
+    max_d = _opt_int("expect_max_desktop_count", 1, 64)
+    if min_d is not None and max_d is not None and min_d > max_d:
+        raise ValueError(
+            f"Validation failed at '{prefix}': expect_min_desktop_count ({min_d}) > expect_max_desktop_count ({max_d})"
+        )
+
+    return ReadVirtualDesktopSpec(
+        target_process=t_proc,
+        target_title=t_title,
+        expect_min_desktop_count=min_d,
+        expect_max_desktop_count=max_d,
+        expect_current_desktop_index=_opt_int("expect_current_desktop_index", 0, 63),
+        expect_multi_desktop_active=opt_bools["expect_multi_desktop_active"],
+        expect_foreground_on_current_desktop=opt_bools["expect_foreground_on_current_desktop"],
+        expect_target_on_current_desktop=opt_bools["expect_target_on_current_desktop"],
+        expect_max_other_desktop_windows=_opt_int("expect_max_other_desktop_windows", 0, 500),
+    )
+
+
+def _default_native_virtual_desktop() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_virtual_desktop
+
+        return read_win32_virtual_desktop()
+    except Exception:
+        return None
+
+
+async def execute_read_virtual_desktop(
+    spec: ReadVirtualDesktopSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_virtual_desktop_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadVirtualDesktopOutcome:
+    """Zero-screenshot, zero-PII Windows Virtual Desktop topology & window-placement reader."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadVirtualDesktopOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_virtual_desktop: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadVirtualDesktopOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_virtual_desktop blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_virtual_desktop_fn
+        if native_virtual_desktop_fn is not None
+        else _default_native_virtual_desktop
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadVirtualDesktopOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="virtual_desktop_unavailable",
+            reason=f"read_virtual_desktop: Windows Virtual Desktop manager unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    d_count = max(1, int(raw.get("desktop_count") or 1))
+    d_idx = max(0, min(d_count - 1, int(raw.get("current_desktop_index") or 0)))
+    multi = bool(raw.get("multi_desktop_active", d_count > 1))
+    fg_on_cur = bool(raw.get("foreground_on_current_desktop", True))
+    on_cur_cnt = max(0, int(raw.get("visible_windows_on_current_desktop") or 0))
+    other_cnt = max(0, int(raw.get("visible_windows_on_other_desktops") or 0))
+    com_ok = bool(raw.get("com_available", False))
+
+    want_target = bool(spec.target_process or spec.target_title)
+    target_found: bool | None = None
+    target_on_cur: bool | None = None
+    target_same_fg: bool | None = None
+    target_hwnd: int | None = None
+    target_proc_out = ""
+
+    if want_target:
+        target_found = False
+        tp_low = spec.target_process.lower()
+        tp_stem = tp_low[:-4] if tp_low.endswith(".exe") else tp_low
+        tt_low = spec.target_title.lower()
+        raw_wins = raw.get("windows") if isinstance(raw.get("windows"), list) else []
+        for w in raw_wins:
+            if not isinstance(w, dict):
+                continue
+            wp = str(w.get("process_name") or "")
+            wt = str(w.get("window_title") or "")
+            wp_low = wp.lower()
+            wp_stem = wp_low[:-4] if wp_low.endswith(".exe") else wp_low
+            # Never match or leak Tier-3 privacy windows (password managers, banking, UAC, etc.)
+            w_fg = ForegroundWindowInfo(
+                hwnd=int(w.get("hwnd") or 0),
+                pid=int(w.get("pid") or 0),
+                process_name=wp,
+                window_title=wt,
+            )
+            w_dec = gatekeeper._check_never_touch(
+                action=ClickAction(x=500, y=500),
+                foreground=w_fg,
+                matched_uia=None,
+                target_text="",
+                screen_uia=None,
+            )
+            if w_dec is not None and w_dec.verdict == GateVerdict.DENY:
+                continue
+            if tp_low and wp_low != tp_low and wp_stem != tp_stem and tp_low not in wp_low:
+                continue
+            if tt_low and tt_low not in wt.lower():
+                continue
+            target_found = True
+            target_on_cur = bool(w.get("on_current_desktop", False))
+            target_same_fg = (
+                bool(w.get("same_desktop_as_foreground"))
+                if w.get("same_desktop_as_foreground") is not None
+                else (target_on_cur == fg_on_cur)
+            )
+            target_hwnd = int(w.get("hwnd") or 0)
+            target_proc_out = wp
+            break
+
+    elapsed = _ms()
+    common: dict[str, Any] = {
+        "desktop_count": d_count,
+        "current_desktop_index": d_idx,
+        "multi_desktop_active": multi,
+        "foreground_on_current_desktop": fg_on_cur,
+        "visible_windows_on_current_desktop": on_cur_cnt,
+        "visible_windows_on_other_desktops": other_cnt,
+        "target_found": target_found,
+        "target_on_current_desktop": target_on_cur,
+        "target_same_desktop_as_foreground": target_same_fg,
+        "target_hwnd": target_hwnd,
+        "target_process": target_proc_out,
+        "com_available": com_ok,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_min_desktop_count is not None and d_count < spec.expect_min_desktop_count:
+        return ReadVirtualDesktopOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="virtual_desktop_count_below_min",
+            reason=f"read_virtual_desktop expected desktop_count >= {spec.expect_min_desktop_count}, got {d_count} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_max_desktop_count is not None and d_count > spec.expect_max_desktop_count:
+        return ReadVirtualDesktopOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="virtual_desktop_count_above_max",
+            reason=f"read_virtual_desktop expected desktop_count <= {spec.expect_max_desktop_count}, got {d_count} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_current_desktop_index is not None and d_idx != spec.expect_current_desktop_index:
+        return ReadVirtualDesktopOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="virtual_desktop_index_mismatch",
+            reason=f"read_virtual_desktop expected current_desktop_index={spec.expect_current_desktop_index}, got {d_idx} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_multi_desktop_active is not None and multi != spec.expect_multi_desktop_active:
+        return ReadVirtualDesktopOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="virtual_desktop_multi_mismatch",
+            reason=f"read_virtual_desktop expected multi_desktop_active={spec.expect_multi_desktop_active}, got {multi} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if (
+        spec.expect_foreground_on_current_desktop is not None
+        and fg_on_cur != spec.expect_foreground_on_current_desktop
+    ):
+        return ReadVirtualDesktopOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="virtual_desktop_foreground_mismatch",
+            reason=f"read_virtual_desktop expected foreground_on_current_desktop={spec.expect_foreground_on_current_desktop}, got {fg_on_cur} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_target_on_current_desktop is not None:
+        if not target_found:
+            return ReadVirtualDesktopOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="virtual_desktop_target_not_found",
+                reason=f"read_virtual_desktop: target window not found ({elapsed:.2f} ms)",
+                **common,
+            )
+        if target_on_cur != spec.expect_target_on_current_desktop:
+            return ReadVirtualDesktopOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="virtual_desktop_target_mismatch",
+                reason=f"read_virtual_desktop expected target_on_current_desktop={spec.expect_target_on_current_desktop}, got {target_on_cur} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    if (
+        spec.expect_max_other_desktop_windows is not None
+        and other_cnt > spec.expect_max_other_desktop_windows
+    ):
+        return ReadVirtualDesktopOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="virtual_desktop_other_windows_exceeded",
+            reason=f"read_virtual_desktop expected visible_windows_on_other_desktops <= {spec.expect_max_other_desktop_windows}, got {other_cnt} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    tgt_desc = (
+        f", target_found={target_found} (on_current={target_on_cur})"
+        if want_target
+        else ""
+    )
+    return ReadVirtualDesktopOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_virtual_desktop: desktop {d_idx + 1}/{d_count} (multi={multi}), "
+            f"fg_on_current={fg_on_cur}, windows={on_cur_cnt} cur / {other_cnt} other"
+            f"{tgt_desc} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

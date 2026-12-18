@@ -49,6 +49,8 @@ _IMAGE_LOCK_MODE_READ = 1
 _IMAGE_LOCK_MODE_USER_INPUT_BUF = 4
 _INTERPOLATION_MODE_BILINEAR = 3
 _PIXEL_OFFSET_MODE_HALF = 4
+_DECODE_SWAP_TLS = threading.local()
+_SWAP_STRIP_ROWS = 64
 
 
 class _GUID(ctypes.Structure):
@@ -374,7 +376,7 @@ def _encode_png_pure_python(rgb: np.ndarray) -> bytes:
     padded[:, 1:] = arr.reshape(h, row_bytes)
 
     def _chunk(tag: bytes, data: bytes) -> bytes:
-        crc = zlib.crc32(tag + data) & 0xFFFFFFFF
+        crc = zlib.crc32(data, zlib.crc32(tag)) & 0xFFFFFFFF
         return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", crc)
 
     ihdr = struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)
@@ -460,6 +462,16 @@ def _encode_gdiplus(rgb: Any, *, fmt: str, quality: int = 80) -> bytes:
         _release_com(stream)
 
 
+def _get_swap_strip(rows: int, width: int) -> np.ndarray:
+    """Thread-local L2-cache-resident scratch buffer for in-place BGR->RGB channel swap."""
+    need = rows * width
+    buf = getattr(_DECODE_SWAP_TLS, "buf", None)
+    if buf is None or buf.size < need:
+        buf = np.empty(max(need, _SWAP_STRIP_ROWS * 2560), dtype=np.uint8)
+        _DECODE_SWAP_TLS.buf = buf
+    return buf[:need].reshape((rows, width))
+
+
 def _decode_gdiplus(raw_bytes: bytes) -> np.ndarray:
     if not raw_bytes or len(raw_bytes) < 8:
         raise ValueError("Empty or truncated image bytes")
@@ -496,31 +508,51 @@ def _decode_gdiplus(raw_bytes: bytes) -> np.ndarray:
         if wi == 0 or hi == 0:
             raise ValueError("Decoded image has zero dimension")
 
-        # Zero-copy decode straight into pre-allocated contiguous NumPy BGRA buffer via UserInputBuf!
-        bgra = np.empty((hi, wi, 4), dtype=np.uint8)
+        row_bytes = wi * 3
+        stride = (row_bytes + 3) & ~3
+        if stride == row_bytes:
+            out: np.ndarray | None = np.empty((hi, wi, 3), dtype=np.uint8)
+            buf = out
+        else:
+            buf = np.empty((hi, stride), dtype=np.uint8)
+            out = None
+
         bdata = _BitmapData()
         bdata.Width = wi
         bdata.Height = hi
-        bdata.Stride = wi * 4
-        bdata.PixelFormat = _PIXEL_FORMAT_32BPP_ARGB
-        bdata.Scan0 = bgra.ctypes.data
+        bdata.Stride = stride
+        bdata.PixelFormat = _PIXEL_FORMAT_24BPP_RGB
+        bdata.Scan0 = buf.ctypes.data
         rc = _RectI(0, 0, wi, hi)
         st_lock = _gdiplus.GdipBitmapLockBits(
             bmp,
             ctypes.byref(rc),
             _IMAGE_LOCK_MODE_READ | _IMAGE_LOCK_MODE_USER_INPUT_BUF,
-            _PIXEL_FORMAT_32BPP_ARGB,
+            _PIXEL_FORMAT_24BPP_RGB,
             ctypes.byref(bdata),
         )
         if st_lock != 0:
             raise ValueError(f"GdipBitmapLockBits failed (status={st_lock})")
         _gdiplus.GdipBitmapUnlockBits(bmp, ctypes.byref(bdata))
-        # Positive-stride 3-plane BGRA->RGB copy (~2.37x faster than negative-stride bgra[:, :, 2::-1])
-        rgb = np.empty((hi, wi, 3), dtype=np.uint8)
-        rgb[:, :, 0] = bgra[:, :, 2]
-        rgb[:, :, 1] = bgra[:, :, 1]
-        rgb[:, :, 2] = bgra[:, :, 0]
-        return rgb
+
+        if out is None:
+            bgr = buf[:, :row_bytes].reshape((hi, wi, 3))
+            rgb = np.empty((hi, wi, 3), dtype=np.uint8)
+            rgb[:, :, 0] = bgr[:, :, 2]
+            rgb[:, :, 1] = bgr[:, :, 1]
+            rgb[:, :, 2] = bgr[:, :, 0]
+            return rgb
+
+        # Single-allocation in-place L2-cache-tiled B<->R swap (G stays untouched in-place; 57% less RAM vs 32bpp+copy!)
+        strip_rows = min(_SWAP_STRIP_ROWS, hi)
+        strip = _get_swap_strip(strip_rows, wi)
+        for y0 in range(0, hi, strip_rows):
+            y1 = min(hi, y0 + strip_rows)
+            s = strip[: y1 - y0]
+            np.copyto(s, out[y0:y1, :, 0])
+            out[y0:y1, :, 0] = out[y0:y1, :, 2]
+            out[y0:y1, :, 2] = s
+        return out
     finally:
         if bmp.value:
             _gdiplus.GdipDisposeImage(bmp)
@@ -689,16 +721,46 @@ def draw_thick_line(
     color: tuple[int, int, int],
     width: int = 5,
 ) -> None:
-    """In-place thick line helper for SAC-safe synthetic canvas generation."""
+    """Bit-exact scanline-span thick line helper for SAC-safe synthetic canvas generation."""
     h, w, _ = arr.shape
+    r = max(1, width // 2)
+    if x1 == x2 or y1 == y2:
+        lx = max(0, min(w, int(min(x1, x2)) - r))
+        rx = max(0, min(w, int(max(x1, x2)) + r + 1))
+        ty = max(0, min(h, int(min(y1, y2)) - r))
+        by = max(0, min(h, int(max(y1, y2)) + r + 1))
+        if rx > lx and by > ty:
+            arr[ty:by, lx:rx] = color
+        return
     steps = max(2, int(max(abs(x2 - x1), abs(y2 - y1)) * 2))
     xs = np.rint(np.linspace(x1, x2, steps)).astype(np.int32)
     ys = np.rint(np.linspace(y1, y2, steps)).astype(np.int32)
-    r = max(1, width // 2)
-    for x, y in zip(xs, ys):
-        lx = max(0, int(x) - r)
-        rx = min(w, int(x) + r + 1)
-        ty = max(0, int(y) - r)
-        by = min(h, int(y) + r + 1)
-        if rx > lx and by > ty:
-            arr[ty:by, lx:rx] = color
+    cy_lo = int(ys.min())
+    cy_hi = int(ys.max())
+    y_lo = max(0, cy_lo - r)
+    y_hi = min(h, cy_hi + r + 1)
+    if y_hi <= y_lo:
+        return
+    ny = cy_hi - cy_lo + 1
+    c_min = np.full(ny, 1_000_000_000, dtype=np.int32)
+    c_max = np.full(ny, -1_000_000_000, dtype=np.int32)
+    y_idx = ys - cy_lo
+    np.minimum.at(c_min, y_idx, xs)
+    np.maximum.at(c_max, y_idx, xs)
+    out_n = y_hi - y_lo
+    out_min = np.full(out_n, w, dtype=np.int32)
+    out_max = np.full(out_n, -1, dtype=np.int32)
+    for dy in range(-r, r + 1):
+        shift = cy_lo + dy - y_lo
+        src_s = max(0, -shift)
+        dst_s = max(0, shift)
+        cnt = min(ny - src_s, out_n - dst_s)
+        if cnt > 0:
+            np.minimum(out_min[dst_s : dst_s + cnt], c_min[src_s : src_s + cnt] - r, out=out_min[dst_s : dst_s + cnt])
+            np.maximum(out_max[dst_s : dst_s + cnt], c_max[src_s : src_s + cnt] + r + 1, out=out_max[dst_s : dst_s + cnt])
+    np.clip(out_min, 0, w, out=out_min)
+    np.clip(out_max, 0, w, out=out_max)
+    c_arr = np.asarray(color, dtype=arr.dtype)
+    for idx, (lx, rx) in enumerate(zip(out_min.tolist(), out_max.tolist())):
+        if rx > lx:
+            arr[y_lo + idx, lx:rx] = c_arr
