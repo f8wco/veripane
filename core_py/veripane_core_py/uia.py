@@ -1036,6 +1036,244 @@ _POPUP_MENU_CLASSES = frozenset(
 )
 
 
+_UIA_PATTERN_RANGE_VALUE = 10003
+_UIA_PROP_CONTROL_TYPE = 30003
+
+
+class _COM_GUID(ctypes.Structure):
+    _fields_ = [
+        ("Data1", ctypes.c_ulong),
+        ("Data2", ctypes.c_ushort),
+        ("Data3", ctypes.c_ushort),
+        ("Data4", ctypes.c_ubyte * 8),
+    ]
+
+
+_IID_RANGE_VALUE_PATTERN = _COM_GUID(
+    0x59213F4F,
+    0x7346,
+    0x49E5,
+    (ctypes.c_ubyte * 8)(0xB1, 0x20, 0x80, 0x55, 0x59, 0x87, 0xA1, 0x48),
+)
+
+
+def set_com_uia_slider_value(
+    hwnd: int,
+    *,
+    target: str = "",
+    value: float | None = None,
+    percent: float | None = None,
+    match_mode: str = "contains",
+    compiled_regex: Any = None,
+    index: int = 0,
+    tolerance: float = 0.01,
+    clamp: bool = True,
+    dry_run: bool = False,
+) -> dict[str, Any] | None:
+    """Losslessly reads and sets a native Windows Slider via COM UIA `IUIAutomationRangeValuePattern`.
+
+    Returns `None` if no matching Slider with `RangeValuePattern` exists on `hwnd`, allowing callers
+    to fall back cleanly to geometry-calibrated track clicks.
+    """
+    if not IS_WINDOWS or int(hwnd) <= 0 or oleaut32 is None:
+        return None
+    ctx = _get_thread_uia()
+    if not ctx.ready or ctx._fn_elem_from_hwnd_cache is None:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:200]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    def _match_str(cand: str, needle: str) -> bool:
+        if not needle:
+            return True
+        c = cand.strip()
+        if not c:
+            return False
+        if match_mode == "regex":
+            return bool(compiled_regex is not None and compiled_regex.search(c))
+        if match_mode == "exact":
+            return c.lower() == needle.lower()
+        return needle.lower() in c.lower()
+
+    try:
+        root = ctypes.c_void_p()
+        if ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(root)) < 0 or not root.value:
+            return None
+        ctx._bind_elem_fns(root)
+        to_release.append(root)
+
+        fn_find_all = _bind_vfn(root, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)])
+        fn_cpc = _bind_vfn(ctx.uia, 23, ctypes.c_long, [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)])
+
+        var = _COM_VARIANT()
+        var.vt = 3  # VT_I4
+        var.lVal = 50015  # UIA_SliderControlTypeId
+        cond = ctypes.c_void_p()
+        if fn_cpc(ctx.uia, _UIA_PROP_CONTROL_TYPE, var, ctypes.byref(cond)) < 0 or not cond.value:
+            return None
+        to_release.append(cond)
+
+        arr = ctypes.c_void_p()
+        if fn_find_all(root, _TREE_SCOPE_DESCENDANTS, cond, ctypes.byref(arr)) < 0 or not arr.value:
+            return None
+        to_release.append(arr)
+
+        fn_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+        fn_get = _bind_vfn(arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+        ln = ctypes.c_int(0)
+        if fn_len(arr, ctypes.byref(ln)) < 0 or ln.value <= 0:
+            return None
+
+        matched_els: list[tuple[ctypes.c_void_p, str, str]] = []
+        for i in range(min(int(ln.value), 60)):
+            el = ctypes.c_void_p()
+            if fn_get(arr, i, ctypes.byref(el)) < 0 or not el.value:
+                continue
+            to_release.append(el)
+            fn_name = _bind_vfn(el, 23, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            fn_aid = _bind_vfn(el, 29, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            nm = _read_cur_bstr(fn_name, el)
+            aid = _read_cur_bstr(fn_aid, el)
+            if _match_str(nm, target) or _match_str(aid, target):
+                matched_els.append((el, nm, aid))
+
+        if not matched_els or index >= len(matched_els):
+            return None
+
+        el, nm, aid = matched_els[index]
+        fn_get_pat = _bind_vfn(
+            el, 14, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        )
+        pat = ctypes.c_void_p()
+        if fn_get_pat(el, _UIA_PATTERN_RANGE_VALUE, ctypes.byref(_IID_RANGE_VALUE_PATTERN), ctypes.byref(pat)) < 0 or not pat.value:
+            return None
+        to_release.append(pat)
+
+        fn_set = _bind_vfn(pat, 3, ctypes.c_long, [ctypes.c_double])
+        fn_val = _bind_vfn(pat, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+        fn_ro = _bind_vfn(pat, 5, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_max = _bind_vfn(pat, 6, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+        fn_min = _bind_vfn(pat, 7, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)])
+
+        v0 = ctypes.c_double(0.0)
+        vmin = ctypes.c_double(0.0)
+        vmax = ctypes.c_double(100.0)
+        vro = wintypes.BOOL(0)
+        fn_val(pat, ctypes.byref(v0))
+        fn_min(pat, ctypes.byref(vmin))
+        fn_max(pat, ctypes.byref(vmax))
+        fn_ro(pat, ctypes.byref(vro))
+
+        lo = float(vmin.value)
+        hi = float(vmax.value)
+        cur = float(v0.value)
+
+        if percent is not None:
+            desired = lo + (hi - lo) * (float(percent) / 100.0)
+        elif value is not None:
+            desired = float(value)
+        else:
+            return None
+
+        if desired < lo or desired > hi:
+            if not clamp:
+                return {
+                    "ok": False,
+                    "status": "out_of_range",
+                    "method": "com_uia_range_value",
+                    "name": nm or aid,
+                    "automation_id": aid,
+                    "before_value": round(cur, 4),
+                    "target_value": round(desired, 4),
+                    "after_value": round(cur, 4),
+                    "minimum": round(lo, 4),
+                    "maximum": round(hi, 4),
+                    "changed": False,
+                }
+            desired = max(lo, min(hi, desired))
+
+        if bool(vro.value):
+            return {
+                "ok": False,
+                "status": "slider_read_only",
+                "method": "com_uia_range_value",
+                "name": nm or aid,
+                "automation_id": aid,
+                "before_value": round(cur, 4),
+                "target_value": round(desired, 4),
+                "after_value": round(cur, 4),
+                "minimum": round(lo, 4),
+                "maximum": round(hi, 4),
+                "changed": False,
+            }
+
+        if abs(cur - desired) <= float(tolerance):
+            return {
+                "ok": True,
+                "status": "already_at_value",
+                "method": "com_uia_range_value",
+                "name": nm or aid,
+                "automation_id": aid,
+                "before_value": round(cur, 4),
+                "target_value": round(desired, 4),
+                "after_value": round(cur, 4),
+                "minimum": round(lo, 4),
+                "maximum": round(hi, 4),
+                "changed": False,
+            }
+
+        if dry_run:
+            return {
+                "ok": True,
+                "status": "dry_run",
+                "method": "com_uia_range_value",
+                "name": nm or aid,
+                "automation_id": aid,
+                "before_value": round(cur, 4),
+                "target_value": round(desired, 4),
+                "after_value": round(cur, 4),
+                "minimum": round(lo, 4),
+                "maximum": round(hi, 4),
+                "changed": False,
+            }
+
+        hr_set = fn_set(pat, float(desired))
+        if hr_set < 0:
+            return None
+        v1 = ctypes.c_double(cur)
+        fn_val(pat, ctypes.byref(v1))
+        after = float(v1.value)
+        return {
+            "ok": True,
+            "status": "set",
+            "method": "com_uia_range_value",
+            "name": nm or aid,
+            "automation_id": aid,
+            "before_value": round(cur, 4),
+            "target_value": round(desired, 4),
+            "after_value": round(after, 4),
+            "minimum": round(lo, 4),
+            "maximum": round(hi, 4),
+            "changed": True,
+        }
+    except Exception as exc:
+        logger.debug("set_com_uia_slider_value failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
 def query_popup_menu_elements(
     monitor: MonitorInfo,
     *,

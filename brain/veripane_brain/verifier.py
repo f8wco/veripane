@@ -373,15 +373,19 @@ def analyze_frame_change(
         and a_raw.ndim == 3
         and b_raw.shape[2] == 4
         and a_raw.shape[2] == 4
-        and b_raw.flags.c_contiguous
-        and a_raw.flags.c_contiguous
+        and b_raw.strides[2] == 1
+        and b_raw.strides[1] == 4
+        and a_raw.strides[2] == 1
+        and a_raw.strides[1] == 4
+        and (b_raw.ctypes.data & 3) == 0
+        and (a_raw.ctypes.data & 3) == 0
     )
     b = b_raw[:, :, :3] if b_raw.shape[2] == 4 else b_raw
     a = a_raw[:, :, :3] if a_raw.shape[2] == 4 else a_raw
 
     if identical_b64:
         if is_u32_bgra:
-            bu = b_raw.view(np.uint32).reshape(b_raw.shape[:2])
+            bu = b_raw.view(np.uint32)[:, :, 0]
             white_ratio = float(
                 np.count_nonzero((bu & np.uint32(0x00F0F0F0)) == np.uint32(0x00F0F0F0)) / max(1, bu.size)
             )
@@ -397,18 +401,24 @@ def analyze_frame_change(
 
     total_px = max(1, b.shape[0] * b.shape[1])
     changed_mask: np.ndarray | None = None
+    _u32_white_mask = np.uint32(0x00F0F0F0)
 
     if is_u32_bgra:
-        # Bit-exact 32-bit SIMD white detection (v >= 240 iff (v & 0xF0) == 0xF0 for uint8!)
-        # + sparse uint32 inequality prefilter (equal BGRA pixels can never exceed pixel_tol!)
-        bu = b_raw.view(np.uint32).reshape(b_raw.shape[:2])
-        au = a_raw.view(np.uint32).reshape(a_raw.shape[:2])
-        before_white = (bu & np.uint32(0x00F0F0F0)) == np.uint32(0x00F0F0F0)
-        after_white = (au & np.uint32(0x00F0F0F0)) == np.uint32(0x00F0F0F0)
+        # Zero-copy 32-bit SIMD white detection & sparse diff (works on BOTH full frames AND sliced ROIs!).
+        # Mathematically exact: pixels with `au == bu` have identical whiteness, so localized edits
+        # skip scanning unchanged pixels for `after_white` and `lost_white`.
+        bu = b_raw.view(np.uint32)[:, :, 0]
+        au = a_raw.view(np.uint32)[:, :, 0]
+        before_white = (bu & _u32_white_mask) == _u32_white_mask
+        before_white_cnt = int(np.count_nonzero(before_white))
+        before_white_ratio = float(before_white_cnt / total_px)
+
         neq = au != bu
         neq_cnt = int(np.count_nonzero(neq))
         if neq_cnt == 0:
             changed_count = 0
+            after_white_cnt = before_white_cnt
+            lost_white_cnt = 0
         elif neq_cnt < (total_px // 3):
             av = a[neq]
             bv = b[neq]
@@ -421,7 +431,17 @@ def analyze_frame_change(
             if changed_count / total_px > 0.05:
                 changed_mask = np.zeros(b.shape[:2], dtype=np.bool_)
                 changed_mask[neq] = cm_sub
+            bw_neq = before_white[neq]
+            aw_neq = (au[neq] & _u32_white_mask) == _u32_white_mask
+            lost_white_cnt = int(np.count_nonzero(bw_neq & (~aw_neq)))
+            gained_white_cnt = int(np.count_nonzero((~bw_neq) & aw_neq))
+            after_white_cnt = before_white_cnt - lost_white_cnt + gained_white_cnt
         else:
+            after_white = (au & _u32_white_mask) == _u32_white_mask
+            after_white_cnt = int(np.count_nonzero(after_white))
+            lost_white_cnt = (
+                int(np.count_nonzero(before_white & (~after_white))) if before_white_ratio >= 0.25 else 0
+            )
             a0, a1, a2 = a[:, :, 0], a[:, :, 1], a[:, :, 2]
             b0, b1, b2 = b[:, :, 0], b[:, :, 1], b[:, :, 2]
             changed_mask = (
@@ -430,6 +450,11 @@ def analyze_frame_change(
                 | ((np.maximum(a2, b2) - np.minimum(a2, b2)) > pixel_tol)
             )
             changed_count = int(np.count_nonzero(changed_mask))
+
+        after_white_ratio = float(after_white_cnt / total_px)
+        white_loss_ratio = (
+            float(lost_white_cnt / max(1, before_white_cnt)) if before_white_ratio >= 0.25 else 0.0
+        )
     else:
         # Fast per-channel uint8 abs-diff fallback for 3-channel RGB arrays
         a0, a1, a2 = a[:, :, 0], a[:, :, 1], a[:, :, 2]
@@ -442,17 +467,16 @@ def analyze_frame_change(
         changed_count = int(np.count_nonzero(changed_mask))
         before_white = (b0 >= 240) & (b1 >= 240) & (b2 >= 240)
         after_white = (a0 >= 240) & (a1 >= 240) & (a2 >= 240)
+        before_white_cnt = int(np.count_nonzero(before_white))
+        before_white_ratio = float(before_white_cnt / total_px)
+        after_white_ratio = float(np.count_nonzero(after_white) / total_px)
+        if before_white_ratio >= 0.25:
+            lost_white = before_white & (~after_white)
+            white_loss_ratio = float(np.count_nonzero(lost_white) / max(1, before_white_cnt))
+        else:
+            white_loss_ratio = 0.0
 
     changed_ratio = float(changed_count / total_px)
-    before_white_cnt = int(np.count_nonzero(before_white))
-    before_white_ratio = float(before_white_cnt / total_px)
-    after_white_ratio = float(np.count_nonzero(after_white) / total_px)
-
-    if before_white_ratio >= 0.25:
-        lost_white = before_white & (~after_white)
-        white_loss_ratio = float(np.count_nonzero(lost_white) / max(1, before_white_cnt))
-    else:
-        white_loss_ratio = 0.0
 
     dom_ratio = 0.0
     if changed_ratio > 0.05 and changed_mask is not None:

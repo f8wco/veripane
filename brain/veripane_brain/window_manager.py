@@ -186,9 +186,18 @@ class WindowEntry:
     raw_title: str = ""  # Internal unredacted title for gatekeeper checks (omitted from public dict!)
 
     def to_public_dict(self) -> dict[str, Any]:
-        d = asdict(self)
-        d.pop("raw_title", None)
-        return d
+        return {
+            "hwnd": self.hwnd,
+            "pid": self.pid,
+            "process_name": self.process_name,
+            "window_title": self.window_title,
+            "bbox_norm": self.bbox_norm,
+            "is_minimized": self.is_minimized,
+            "is_foreground": self.is_foreground,
+            "monitor_index": self.monitor_index,
+            "blocked_tier3": self.blocked_tier3,
+            "requires_session_tier1": self.requires_session_tier1,
+        }
 
 
 @dataclass(frozen=True)
@@ -347,6 +356,8 @@ if IS_WINDOWS:
         _WM_USER32.GetWindowTextLengthW.restype = ctypes.c_int
         _WM_USER32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
         _WM_USER32.GetWindowTextW.restype = ctypes.c_int
+        _WM_USER32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        _WM_USER32.GetWindowRect.restype = wintypes.BOOL
         _WM_USER32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         _WM_USER32.GetWindowThreadProcessId.restype = wintypes.DWORD
         _WM_USER32.EnumWindows.argtypes = [_WM_WNDENUMPROC, wintypes.LPARAM]
@@ -369,16 +380,27 @@ if IS_WINDOWS:
         _WM_KERNEL32 = None
 
 
-def _query_process_name_cached(pid_val: int, cache: dict[int, str]) -> str:
+_GLOBAL_PID_CACHE: dict[int, tuple[float, str]] = {}
+_GLOBAL_PID_TTL_SEC = 2.0
+_GLOBAL_PID_MAX = 256
+_PID_QUERY_BUF = ctypes.create_unicode_buffer(512) if IS_WINDOWS else None
+
+
+def _query_process_name_cached(pid_val: int, cache: dict[int, str], now_mono: float = 0.0) -> str:
     cached = cache.get(pid_val)
     if cached is not None:
         return cached
+    now = now_mono or time.monotonic()
+    g_hit = _GLOBAL_PID_CACHE.get(pid_val)
+    if g_hit is not None and (now - g_hit[0]) <= _GLOBAL_PID_TTL_SEC:
+        cache[pid_val] = g_hit[1]
+        return g_hit[1]
     proc_name = ""
     if pid_val and _WM_KERNEL32 is not None:
         hproc = _WM_KERNEL32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid_val)
         if hproc:
             try:
-                buf = ctypes.create_unicode_buffer(512)
+                buf = _PID_QUERY_BUF if _PID_QUERY_BUF is not None else ctypes.create_unicode_buffer(512)
                 sz = wintypes.DWORD(512)
                 if _WM_KERNEL32.QueryFullProcessImageNameW(hproc, 0, buf, ctypes.byref(sz)):
                     full = buf.value[: sz.value]
@@ -386,6 +408,10 @@ def _query_process_name_cached(pid_val: int, cache: dict[int, str]) -> str:
             finally:
                 _WM_KERNEL32.CloseHandle(hproc)
     cache[pid_val] = proc_name
+    if proc_name:
+        if len(_GLOBAL_PID_CACHE) >= _GLOBAL_PID_MAX:
+            _GLOBAL_PID_CACHE.clear()
+        _GLOBAL_PID_CACHE[pid_val] = (now, proc_name)
     return proc_name
 
 
@@ -422,6 +448,9 @@ def list_desktop_windows(
     entries: list[WindowEntry] = []
     pid_cache: dict[int, str] = {}
     pid_out = wintypes.DWORD(0)
+    now_mono = time.monotonic()
+    rc_buf = wintypes.RECT()
+    tbuf_shared = ctypes.create_unicode_buffer(256)
 
     @_WM_WNDENUMPROC
     def _cb(hwnd_val: int, _lp: int) -> bool:
@@ -437,14 +466,22 @@ def list_desktop_windows(
             return True
 
         minimized = bool(u32.IsIconic(h))
-        rc = get_window_rect(h)
+        rc = (
+            (int(rc_buf.left), int(rc_buf.top), int(rc_buf.right), int(rc_buf.bottom))
+            if u32.GetWindowRect(h, ctypes.byref(rc_buf))
+            else None
+        )
         if not minimized:
             if rc is None or (rc[2] - rc[0]) < 80 or (rc[3] - rc[1]) < 60:
                 return True
 
-        tbuf = ctypes.create_unicode_buffer(tlen + 1)
-        u32.GetWindowTextW(h, tbuf, tlen + 1)
-        title = tbuf.value.strip()
+        if tlen < 255:
+            u32.GetWindowTextW(h, tbuf_shared, tlen + 1)
+            title = tbuf_shared.value[:tlen].strip()
+        else:
+            tbuf = ctypes.create_unicode_buffer(tlen + 1)
+            u32.GetWindowTextW(h, tbuf, tlen + 1)
+            title = tbuf.value.strip()
         if not title:
             return True
         t_low = title.lower()
@@ -454,7 +491,7 @@ def list_desktop_windows(
         pid_out.value = 0
         u32.GetWindowThreadProcessId(h, ctypes.byref(pid_out))
         pid_i = int(pid_out.value)
-        proc_name = _query_process_name_cached(pid_i, pid_cache)
+        proc_name = _query_process_name_cached(pid_i, pid_cache, now_mono)
         if proc_name.lower() in ("textinputhost.exe", "shellexperiencehost.exe"):
             return True
 
