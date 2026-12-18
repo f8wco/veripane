@@ -36,9 +36,16 @@ crop_radius_norm = 160
 step_cooldown_ms = 250
 
 [safety]
-# Require local desktop user confirmation before `session_open` grants Tier-1 access (DEFAULT: true)
+# Default authorization mode is One-Time Authorization (`strict_mode = false`).
+# Set `strict_mode = true` (or pass `--strict-auth`) to revert to legacy 4-tier per-app confirmation.
+strict_mode = false
+one_time_default_scope = "all"          # "all" | "allowlist" | "read_only"
+one_time_default_duration = "session"   # "session" (2h idle cap) | "24h"
+one_time_idle_timeout_sec = 7200
+prompt_local_danger_confirmation = true # Pop local-only modal on the 5 real danger classes
+# Local desktop user approval required before granting authorization (DEFAULT: true; never remote!)
 require_local_session_approval = true
-session_approval_timeout_sec = 30
+session_approval_timeout_sec = 45
 # High-risk actions pause and display a countdown bar on the click-through overlay
 confirmation_countdown_ms = 4000
 # In headless/unattended tests, high-risk actions auto-deny unless explicitly approved

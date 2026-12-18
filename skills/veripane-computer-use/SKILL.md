@@ -124,11 +124,12 @@ VeriPane's built-in Fast-Path + UIA/OCR Grounding works with **zero API keys**. 
 
 ## 6. Safety Rules When Calling VeriPane MCP Tools
 
-- **Always check inner business status**: HTTP 200 can carry structured rejections (`ok: false`, `status: "denied" | "confirmation_required" | "timeout" | "target_mismatch" | "invalid_input" | "blocked_by_emergency_stop"`).
-- **4-Tier Authorization**:
-  - **Tier 0**: `screen_observe`, `desktop_read_result`, benign clicks/typing/launches in normal apps.
-  - **Tier 1**: Guarded apps (`msedge.exe`, browsers, chat/mail) & logins require `session_open(...)` approved locally by the host user on the desktop modal.
-  - **Tier 2**: Send / Delete / Pay / Publish, dangerous shell payloads, and launching shell/script binaries (`powershell.exe`, `cmd.exe`, `mshta.exe`, etc.) always require per-action user confirmation.
-  - **Tier 3 (Hard Deny)**: Never touch CAPTCHAs, payment passwords/PINs, password managers, UAC, `regedit`/`taskmgr`, or VeriPane's own consent/HUD windows (and `read_text` redacts them).
+- **Always check inner business status**: HTTP 200 can carry structured rejections (`ok: false`, `status: "denied" | "confirmation_required" | "read_only_mode" | "timeout" | "target_mismatch" | "invalid_input" | "blocked_by_emergency_stop"`).
+- **Default One-Time Authorization Mode (`strict_mode = false`)**:
+  - **One-Time Grant**: On startup/first command (or `session_open(scope="all"|"allowlist"|"read_only", duration_mode="session"|"24h")`), the host user approves **ONCE** on the local desktop dialog (`VeriPane 本地安全授权确认`). Remote callers can NEVER self-approve or silently extend authorization.
+  - **Zero Popups After Grant**: Click, type, scroll, drag, launch/close/focus windows, copy/paste, and save run with **0 popups** inside the authorized scope. The floating HUD pill shows live status + remaining time and offers one-click **Revoke** (`撤销授权`); expiry or revocation automatically reverts to **Read-Only**.
+  - **5 Real Danger Classes (Local-Only Confirmation Modal, AI Cannot Click)**: (1) Delete files / empty Recycle Bin / format, (2) Pay / transfer / checkout / place order, (3) Send message / send email / publish, (4) System / security settings / shell commands, (5) Install / uninstall software.
+  - **Hard Deny (Never Touch — Hand Back to Human)**: Passwords (login & payment passwords, PIN/CVV, `PasswordBox`), CAPTCHAs, password managers, UAC, `regedit`/`taskmgr`, and VeriPane's own consent/HUD windows (and `read_text` redacts them).
+  - **Strict Mode Switch**: Pass `--strict-auth` (or `strict_mode = true` in TOML config) to switch back to legacy 4-tier per-app/per-action authorization.
 - **Paint / Canvas Flood-Fill Protection**: Pass `expect={"prevent_flood_leak": true}` on fill clicks so VeriPane simulates connected-region coverage before clicking and aborts with `0` ruined pixels if a boundary is open.
-- **Emergency Stop (`EMERGENCY_STOP`)**: Any client can trigger `safety_emergency_stop`, and the host user can interrupt instantaneously by moving the physical mouse, double-tapping `Esc`, or pressing **`F8`**. Remote `safety_reset` is permanently rejected; the host user resets via the non-focus-stealing desktop **`VeriPane 本地急停控制条`** HUD pill (`WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE`).
+- **All 4 Emergency Stops (`EMERGENCY_STOP`)**: (1) Voice stop (`voice_command("停")`), (2) Double-`Esc` / `F8`, (3) Desktop HUD **`急停`** button, and (4) Physical human mouse/keyboard takeover (`human_mouse_override` / `human_keyboard_override`). Remote `safety_reset` is permanently rejected; the host user resets via the non-focus-stealing desktop **`VeriPane 本地急停控制条`** HUD pill (`WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE`).

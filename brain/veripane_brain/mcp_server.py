@@ -27,10 +27,12 @@ from veripane_brain.audit import AuditLogger
 from veripane_brain.auth import AuthTier, AuthorizationManager
 from veripane_brain.config import BrainConfig
 from veripane_brain.fast_path import CrossAppOrchestrator, parse_calculator_display_number
-from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
+from veripane_brain.gatekeeper import DANGER_CATEGORY_LABELS, GateVerdict, PreActionGatekeeper
 from veripane_brain.ipc_client import CoreIpcClient
 from veripane_brain.local_consent import (
     ConsentHandler,
+    build_danger_action_consent_request,
+    build_one_time_auth_consent_request,
     build_reset_consent_request,
     build_session_consent_request,
     get_current_windows_session_id,
@@ -81,7 +83,7 @@ from veripane_brain.verifier import (
     predict_flood_fill_coverage,
 )
 from veripane_brain.vision_brain import LocalVisualGroundingAdapter
-from veripane_brain.voice import VoiceCommander
+from veripane_brain.voice import VoiceCommander, is_stop_phrase
 from veripane_brain.wait_conditions import (
     AssertScreenSpec,
     WaitUntilSpec,
@@ -563,6 +565,7 @@ class VeriPanePluginRuntime:
         audit_log_path: str | Path | None = None,
         memory_path: str | Path | None = None,
         consent_handler: ConsentHandler | None = None,
+        danger_consent_handler: ConsentHandler | None = None,
         ocr_engine: Any | None = None,
         window_lister: Any | None = None,
         window_focuser: Any | None = None,
@@ -576,7 +579,9 @@ class VeriPanePluginRuntime:
         self.enable_hooks = enable_hooks
         self.enable_overlay = enable_overlay
         self.enable_hud = enable_hud
+        self._custom_consent_handler: bool = consent_handler is not None
         self.consent_handler: ConsentHandler = consent_handler or prompt_local_desktop_consent
+        self._danger_consent_handler: ConsentHandler | None = danger_consent_handler
         self.server_version: str = get_build_version()
 
         here = Path(__file__).resolve()
@@ -600,8 +605,11 @@ class VeriPanePluginRuntime:
         self._orchestrator: CrossAppOrchestrator | None = None
         self._init_lock = asyncio.Lock()
 
-        # Live operational telemetry (Items #18, #19) & Visual Set-of-Mark element cache
+        # Live operational telemetry (Items #18, #19), One-Time Auth counters & undo history
         self._pending_approvals: dict[str, dict[str, Any]] = {}
+        self._one_time_prompt_count: int = 0
+        self._danger_prompt_count: int = 0
+        self._reversible_actions: list[dict[str, Any]] = []
         self._last_observed_estop: bool | None = None
         self._emergency_stop_updated_at_ms: int | None = None
         self._last_som_map: dict[int, SomElement] = {}
@@ -611,6 +619,7 @@ class VeriPanePluginRuntime:
         self._hud = LocalDesktopResetHud(
             on_request_reset=self._on_hud_reset_clicked,
             on_request_estop=self._on_hud_estop_clicked,
+            on_request_revoke_auth=self._on_hud_revoke_auth_clicked,
             enabled=enable_hud,
         )
 
@@ -633,10 +642,17 @@ class VeriPanePluginRuntime:
         if not self._hud.enabled:
             return
         estop = self._current_emergency_stop()
+        ota = self.auth.one_time_state()
+        active_sessions = self.auth.list_active_sessions()
         await self._hud.update_state(
             emergency_stop=bool(estop),
             pending_approvals=len(self._pending_approvals),
-            active_sessions=len(self.auth.list_active_sessions()),
+            active_sessions=len(active_sessions),
+            strict_mode=bool(self.config.safety.strict_mode),
+            auth_state=str(ota.get("state", "not_granted")),
+            auth_scope=str(ota.get("scope", "read_only")),
+            auth_remaining_human=str(ota.get("remaining_human", "")),
+            can_revoke=bool(ota.get("active") or len(active_sessions) > 0),
         )
 
     async def _hud_sync_loop(self) -> None:
@@ -657,6 +673,383 @@ class VeriPanePluginRuntime:
     async def _on_hud_estop_clicked(self) -> None:
         await self.tool_safety_emergency_stop()
         await self._sync_hud_state()
+
+    async def _on_hud_revoke_auth_clicked(self) -> None:
+        await self.local_revoke_one_time_auth(
+            reason="本机桌面悬浮控制条一键撤销授权",
+        )
+        await self._sync_hud_state()
+
+    # ---- One-Time Authorization Local Controls & Best-Effort Undo ----
+
+    async def local_grant_one_time_auth(
+        self,
+        *,
+        client_name: str = "local-user",
+        scope: str | None = None,
+        duration_mode: str | None = None,
+        allowed_apps: list[str] | None = None,
+        ttl_sec: float | None = None,
+        require_confirm: bool = True,
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Local-only One-Time Authorization grant (remote callers CANNOT bypass local consent)."""
+        t0 = time.perf_counter()
+        eff_scope = scope if scope in ("all", "allowlist", "read_only") else self.config.safety.one_time_default_scope
+        eff_duration = (
+            duration_mode if duration_mode in ("session", "24h") else self.config.safety.one_time_default_duration
+        )
+        eff_apps = list(allowed_apps or [])
+        consent_diag: dict[str, Any] = {}
+
+        if require_confirm:
+            req = build_one_time_auth_consent_request(
+                client_name=client_name,
+                default_scope=eff_scope,
+                default_duration=eff_duration,
+                allowed_apps=eff_apps or None,
+                note=note,
+                timeout_sec=self.config.safety.session_approval_timeout_sec,
+            )
+            approval_id = f"apr-{uuid.uuid4().hex[:8]}"
+            now_ms = int(time.time() * 1000)
+            self._pending_approvals[approval_id] = {
+                "approval_id": approval_id,
+                "kind": "one_time_auth",
+                "client_name": client_name,
+                "scope": eff_scope,
+                "duration_mode": eff_duration,
+                "started_at_ms": now_ms,
+                "expires_at_ms": now_ms + req.timeout_sec * 1000,
+            }
+            self._one_time_prompt_count += 1
+            await self._sync_hud_state()
+            try:
+                consent = await self.consent_handler(req)
+            finally:
+                self._pending_approvals.pop(approval_id, None)
+                await self._sync_hud_state()
+
+            consent_diag = {
+                "dialog_shown": consent.dialog_shown,
+                "windows_session_id": consent.windows_session_id,
+            }
+            if not consent.approved:
+                ms = round((time.perf_counter() - t0) * 1000, 1)
+                self.audit.record(
+                    event_type="one_time_auth",
+                    tool="local_grant_one_time_auth",
+                    client_name=client_name,
+                    auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
+                    verdict=f"local_consent_{consent.status}",
+                    ok=False,
+                    duration_ms=ms,
+                    details={"scope": eff_scope, "duration_mode": eff_duration, "reason": consent.reason, **consent_diag},
+                )
+                return {
+                    "ok": False,
+                    "approved": False,
+                    "status": consent.status,
+                    "error_code": f"local_consent_{consent.status}",
+                    "reason": consent.reason or f"Local one-time authorization {consent.status}",
+                    "one_time_auth": self.auth.one_time_state(),
+                    "duration_ms": ms,
+                    **consent_diag,
+                }
+            if consent.selected_scope in ("all", "allowlist", "read_only"):
+                eff_scope = consent.selected_scope
+            if consent.selected_duration in ("session", "24h"):
+                eff_duration = consent.selected_duration
+            if consent.selected_allowlist:
+                eff_apps = list(consent.selected_allowlist)
+
+        grant = self.auth.grant_one_time(
+            scope=eff_scope,  # type: ignore[arg-type]
+            duration_mode=eff_duration,  # type: ignore[arg-type]
+            allowed_apps=eff_apps,
+            ttl_sec=ttl_sec,
+            idle_timeout_sec=self.config.safety.one_time_idle_timeout_sec,
+            client_name=client_name,
+            granted_by="local_user",
+            note=note,
+        )
+        await self._sync_hud_state()
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        pub = grant.to_public_dict()
+        self.audit.record(
+            event_type="one_time_auth",
+            tool="local_grant_one_time_auth",
+            client_name=grant.client_name,
+            session_id=grant.grant_id,
+            auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
+            verdict="approved_by_local_user" if require_confirm else "granted_local_api",
+            ok=True,
+            duration_ms=ms,
+            details={"scope": grant.scope, "duration_mode": grant.duration_mode, "allowed_apps": pub["allowed_apps"], **consent_diag},
+        )
+        return {
+            "ok": True,
+            "approved": True,
+            "status": "approved" if require_confirm else "granted",
+            "auth_mode": "strict_4tier" if self.config.safety.strict_mode else "one_time",
+            "grant_id": grant.grant_id,
+            "session_id": grant.grant_id,
+            "one_time_auth": pub,
+            "duration_ms": ms,
+            **consent_diag,
+        }
+
+    async def local_revoke_one_time_auth(self, *, reason: str = "user_revoked") -> dict[str, Any]:
+        """Immediately revokes One-Time Authorization and active sessions, reverting to read-only."""
+        t0 = time.perf_counter()
+        revoked = self.auth.revoke_one_time(reason=reason, revoke_sessions=True)
+        await self._sync_hud_state()
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        state = self.auth.one_time_state()
+        self.audit.record(
+            event_type="one_time_auth",
+            tool="local_revoke_one_time_auth",
+            auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
+            verdict="revoked" if revoked else "already_inactive",
+            ok=True,
+            duration_ms=ms,
+            details={"reason": reason, "state": state["state"]},
+        )
+        return {
+            "ok": True,
+            "revoked": revoked,
+            "status": "revoked" if revoked else "already_read_only",
+            "reason": reason,
+            "one_time_auth": state,
+            "duration_ms": ms,
+        }
+
+    async def reject_remote_one_time_extend(
+        self, *, client_name: str = "remote-ai", reason: str = ""
+    ) -> dict[str, Any]:
+        """Explicitly rejects any remote attempt to self-grant or silently extend One-Time Authorization."""
+        t0 = time.perf_counter()
+        ms = round((time.perf_counter() - t0) * 1000, 2)
+        msg = (
+            "Remote AI cannot self-grant or silently extend One-Time Authorization. "
+            "Only the local user on the host desktop can approve or renew authorization."
+        )
+        self.audit.record(
+            event_type="one_time_auth",
+            tool="remote_one_time_extend",
+            client_name=client_name,
+            auth_tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+            verdict="denied_remote_extend",
+            ok=False,
+            duration_ms=ms,
+            details={"reason": reason or msg},
+        )
+        return {
+            "ok": False,
+            "approved": False,
+            "status": "denied",
+            "error_code": "remote_one_time_extend_denied",
+            "reason": msg,
+            "duration_ms": ms,
+        }
+
+    async def _ensure_one_time_auth_if_needed(
+        self,
+        *,
+        client_name: str = "external-ai",
+        session_id: str = "",
+        is_write: bool = True,
+    ) -> dict[str, Any] | None:
+        """Auto-prompts ONCE on first write command when `auto_prompt_one_time_auth=True` in One-Time Mode."""
+        if not is_write or self.config.safety.strict_mode or not self.config.safety.auto_prompt_one_time_auth:
+            return None
+        ota = self.auth.one_time_state()
+        if ota["active"] and ota["can_write"]:
+            return None
+        if session_id:
+            sess = self.auth.get_session(session_id)
+            if sess is not None and sess.is_active():
+                return None
+        if ota["state"] in ("read_only", "expired", "revoked"):
+            return {
+                "ok": False,
+                "status": "read_only_mode",
+                "error_code": f"one_time_auth_{ota['state']}",
+                "tier": AuthTier.TIER_1_SESSION_GRANT.value,
+                "reason": (
+                    f"One-Time Authorization is in {ota['state']} state (read-only mode); "
+                    "local user must re-authorize before write operations."
+                ),
+                "one_time_auth": ota,
+            }
+        # First command (`not_granted`): prompt the local user ONCE!
+        res = await self.local_grant_one_time_auth(
+            client_name=client_name,
+            require_confirm=self.config.safety.require_local_session_approval,
+            note="首次控屏指挥请求一次授权",
+        )
+        if not res.get("ok"):
+            return {
+                "ok": False,
+                "status": res.get("status", "denied"),
+                "error_code": res.get("error_code", "one_time_auth_denied"),
+                "tier": AuthTier.TIER_1_SESSION_GRANT.value,
+                "reason": res.get("reason", "Local user did not approve one-time authorization"),
+                "one_time_auth": self.auth.one_time_state(),
+            }
+        ota_after = self.auth.one_time_state()
+        if not ota_after.get("can_write"):
+            return {
+                "ok": False,
+                "status": "read_only_mode",
+                "error_code": "one_time_auth_read_only",
+                "tier": AuthTier.TIER_1_SESSION_GRANT.value,
+                "reason": "Local user selected read-only mode — write operations are blocked.",
+                "one_time_auth": ota_after,
+            }
+        return None
+
+    async def _maybe_confirm_danger_action(
+        self,
+        *,
+        danger_category: str,
+        reason: str,
+        action_summary: str,
+        foreground_app: str = "",
+    ) -> tuple[bool, dict[str, Any]]:
+        """Prompts local-only confirmation modal for the 5 real danger classes (fail-closed!)."""
+        handler: ConsentHandler | None = self._danger_consent_handler
+        if (
+            handler is None
+            and self.core_live
+            and self.config.safety.prompt_local_danger_confirmation
+            and not self._custom_consent_handler
+            and not self.config.safety.strict_mode
+        ):
+            handler = prompt_local_desktop_consent
+
+        cat = danger_category or "system_security"
+        label = DANGER_CATEGORY_LABELS.get(cat, cat)
+        if handler is None:
+            return (
+                False,
+                {
+                    "confirmation_status": "confirmation_required_not_prompted",
+                    "danger_category": cat,
+                    "danger_label": label,
+                },
+            )
+
+        req = build_danger_action_consent_request(
+            danger_category=cat,
+            danger_label=label,
+            action_summary=action_summary,
+            foreground_app=foreground_app,
+            reason=reason,
+            timeout_sec=max(5, int(self.config.safety.session_approval_timeout_sec)),
+        )
+        approval_id = f"dng-{uuid.uuid4().hex[:8]}"
+        now_ms = int(time.time() * 1000)
+        self._pending_approvals[approval_id] = {
+            "approval_id": approval_id,
+            "kind": "danger_action",
+            "danger_category": cat,
+            "started_at_ms": now_ms,
+            "expires_at_ms": now_ms + req.timeout_sec * 1000,
+        }
+        self._danger_prompt_count += 1
+        await self._sync_hud_state()
+        try:
+            consent = await handler(req)
+        finally:
+            self._pending_approvals.pop(approval_id, None)
+            await self._sync_hud_state()
+
+        self.audit.record(
+            event_type="danger_confirm",
+            tool="local_danger_confirmation",
+            auth_tier=AuthTier.TIER_2_CONFIRM_EACH.value,
+            verdict="approved_by_local_user" if consent.approved else f"local_consent_{consent.status}",
+            ok=consent.approved,
+            duration_ms=consent.elapsed_ms,
+            details={
+                "danger_category": cat,
+                "foreground_app": foreground_app,
+                "action_summary": action_summary[:120],
+                "dialog_shown": consent.dialog_shown,
+            },
+        )
+        if consent.approved:
+            return (
+                True,
+                {
+                    "confirmation_status": "approved_by_local_user",
+                    "danger_category": cat,
+                    "danger_label": label,
+                    "dialog_shown": consent.dialog_shown,
+                },
+            )
+        return (
+            False,
+            {
+                "confirmation_status": f"local_consent_{consent.status}",
+                "danger_category": cat,
+                "danger_label": label,
+                "dialog_shown": consent.dialog_shown,
+                "reason": consent.reason or f"Local danger confirmation {consent.status}",
+            },
+        )
+
+    def _record_reversible_action(self, *, kind: str, foreground: ForegroundWindowInfo | None, detail: str) -> None:
+        self._reversible_actions.append(
+            {
+                "timestamp_ms": int(time.time() * 1000),
+                "kind": kind,
+                "process_name": foreground.process_name if foreground else "",
+                "hwnd": int(foreground.hwnd) if foreground else 0,
+                "detail": detail[:120],
+                "undo_hotkey": ["ctrl", "z"],
+            }
+        )
+        if len(self._reversible_actions) > 50:
+            self._reversible_actions = self._reversible_actions[-50:]
+
+    async def local_undo_last_action(self) -> dict[str, Any]:
+        """Best-effort undo (`Ctrl+Z`) for the most recent reversible desktop action."""
+        t0 = time.perf_counter()
+        if not self._reversible_actions:
+            return {
+                "ok": False,
+                "status": "nothing_to_undo",
+                "reason": "No reversible actions recorded in current session.",
+                "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+        ipc = await self.ensure_connected()
+        if self._current_emergency_stop() or ipc.emergency_stop:
+            return {
+                "ok": False,
+                "status": "blocked_by_emergency_stop",
+                "reason": "Cannot undo while EMERGENCY_STOP is active.",
+                "duration_ms": round((time.perf_counter() - t0) * 1000, 1),
+            }
+        last = self._reversible_actions.pop()
+        res = await ipc.execute_action(HotkeyAction(keys=["ctrl", "z"]))
+        ms = round((time.perf_counter() - t0) * 1000, 1)
+        self.audit.record(
+            event_type="undo",
+            tool="local_undo_last_action",
+            verdict="undone" if res.ok else "undo_failed",
+            ok=res.ok,
+            duration_ms=ms,
+            details={"reverted_action": last},
+        )
+        return {
+            "ok": res.ok,
+            "status": "undone" if res.ok else "undo_failed",
+            "reverted_action": last,
+            "remaining_reversible": len(self._reversible_actions),
+            "duration_ms": ms,
+        }
 
     async def start_background_services(self) -> None:
         """Eagerly boots embedded core + interactive desktop HUD when running as live daemon."""
@@ -746,6 +1139,8 @@ class VeriPanePluginRuntime:
         allow_login: bool = False,
         ttl_sec: int = 600,
         note: str = "",
+        scope: str = "",
+        duration_mode: str = "",
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         if not client_name or not client_name.strip():
@@ -762,21 +1157,46 @@ class VeriPanePluginRuntime:
                 "duration_ms": ms,
             }
 
+        use_one_time = (
+            not self.config.safety.strict_mode
+            and (
+                scope in ("all", "allowlist", "read_only")
+                or duration_mode in ("session", "24h")
+                or (len(allowed_apps) == 1 and allowed_apps[0].strip() == "*")
+            )
+        )
+        eff_scope = scope if scope in ("all", "allowlist", "read_only") else (
+            "all" if (not allowed_apps or "*" in allowed_apps) else "allowlist"
+        )
+        eff_duration = duration_mode if duration_mode in ("session", "24h") else self.config.safety.one_time_default_duration
+        eff_apps = list(allowed_apps)
+
         consent_diag: dict[str, Any] = {}
         if self.config.safety.require_local_session_approval:
-            req = build_session_consent_request(
-                client_name=client_name,
-                allowed_apps=allowed_apps,
-                allow_login=allow_login,
-                ttl_sec=ttl_sec,
-                note=note,
-                timeout_sec=self.config.safety.session_approval_timeout_sec,
-            )
+            if use_one_time:
+                req = build_one_time_auth_consent_request(
+                    client_name=client_name,
+                    default_scope=eff_scope,
+                    default_duration=eff_duration,
+                    allowed_apps=eff_apps if eff_apps and eff_apps != ["*"] else None,
+                    note=note,
+                    timeout_sec=self.config.safety.session_approval_timeout_sec,
+                )
+                self._one_time_prompt_count += 1
+            else:
+                req = build_session_consent_request(
+                    client_name=client_name,
+                    allowed_apps=allowed_apps,
+                    allow_login=allow_login,
+                    ttl_sec=ttl_sec,
+                    note=note,
+                    timeout_sec=self.config.safety.session_approval_timeout_sec,
+                )
             approval_id = f"apr-{uuid.uuid4().hex[:8]}"
             now_ms = int(time.time() * 1000)
             self._pending_approvals[approval_id] = {
                 "approval_id": approval_id,
-                "kind": "session_open",
+                "kind": "one_time_auth" if use_one_time else "session_open",
                 "client_name": client_name,
                 "allowed_apps": list(allowed_apps),
                 "allow_login": bool(allow_login),
@@ -826,9 +1246,68 @@ class VeriPanePluginRuntime:
                     "duration_ms": ms,
                     **consent_diag,
                 }
+            if use_one_time:
+                if consent.selected_scope in ("all", "allowlist", "read_only"):
+                    eff_scope = consent.selected_scope
+                if consent.selected_duration in ("session", "24h"):
+                    eff_duration = consent.selected_duration
+                if consent.selected_allowlist:
+                    eff_apps = list(consent.selected_allowlist)
             verdict_label = "approved_by_local_user"
         else:
             verdict_label = "granted_config_bypass"
+
+        if use_one_time:
+            ota_grant = self.auth.grant_one_time(
+                scope=eff_scope,  # type: ignore[arg-type]
+                duration_mode=eff_duration,  # type: ignore[arg-type]
+                allowed_apps=eff_apps,
+                ttl_sec=None if duration_mode in ("session", "24h") else (ttl_sec if ttl_sec != 600 else None),
+                idle_timeout_sec=self.config.safety.one_time_idle_timeout_sec,
+                client_name=client_name,
+                granted_by="local_user" if self.config.safety.require_local_session_approval else "local_config",
+                note=note,
+            )
+            ota_pub = ota_grant.to_public_dict()
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            res = {
+                "ok": True,
+                "auth_mode": "one_time",
+                "session_id": ota_grant.grant_id,
+                "grant_id": ota_grant.grant_id,
+                "client_name": ota_grant.client_name,
+                "allowed_apps": ota_pub["allowed_apps"],
+                "allow_login": eff_scope != "read_only",
+                "active": ota_pub["active"],
+                "revoked": False,
+                "remaining_sec": ota_pub["remaining_sec"],
+                "remaining_human": ota_pub["remaining_human"],
+                "scope": ota_grant.scope,
+                "duration_mode": ota_grant.duration_mode,
+                "one_time_auth": ota_pub,
+                "approved": True,
+                "status": "approved" if self.config.safety.require_local_session_approval else "approved_by_config",
+                "duration_ms": ms,
+                **consent_diag,
+            }
+            await self._sync_hud_state()
+            self.audit.record(
+                event_type="one_time_auth",
+                tool="session_open",
+                client_name=ota_grant.client_name,
+                session_id=ota_grant.grant_id,
+                auth_tier=AuthTier.TIER_1_SESSION_GRANT.value,
+                verdict=verdict_label,
+                ok=True,
+                duration_ms=ms,
+                details={
+                    "scope": ota_grant.scope,
+                    "duration_mode": ota_grant.duration_mode,
+                    "allowed_apps": ota_pub["allowed_apps"],
+                    **consent_diag,
+                },
+            )
+            return res
 
         grant = self.auth.open_session(
             client_name=client_name,
@@ -840,6 +1319,7 @@ class VeriPanePluginRuntime:
         ms = round((time.perf_counter() - t0) * 1000, 1)
         res = {
             "ok": True,
+            "auth_mode": "strict_4tier" if self.config.safety.strict_mode else "one_time",
             **grant.to_public_dict(),
             "approved": True,
             "status": "approved" if self.config.safety.require_local_session_approval else "approved_by_config",
@@ -869,10 +1349,18 @@ class VeriPanePluginRuntime:
         estop = self._current_emergency_stop()
         active_sessions = self.auth.list_active_sessions()
         hist_sessions = self.auth.list_historical_sessions(masked=True, limit=50)
+        ota_state = self.auth.one_time_state()
         out: dict[str, Any] = {
             "ok": True,
             "server_version": self.server_version,
             "dry_run": not self.core_live,
+            "auth_mode": "strict_4tier" if self.config.safety.strict_mode else "one_time",
+            "strict_mode": bool(self.config.safety.strict_mode),
+            "one_time_auth": ota_state,
+            "one_time_prompt_count": self._one_time_prompt_count,
+            "danger_prompt_count": self._danger_prompt_count,
+            "remote_one_time_extend_allowed": False,
+            "reversible_actions_count": len(self._reversible_actions),
             "emergency_stop": estop,
             "emergency_stop_updated_at_ms": self._emergency_stop_updated_at_ms,
             "operable": (estop is False),
@@ -1248,6 +1736,31 @@ class VeriPanePluginRuntime:
                 "readback_summary": f"Invalid mode {mode!r}; allowed values are 'control' or 'guide'.",
             }
 
+        ota_block = await self._ensure_one_time_auth_if_needed(
+            client_name="external-ai",
+            session_id=session_id,
+            is_write=(mode == "control"),
+        )
+        if ota_block is not None:
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            return {
+                "ok": False,
+                "goal": goal,
+                "mode": mode,
+                "status": ota_block["status"],
+                "error_code": ota_block["error_code"],
+                "reason": ota_block["reason"],
+                "one_time_auth": ota_block.get("one_time_auth"),
+                "all_passed": False,
+                "planned_count": 0,
+                "completed_count": 0,
+                "failed_count": 1,
+                "skipped_count": 0,
+                "total_latency_ms": ms,
+                "subtasks": [],
+                "readback_summary": ota_block["reason"],
+            }
+
         await self.ensure_connected()
         assert self._orchestrator is not None
         res = await self._orchestrator.execute_goal(
@@ -1616,6 +2129,40 @@ class VeriPanePluginRuntime:
                     "results": [],
                 }
 
+        batch_has_writes = any(
+            not isinstance(a, (WaitUntilSpec, AssertScreenSpec, ReadTextSpec))
+            for a in parsed_actions
+        )
+        ota_block = await self._ensure_one_time_auth_if_needed(
+            client_name=grant.client_name if grant else "external-ai",
+            session_id=session_id,
+            is_write=batch_has_writes,
+        )
+        if ota_block is not None:
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            return {
+                "ok": False,
+                "status": ota_block["status"],
+                "error_code": ota_block["error_code"],
+                "failed_phase": "one_time_auth",
+                "failed_step": 1,
+                "tier": ota_block.get("tier", AuthTier.TIER_1_SESSION_GRANT.value),
+                "reason": ota_block["reason"],
+                "one_time_auth": ota_block.get("one_time_auth"),
+                "aborted_on_deviation": False,
+                "deviation_kind": "",
+                "metrics": {},
+                "requested_count": len(actions),
+                "checked_count": 0,
+                "dispatched_count": 0,
+                "executed_count": 0,
+                "blocked_count": 1,
+                "verified_passed_count": 0,
+                "skipped_count": len(actions),
+                "duration_ms": ms,
+                "results": [],
+            }
+
         ipc = await self.ensure_connected()
         # Optimization: defer initial COM UIA snapshot when step 1 is a self-grounding action
         # (focus_window / click_text / type_into) and no Set-of-Mark element_id needs HWND validation!
@@ -1879,14 +2426,28 @@ class VeriPanePluginRuntime:
                     },
                 }
                 if launch_out.status == "confirmation_required":
+                    approved_l, l_meta = await self._maybe_confirm_danger_action(
+                        danger_category=launch_out.danger_category or "system_security",
+                        reason=launch_out.reason,
+                        action_summary=f"launch_app({act.app!r}, args={list(act.args)!r})",
+                        foreground_app=act.app,
+                    )
                     confirmation_required = True
-                    confirmation_status = "confirmation_required_not_prompted"
+                    confirmation_status = str(
+                        l_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                    )
                     confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
                     confirmation_countdown_ms = launch_out.countdown_ms
+                    step_rec_l["danger_category"] = launch_out.danger_category
                     step_rec_l["confirmation_required"] = True
                     step_rec_l["confirmation_status"] = confirmation_status
                     step_rec_l["confirmation_id"] = confirmation_id
                     step_rec_l["countdown_ms"] = confirmation_countdown_ms
+                    if "dialog_shown" in l_meta:
+                        step_rec_l["dialog_shown"] = l_meta["dialog_shown"]
+                    if not approved_l and l_meta.get("reason"):
+                        step_rec_l["message"] = l_meta["reason"]
+                        launch_out.reason = l_meta["reason"]
                 results.append(step_rec_l)
                 if not launch_out.ok:
                     all_ok = False
@@ -2337,6 +2898,21 @@ class VeriPanePluginRuntime:
                     else dec_click
                 )
                 decision_t = dec_click if dec_click.verdict != GateVerdict.ALLOW else dec_type
+                if decision_t.verdict == GateVerdict.REQUIRE_CONFIRMATION:
+                    approved_d, d_meta = await self._maybe_confirm_danger_action(
+                        danger_category=decision_t.danger_category,
+                        reason=decision_t.reason,
+                        action_summary=f"type_into({act.target!r}, {act.text[:60]!r})",
+                        foreground_app=fg_now.process_name if fg_now else "",
+                    )
+                    if approved_d:
+                        decision_t = type(decision_t)(
+                            verdict=GateVerdict.ALLOW,
+                            reason=f"Danger action approved by local user ({d_meta.get('danger_category', '')})",
+                            rule_id=decision_t.rule_id,
+                            tier=decision_t.tier,
+                            danger_category=decision_t.danger_category,
+                        )
                 if decision_t.verdict != GateVerdict.ALLOW:
                     all_ok = False
                     blocked_count += 1
@@ -2353,6 +2929,7 @@ class VeriPanePluginRuntime:
                         "verdict": decision_t.verdict.value,
                         "tier": decision_t.tier.value,
                         "rule_id": decision_t.rule_id,
+                        "danger_category": decision_t.danger_category,
                         "message": decision_t.reason,
                         "verification": {
                             "applicable": False,
@@ -2415,6 +2992,12 @@ class VeriPanePluginRuntime:
                 actually_exec_t = bool(exec_sub.ok and not exec_sub.blocked_by_emergency_stop)
                 if actually_exec_t:
                     executed_count += 1
+                    if is_live and act.text:
+                        self._record_reversible_action(
+                            kind="type_into",
+                            foreground=fg_now,
+                            detail=f"{act.target}: {act.text[:60]}",
+                        )
                 elif exec_sub.blocked_by_emergency_stop:
                     blocked_count += 1
 
@@ -2704,6 +3287,22 @@ class VeriPanePluginRuntime:
                 session_id=session_id,
                 screen_uia=uia.elements,
             )
+            danger_confirm_meta: dict[str, Any] = {}
+            if decision.verdict == GateVerdict.REQUIRE_CONFIRMATION:
+                approved_d, danger_confirm_meta = await self._maybe_confirm_danger_action(
+                    danger_category=decision.danger_category,
+                    reason=decision.reason,
+                    action_summary=json.dumps(raw, ensure_ascii=False)[:120],
+                    foreground_app=uia.foreground.process_name if uia.foreground else "",
+                )
+                if approved_d:
+                    decision = type(decision)(
+                        verdict=GateVerdict.ALLOW,
+                        reason=f"Danger action approved by local user ({danger_confirm_meta.get('danger_category', '')})",
+                        rule_id=decision.rule_id,
+                        tier=decision.tier,
+                        danger_category=decision.danger_category,
+                    )
             if decision.verdict != GateVerdict.ALLOW:
                 all_ok = False
                 blocked_count += 1
@@ -2711,7 +3310,7 @@ class VeriPanePluginRuntime:
                 failed_phase = "gatekeeper"
                 failed_tier = decision.tier.value
                 failed_rule_id = decision.rule_id
-                top_reason = decision.reason
+                top_reason = danger_confirm_meta.get("reason") or decision.reason
                 step_entry: dict[str, Any] = {
                     "step": idx + 1,
                     "action": raw,
@@ -2720,7 +3319,8 @@ class VeriPanePluginRuntime:
                     "verdict": decision.verdict.value,
                     "tier": decision.tier.value,
                     "rule_id": decision.rule_id,
-                    "message": decision.reason,
+                    "danger_category": decision.danger_category,
+                    "message": top_reason,
                     "verification": {
                         "applicable": False,
                         "ok": None,
@@ -2734,13 +3334,17 @@ class VeriPanePluginRuntime:
                     top_status = "confirmation_required"
                     top_error_code = "tier2_confirmation_required"
                     confirmation_required = True
-                    confirmation_status = "confirmation_required_not_prompted"
+                    confirmation_status = str(
+                        danger_confirm_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                    )
                     confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
                     confirmation_countdown_ms = decision.countdown_ms
                     step_entry["confirmation_required"] = True
                     step_entry["confirmation_status"] = confirmation_status
                     step_entry["confirmation_id"] = confirmation_id
                     step_entry["countdown_ms"] = confirmation_countdown_ms
+                    if "dialog_shown" in danger_confirm_meta:
+                        step_entry["dialog_shown"] = danger_confirm_meta["dialog_shown"]
                 else:
                     top_status = "denied"
                     top_error_code = decision.rule_id or "gatekeeper_denied"
@@ -2813,6 +3417,12 @@ class VeriPanePluginRuntime:
             actually_executed = bool(exec_res.ok and not exec_res.blocked_by_emergency_stop)
             if actually_executed:
                 executed_count += 1
+                if is_live and isinstance(act, TypeTextAction) and act.text:
+                    self._record_reversible_action(
+                        kind="type_text",
+                        foreground=uia.foreground if uia is not None else None,
+                        detail=act.text[:60],
+                    )
             elif exec_res.blocked_by_emergency_stop:
                 blocked_count += 1
 
@@ -3142,6 +3752,29 @@ class VeriPanePluginRuntime:
                 "duration_ms": ms,
             }
 
+        if is_stop_phrase(transcript.text):
+            stop_res = await self.tool_safety_emergency_stop()
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            self.audit.record(
+                event_type="voice_command",
+                tool="voice_command",
+                session_id=session_id,
+                verdict="voice_emergency_stop",
+                ok=bool(stop_res.get("ok")),
+                duration_ms=ms,
+                details={"transcript": transcript.text, "source": transcript.source, "emergency_stop": True},
+            )
+            return {
+                "ok": bool(stop_res.get("ok")),
+                "status": "voice_emergency_stop",
+                "emergency_stop": True,
+                "transcript": transcript.text,
+                "language": transcript.language,
+                "source": transcript.source,
+                "execution": stop_res,
+                "duration_ms": ms,
+            }
+
         goal_res = await self.tool_desktop_execute_goal(
             goal=transcript.text, session_id=session_id
         )
@@ -3382,11 +4015,25 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             str,
             Field(description="Short purpose explanation shown to the local user."),
         ] = "",
+        scope: Annotated[
+            str,
+            Field(
+                description="Optional One-Time Authorization scope: 'all' (recommended), 'allowlist', or 'read_only' (local user picks final value in desktop dialog).",
+                json_schema_extra={"enum": ["", "all", "allowlist", "read_only"]},
+            ),
+        ] = "",
+        duration_mode: Annotated[
+            str,
+            Field(
+                description="Optional One-Time Authorization lifetime: 'session' (until exit/revoke/2h idle) or '24h'.",
+                json_schema_extra={"enum": ["", "session", "24h"]},
+            ),
+        ] = "",
     ):
-        """Open a time-bounded Tier-1 user authorization session for guarded apps or login flows.
+        """Request One-Time Authorization (default mode) or a Tier-1 session (strict mode) via local user consent.
 
         Note: Always check inner `approved` / `ok` / `status` fields (protocol HTTP 200 can carry
-        business-level `denied` or `timeout`).
+        business-level `denied` or `timeout`). Remote callers can never self-approve or silently extend.
         """
         res = await runtime.tool_session_open(
             client_name=client_name,
@@ -3394,6 +4041,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             allow_login=allow_login,
             ttl_sec=ttl_sec,
             note=note,
+            scope=scope,
+            duration_mode=duration_mode,
         )
         return _as_tool_result(res)
 
@@ -3646,6 +4295,16 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Disable interactive local desktop reset HUD pill (enabled by default in --live mode)",
     )
+    p.add_argument(
+        "--strict-auth",
+        action="store_true",
+        help="Enable legacy 4-tier per-app/per-action strict authorization mode (default: off -> One-Time Auth mode)",
+    )
+    p.add_argument(
+        "--no-auto-prompt",
+        action="store_true",
+        help="Disable automatic local One-Time Auth popup on first command in --live mode",
+    )
     p.add_argument("--audit-log", default=None, help="Override JSONL audit log path")
     p.add_argument("--memory-file", default=None, help="Override action memory JSON path")
     return p
@@ -3679,7 +4338,10 @@ def main(argv: list[str] | None = None) -> int:
         cfg.ipc.port = 0  # Ephemeral loopback port for embedded core_py
     if args.live:
         cfg.agent.dry_run = False
-
+    if args.strict_auth:
+        cfg.safety.strict_mode = True
+    if args.live and not cfg.safety.strict_mode and not args.no_auto_prompt:
+        cfg.safety.auto_prompt_one_time_auth = True
     runtime = VeriPanePluginRuntime(
         config=cfg,
         embedded_core=not args.external_core,

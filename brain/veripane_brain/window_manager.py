@@ -54,6 +54,22 @@ _FRIENDLY_PROCESS_ALIASES: dict[str, set[str]] = {
     "系统信息": {"msinfo32.exe"},
 }
 
+# Installer / uninstaller binaries requiring local confirmation under danger class 5 (`install_uninstall`)
+_INSTALLER_LAUNCH_BINARIES = frozenset(
+    {
+        "msiexec",
+        "msiexec.exe",
+        "setup",
+        "setup.exe",
+        "uninstall",
+        "uninstall.exe",
+        "unins000",
+        "unins000.exe",
+        "winget",
+        "winget.exe",
+    }
+)
+
 # High-risk shell / script-host / destructive admin binaries that ALWAYS require Tier-2 confirmation!
 _HIGH_RISK_LAUNCH_BINARIES = frozenset(
     {
@@ -136,6 +152,7 @@ class LaunchAppOutcome:
     error_code: str = ""
     tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
     rule_id: str = ""
+    danger_category: str = ""
     countdown_ms: int = 0
     reason: str = ""
     elapsed_ms: float = 0.0
@@ -753,20 +770,38 @@ async def execute_launch_app(
             error_code="tier2_confirmation_required" if is_confirm else (proc_dec.rule_id or "gatekeeper_denied"),
             tier=proc_dec.tier.value,
             rule_id=proc_dec.rule_id,
+            danger_category=proc_dec.danger_category,
             countdown_ms=proc_dec.countdown_ms,
             reason=proc_dec.reason,
             elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
             executable=exe,
         )
 
-    # 2. Tier-2 hard guard: NEVER silently spawn shell/script-host/admin binaries (powershell/cmd/mshta/wsl/etc.)!
+    # 2a. Danger class 5 (`install_uninstall`): installer/uninstaller binaries require local confirmation!
+    if base_low in _INSTALLER_LAUNCH_BINARIES or stem_low in _INSTALLER_LAUNCH_BINARIES:
+        return LaunchAppOutcome(
+            ok=False,
+            status="confirmation_required",
+            error_code="tier2_confirmation_required",
+            tier=AuthTier.TIER_2_CONFIRM_EACH.value,
+            rule_id="high_risk_launch_installer",
+            danger_category="install_uninstall",
+            countdown_ms=gatekeeper.config.confirmation_countdown_ms,
+            reason=f"Confirmation required [安装 / 卸载软件]: launching installer/uninstaller binary '{base_low}' requires local host approval",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            executable=exe,
+        )
+
+    # 2b. Tier-2 hard guard: NEVER silently spawn shell/script-host/admin binaries (powershell/cmd/mshta/wsl/etc.)!
     if base_low in _HIGH_RISK_LAUNCH_BINARIES or stem_low in _HIGH_RISK_LAUNCH_BINARIES:
+        dcat = "delete_format" if stem_low in ("diskpart", "format") else "system_security"
         return LaunchAppOutcome(
             ok=False,
             status="confirmation_required",
             error_code="tier2_confirmation_required",
             tier=AuthTier.TIER_2_CONFIRM_EACH.value,
             rule_id="high_risk_launch_shell",
+            danger_category=dcat,
             countdown_ms=gatekeeper.config.confirmation_countdown_ms,
             reason=f"Tier-2 confirmation required: launching shell/script binary '{base_low}' requires explicit host approval",
             elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
@@ -789,6 +824,7 @@ async def execute_launch_app(
                 error_code="tier2_confirmation_required" if is_confirm else (arg_dec.rule_id or "gatekeeper_denied"),
                 tier=arg_dec.tier.value,
                 rule_id=arg_dec.rule_id,
+                danger_category=arg_dec.danger_category,
                 countdown_ms=arg_dec.countdown_ms,
                 reason=arg_dec.reason,
                 elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
@@ -961,6 +997,7 @@ class CloseWindowOutcome:
     error_code: str = ""
     tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
     rule_id: str = ""
+    danger_category: str = ""
     countdown_ms: int = 0
     reason: str = ""
     elapsed_ms: float = 0.0
@@ -1152,6 +1189,7 @@ async def execute_close_window(
             error_code="tier2_confirmation_required" if is_confirm else (decision.rule_id or "gatekeeper_denied"),
             tier=decision.tier.value,
             rule_id=decision.rule_id,
+            danger_category=decision.danger_category,
             countdown_ms=decision.countdown_ms,
             reason=decision.reason,
             elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),

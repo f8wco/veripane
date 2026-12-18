@@ -9,6 +9,7 @@ PROTOCOL_VERSION = 1
 MouseButton = Literal["left", "right", "middle"]
 SafetyReason = Literal[
     "human_mouse_override",
+    "human_keyboard_override",
     "double_escape",
     "f8_hotkey",
     "voice_stop",

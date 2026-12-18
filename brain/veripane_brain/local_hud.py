@@ -1,14 +1,16 @@
-"""Local interactive desktop HUD pill for one-click EMERGENCY_STOP reset (with confirmation).
+"""Local interactive desktop HUD pill showing live One-Time Auth status, remaining TTL, one-click Revoke & E-Stop/Reset.
 
 Runs in an isolated Python/tkinter subprocess spawned directly inside the interactive desktop
-MCP server session (e.g. Windows Session 10, never Session 0) so the host user ALWAYS has a
-visible, ergonomic reset button on-screen after an emergency stop.
+MCP server session (never Session 0) so the host user ALWAYS sees:
+- Current authorization status (One-Time Auth scope + live remaining time / Read-Only / Strict Mode)
+- One-click `撤销授权` button (immediately reverts to Read-Only mode!)
+- One-click `急停` / `点此复位急停` button
 
 Security invariants:
 - Window title `VeriPane 本地急停控制条` is Tier-3 hard-blacklisted in `gatekeeper.py`, so remote AI
   clients can NEVER click it.
-- Clicking "点此复位急停" triggers `runtime.local_safety_reset(require_confirm=True, ...)`, which
-  opens the Tier-3-blacklisted `VeriPane 本地安全授权确认` dialog before resetting EMERGENCY_STOP.
+- Applied with `WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` + `SW_SHOWNOACTIVATE` so it NEVER steals
+  foreground focus and NEVER appears in screen captures.
 - Remote MCP `safety_reset` remains permanently denied.
 """
 
@@ -84,20 +86,29 @@ root.title(cfg["window_title"])
 root.resizable(False, False)
 root.configure(bg="#151C28")
 
-w, h = 290, 46
+w, h = 420, 48
 sw = root.winfo_screenwidth()
 sh = root.winfo_screenheight()
 pos_x = max(0, sw - w - 18)
 pos_y = max(0, sh - h - 68)
 root.geometry(f"{w}x{h}+{pos_x}+{pos_y}")
 
-state = {"emergency_stop": False, "pending_approvals": 0, "active_sessions": 0}
+state = {
+    "emergency_stop": False,
+    "pending_approvals": 0,
+    "active_sessions": 0,
+    "strict_mode": False,
+    "auth_state": "not_granted",
+    "auth_scope": "read_only",
+    "auth_remaining_human": "未授权(只读)",
+    "can_revoke": False,
+}
 
-status_var = tk.StringVar(value="● VeriPane 待命")
+status_var = tk.StringVar(value="◐ 只读模式 (未授权)")
 status_lbl = tk.Label(
     root,
     textvariable=status_var,
-    fg="#4ADE80",
+    fg="#93C5FD",
     bg="#151C28",
     font=("Segoe UI", 9, "bold"),
     anchor="w",
@@ -111,6 +122,9 @@ def on_action():
     else:
         _emit({"event": "request_estop"})
 
+def on_revoke():
+    _emit({"event": "request_revoke_auth"})
+
 action_btn = tk.Button(
     root,
     text="急停",
@@ -123,7 +137,21 @@ action_btn = tk.Button(
     pady=4,
     cursor="hand2",
 )
-action_btn.pack(side="right", padx=8, pady=6)
+action_btn.pack(side="right", padx=(4, 8), pady=6)
+
+revoke_btn = tk.Button(
+    root,
+    text="撤销授权",
+    command=on_revoke,
+    bg="#7C2D12",
+    fg="#FED7AA",
+    font=("Segoe UI", 9, "bold"),
+    relief="flat",
+    padx=8,
+    pady=4,
+    cursor="hand2",
+)
+_revoke_visible = [False]
 
 def _refresh_ui():
     if state["emergency_stop"]:
@@ -131,16 +159,50 @@ def _refresh_ui():
         status_lbl.configure(bg="#3B1219", fg="#FCA5A5")
         status_var.set("■ 已急停 (STOP)")
         action_btn.configure(text="点此复位急停", bg="#D97706", fg="#FFFFFF")
-    else:
+        if _revoke_visible[0]:
+            revoke_btn.pack_forget()
+            _revoke_visible[0] = False
+        return
+
+    action_btn.configure(text="急停", bg="#334155", fg="#FFFFFF")
+    if state["pending_approvals"] > 0:
+        root.configure(bg="#272013")
+        status_lbl.configure(bg="#272013", fg="#FCD34D")
+        status_var.set(f"▲ 等待本机确认 ({state['pending_approvals']})")
+    elif state["strict_mode"]:
         root.configure(bg="#151C28")
         status_lbl.configure(bg="#151C28", fg="#4ADE80")
-        extra = ""
-        if state["pending_approvals"] > 0:
-            extra = f" | 待批:{state['pending_approvals']}"
-        elif state["active_sessions"] > 0:
-            extra = f" | 会话:{state['active_sessions']}"
-        status_var.set(f"● VeriPane 待命{extra}")
-        action_btn.configure(text="急停", bg="#334155", fg="#FFFFFF")
+        extra = f" | 会话:{state['active_sessions']}" if state["active_sessions"] > 0 else ""
+        status_var.set(f"● 严格模式{extra}")
+    elif state["auth_state"] == "authorized":
+        root.configure(bg="#0F241D")
+        status_lbl.configure(bg="#0F241D", fg="#4ADE80")
+        scope_cn = "全部" if state["auth_scope"] == "all" else "白名单"
+        rem = state["auth_remaining_human"] or "本次会话"
+        status_var.set(f"● 一次授权({scope_cn}) {rem}")
+    elif state["auth_state"] == "expired":
+        root.configure(bg="#1E2430")
+        status_lbl.configure(bg="#1E2430", fg="#FBBF24")
+        status_var.set("◐ 只读模式 (授权已过期)")
+    elif state["auth_state"] == "revoked":
+        root.configure(bg="#1E2430")
+        status_lbl.configure(bg="#1E2430", fg="#94A3B8")
+        status_var.set("◐ 只读模式 (已撤销)")
+    else:
+        root.configure(bg="#151C28")
+        status_lbl.configure(bg="#151C28", fg="#93C5FD")
+        if state["active_sessions"] > 0:
+            status_var.set(f"● 会话授权中 ({state['active_sessions']})")
+        else:
+            status_var.set("◐ 只读模式 (待一次授权)")
+
+    should_show_revoke = bool(state["can_revoke"] and not state["emergency_stop"])
+    if should_show_revoke and not _revoke_visible[0]:
+        revoke_btn.pack(side="right", padx=(4, 2), pady=6)
+        _revoke_visible[0] = True
+    elif not should_show_revoke and _revoke_visible[0]:
+        revoke_btn.pack_forget()
+        _revoke_visible[0] = False
 
 def _poll_commands():
     try:
@@ -154,12 +216,17 @@ def _poll_commands():
                 state["emergency_stop"] = bool(msg.get("emergency_stop", False))
                 state["pending_approvals"] = int(msg.get("pending_approvals", 0))
                 state["active_sessions"] = int(msg.get("active_sessions", 0))
+                state["strict_mode"] = bool(msg.get("strict_mode", False))
+                state["auth_state"] = str(msg.get("auth_state", "not_granted"))
+                state["auth_scope"] = str(msg.get("auth_scope", "read_only"))
+                state["auth_remaining_human"] = str(msg.get("auth_remaining_human", ""))
+                state["can_revoke"] = bool(msg.get("can_revoke", False))
                 _refresh_ui()
     except queue.Empty:
         pass
     root.after(150, _poll_commands)
 
-# Prevent accidental close from killing the reset pill; minimize instead.
+# Prevent accidental close from killing the control pill; minimize instead.
 root.protocol("WM_DELETE_WINDOW", root.iconify)
 
 def _reveal_without_focus():
@@ -215,7 +282,6 @@ def _reveal_without_focus():
             user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOPMOST | WS_EX_TOOLWINDOW)
             noactivate_applied = bool(int(user32.GetWindowLongW(hwnd, GWL_EXSTYLE)) & WS_EX_NOACTIVATE)
             excluded = bool(user32.SetWindowDisplayAffinity(hwnd, 0x00000011))
-            # Reveal topmost WITHOUT activating or stealing keyboard/foreground focus!
             user32.ShowWindow(hwnd, SW_SHOWNOACTIVATE)
             user32.SetWindowPos(
                 hwnd,
@@ -226,8 +292,6 @@ def _reveal_without_focus():
                 h,
                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW | SWP_FRAMECHANGED,
             )
-            # If Tk's UpdateWrapper momentarily activated the wrapper HWND during update_idletasks(),
-            # immediately return foreground focus to the user's previous window!
             cur_fg = int(user32.GetForegroundWindow() or 0)
             if _prev_fg_hwnd and cur_fg == int(hwnd) and user32.IsWindow(_prev_fg_hwnd):
                 user32.SetForegroundWindow(_prev_fg_hwnd)
@@ -254,17 +318,19 @@ root.mainloop()
 
 
 class LocalDesktopResetHud:
-    """Manages the local interactive floating HUD button inside the MCP server session."""
+    """Manages the local interactive floating HUD pill inside the MCP server session."""
 
     def __init__(
         self,
         *,
         on_request_reset: Callable[[], Awaitable[Any]],
         on_request_estop: Callable[[], Awaitable[Any]],
+        on_request_revoke_auth: Callable[[], Awaitable[Any]] | None = None,
         enabled: bool = True,
     ) -> None:
         self._on_request_reset = on_request_reset
         self._on_request_estop = on_request_estop
+        self._on_request_revoke_auth = on_request_revoke_auth
         self.enabled = enabled
         self._proc: asyncio.subprocess.Process | None = None
         self._reader_task: asyncio.Task[None] | None = None
@@ -276,6 +342,11 @@ class LocalDesktopResetHud:
             "emergency_stop": False,
             "pending_approvals": 0,
             "active_sessions": 0,
+            "strict_mode": False,
+            "auth_state": "not_granted",
+            "auth_scope": "read_only",
+            "auth_remaining_human": "未授权(只读)",
+            "can_revoke": False,
         }
         self._reset_in_flight = False
 
@@ -292,6 +363,10 @@ class LocalDesktopResetHud:
             "noactivate": self._noactivate and self.running,
             "windows_session_id": self._windows_session_id,
             "window_title": HUD_WINDOW_TITLE,
+            "auth_state": self._last_state.get("auth_state", "not_granted"),
+            "auth_scope": self._last_state.get("auth_scope", "read_only"),
+            "auth_remaining_human": self._last_state.get("auth_remaining_human", ""),
+            "can_revoke": bool(self._last_state.get("can_revoke", False)),
         }
 
     async def start(self) -> None:
@@ -332,11 +407,21 @@ class LocalDesktopResetHud:
         emergency_stop: bool,
         pending_approvals: int = 0,
         active_sessions: int = 0,
+        strict_mode: bool = False,
+        auth_state: str = "not_granted",
+        auth_scope: str = "read_only",
+        auth_remaining_human: str = "",
+        can_revoke: bool = False,
     ) -> None:
         self._last_state = {
             "emergency_stop": bool(emergency_stop),
             "pending_approvals": int(pending_approvals),
             "active_sessions": int(active_sessions),
+            "strict_mode": bool(strict_mode),
+            "auth_state": str(auth_state),
+            "auth_scope": str(auth_scope),
+            "auth_remaining_human": str(auth_remaining_human),
+            "can_revoke": bool(can_revoke),
         }
         if not self.running or self._proc is None or self._proc.stdin is None:
             return
@@ -392,6 +477,8 @@ class LocalDesktopResetHud:
                         asyncio.create_task(self._handle_reset())
                 elif kind == "request_estop":
                     asyncio.create_task(self._handle_estop())
+                elif kind == "request_revoke_auth":
+                    asyncio.create_task(self._handle_revoke_auth())
         except asyncio.CancelledError:
             return
         except Exception as exc:
@@ -412,3 +499,11 @@ class LocalDesktopResetHud:
             await self._on_request_estop()
         except Exception as exc:
             logger.warning("HUD local estop callback failed: %s", exc)
+
+    async def _handle_revoke_auth(self) -> None:
+        if self._on_request_revoke_auth is None:
+            return
+        try:
+            await self._on_request_revoke_auth()
+        except Exception as exc:
+            logger.warning("HUD local revoke_auth callback failed: %s", exc)

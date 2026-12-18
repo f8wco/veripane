@@ -420,6 +420,8 @@ class CoreEngineServer:
             return
 
         if isinstance(cmd, ExecuteActionCommand):
+            if not self.config.dry_run:
+                self.safety.mark_agent_active(1500)
             outcome = await asyncio.to_thread(self.executor.execute, cmd.action)
             await self._safe_send(
                 ws,

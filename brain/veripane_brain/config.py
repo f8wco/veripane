@@ -102,10 +102,17 @@ class AgentConfig(BaseModel):
 
 
 class SafetyConfig(BaseModel):
-    # Tier-1 session_open requires local user desktop confirmation by default!
-    # Only set to False in a local config file when running user-controlled automated tests.
+    # Default authorization mode is One-Time Authorization (`strict_mode = False`).
+    # Set `strict_mode = True` (or pass `--strict-auth`) to revert to legacy 4-tier per-app confirmation.
+    strict_mode: bool = False
+    one_time_default_scope: Literal["all", "allowlist", "read_only"] = "all"
+    one_time_default_duration: Literal["session", "24h"] = "session"
+    one_time_idle_timeout_sec: int = 7200  # 2h idle auto-expiry for session grants (0 = no idle cap)
+    auto_prompt_one_time_auth: bool = False  # Enabled automatically by `veripane mcp --live`
+    prompt_local_danger_confirmation: bool = True  # Pop local-only modal on the 5 real danger classes
+    # Local desktop user approval required before granting authorization (never self-approved remotely!)
     require_local_session_approval: bool = True
-    session_approval_timeout_sec: int = 30
+    session_approval_timeout_sec: int = 45
     confirmation_countdown_ms: int = 4000
     auto_approve_high_risk: bool = False
     enable_prompt_injection_shield: bool = True

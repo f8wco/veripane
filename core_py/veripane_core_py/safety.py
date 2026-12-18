@@ -47,6 +47,23 @@ class SafetySignal:
     timestamp_ms: int
 
 
+_MODIFIER_ONLY_VKS: frozenset[int] = frozenset(
+    {
+        0x10,  # VK_SHIFT
+        0x11,  # VK_CONTROL
+        0x12,  # VK_MENU (Alt)
+        0xA0,  # VK_LSHIFT
+        0xA1,  # VK_RSHIFT
+        0xA2,  # VK_LCONTROL
+        0xA3,  # VK_RCONTROL
+        0xA4,  # VK_LMENU
+        0xA5,  # VK_RMENU
+        0x5B,  # VK_LWIN
+        0x5C,  # VK_RWIN
+    }
+)
+
+
 class HumanOverrideDetector:
     """Pure deterministic detector distinguishing physical user input from AI-injected SendInput."""
 
@@ -55,6 +72,7 @@ class HumanOverrideDetector:
         self.double_esc_window_ms = max(100, double_esc_window_ms)
         self._anchor_mouse: tuple[int, int] | None = None
         self._last_esc_down_ms: int | None = None
+        self._agent_active_until_ms: int = 0
         self.injected_mouse_events: int = 0
         self.injected_key_events: int = 0
         self.physical_events: int = 0
@@ -62,6 +80,16 @@ class HumanOverrideDetector:
     def reset(self) -> None:
         self._anchor_mouse = None
         self._last_esc_down_ms = None
+        self._agent_active_until_ms = 0
+
+    def mark_agent_active(self, window_ms: int = 1500, *, now_ms: int | None = None) -> None:
+        """Marks an active AI input window during which any physical human keypress takes back control."""
+        t = now_epoch_ms() if now_ms is None else int(now_ms)
+        self._agent_active_until_ms = max(self._agent_active_until_ms, t + max(100, int(window_ms)))
+
+    def is_agent_active(self, now_ms: int | None = None) -> bool:
+        t = now_epoch_ms() if now_ms is None else int(now_ms)
+        return t <= self._agent_active_until_ms
 
     def on_mouse_event(
         self,
@@ -98,6 +126,8 @@ class HumanOverrideDetector:
         flags: int,
         is_key_down: bool,
         now_ms: int,
+        *,
+        agent_active: bool | None = None,
     ) -> SafetyReason | None:
         is_injected = bool(flags & LLKHF_INJECTED)
         if is_injected:
@@ -116,6 +146,10 @@ class HumanOverrideDetector:
                     self._last_esc_down_ms = None
                     return "double_escape"
             self._last_esc_down_ms = now_ms
+            return None
+        active = self.is_agent_active(now_ms) if agent_active is None else bool(agent_active)
+        if active and vk_code not in _MODIFIER_ONLY_VKS:
+            return "human_keyboard_override"
         return None
 
 
@@ -146,6 +180,9 @@ class SafetyController:
 
     def is_stopped(self) -> bool:
         return self._stopped_event.is_set()
+
+    def mark_agent_active(self, window_ms: int = 1500) -> None:
+        self.detector.mark_agent_active(window_ms=window_ms)
 
     def trigger_stop(self, reason: SafetyReason) -> None:
         with self._lock:

@@ -26,6 +26,7 @@ pub struct VirtualDesktopInfo {
 #[serde(rename_all = "snake_case")]
 pub enum SafetyReason {
     HumanMouseOverride,
+    HumanKeyboardOverride,
     DoubleEscape,
     F8Hotkey,
     VoiceStop,
