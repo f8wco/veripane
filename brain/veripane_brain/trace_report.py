@@ -36,6 +36,7 @@ def _extract_step_duration_ms(step: dict[str, Any]) -> float:
         "menu_bar_result",
         "control_state_result",
         "form_result",
+        "window_list_result",
     ):
         sub = step.get(key)
         if isinstance(sub, dict) and isinstance(sub.get("elapsed_ms"), (int, float)):

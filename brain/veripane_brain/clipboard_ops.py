@@ -37,7 +37,21 @@ _SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 
 def contains_sensitive_secret(text: str) -> str:
     """Returns matched secret rule name if `text` contains a high-confidence credential/key, else ''."""
-    if not text:
+    # Minimum match length across all 6 patterns is 20 chars (AKIA + 16); fast O(1) length + prefix prefilter!
+    if not text or len(text) < 20:
+        return ""
+    if not (
+        "sk-" in text
+        or "ghp_" in text
+        or "github_pat_" in text
+        or "AIza" in text
+        or "AKIA" in text
+        or "-----BEGIN " in text
+        or "gho_" in text
+        or "ghu_" in text
+        or "ghs_" in text
+        or "ghr_" in text
+    ):
         return ""
     for rule_name, rx in _SECRET_PATTERNS:
         if rx.search(text):

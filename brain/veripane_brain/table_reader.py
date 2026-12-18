@@ -195,45 +195,63 @@ def cluster_elements_into_table(
     compiled_regex: re.Pattern[str] | None = None,
 ) -> tuple[list[str], list[list[str]], list[dict[str, str]], int]:
     """Clusters positioned UIA/OCR elements into 2D rows & header-keyed records with secret redaction."""
-    cells: list[tuple[int, int, str, str]] = []  # (cy, x1, text, control_type)
-    for el in elements:
-        if el.control_type not in _TABLE_CELL_TYPES:
+    cell_types = _TABLE_CELL_TYPES
+    chrome_skip = _CHROME_SKIP_LOW
+    cells: list[tuple[int, int, int, str, bool]] = []  # (cy, x1, idx, text, is_header)
+    cells_append = cells.append
+    for idx, el in enumerate(elements):
+        ct = el.control_type
+        if ct not in cell_types:
             continue
-        txt = _cell_text(el)
-        if not txt or txt.lower() in _CHROME_SKIP_LOW:
+        nm = el.name
+        txt = nm.strip() if nm else ""
+        if not txt:
+            v = el.value
+            if v:
+                txt = str(v).strip()
+        if not txt:
+            continue
+        if len(txt) <= 12 and txt.lower() in chrome_skip:
             continue
         x1, y1, x2, y2 = el.bbox_norm
         if (x2 - x1) < 2 or (y2 - y1) < 2:
             continue
-        cy = (y1 + y2) // 2
-        cells.append((cy, x1, txt, el.control_type))
+        cells_append(((y1 + y2) >> 1, x1, idx, txt, ct == "HeaderItem"))
 
     if not cells:
         return ([], [], [], 0)
 
-    # Sort top-to-bottom, then left-to-right
-    cells.sort(key=lambda c: (c[0], c[1]))
+    # Pure-C tuple sort top-to-bottom, left-to-right (unique `idx` avoids Python key lambda!)
+    cells.sort()
 
     # Cluster into visual rows within `row_tolerance_norm`
-    raw_rows: list[tuple[int, list[tuple[int, str, str]]]] = []
-    for cy, x1, txt, ctype in cells:
-        if raw_rows and abs(cy - raw_rows[-1][0]) <= row_tolerance_norm:
-            raw_rows[-1][1].append((x1, txt, ctype))
+    raw_rows: list[tuple[int, list[tuple[int, int, str, bool]]]] = []
+    last_cy = -10_000
+    cur_items: list[tuple[int, int, str, bool]] | None = None
+    for cy, x1, idx, txt, is_h in cells:
+        if cur_items is not None and (cy - last_cy) <= row_tolerance_norm:
+            cur_items.append((x1, idx, txt, is_h))
         else:
-            raw_rows.append((cy, [(x1, txt, ctype)]))
+            cur_items = [(x1, idx, txt, is_h)]
+            raw_rows.append((cy, cur_items))
+            last_cy = cy
 
     redacted_cells = 0
     clean_rows: list[tuple[bool, list[str]]] = []
+    sec_fn = contains_sensitive_secret
     for _cy, items in raw_rows:
-        items.sort(key=lambda it: it[0])
-        is_hdr = any(it[2] == "HeaderItem" for it in items)
+        if len(items) > 1:
+            items.sort()
+        is_hdr = False
         row_vals: list[str] = []
         last_x = -999
-        for x1, txt, _ct in items:
+        for x1, _idx, txt, is_h in items:
+            if is_h:
+                is_hdr = True
             # Deduplicate identical overlapping cells (e.g. ListItem + overlaid Text at same x)
-            if row_vals and row_vals[-1] == txt and abs(x1 - last_x) <= 15:
+            if row_vals and row_vals[-1] == txt and (x1 - last_x) <= 15:
                 continue
-            if contains_sensitive_secret(txt):
+            if len(txt) >= 20 and sec_fn(txt):
                 txt = "[REDACTED]"
                 redacted_cells += 1
             row_vals.append(txt)
@@ -277,16 +295,21 @@ def cluster_elements_into_table(
 
     data_rows = data_rows[:max_rows]
 
-    # Build header-keyed records
-    records: list[dict[str, str]] = []
-    max_cols = max([len(headers)] + [len(r) for r in data_rows]) if data_rows else len(headers)
+    # Build header-keyed records (C-level `dict(zip(...))` fast path for full-width rows!)
+    max_cols = max((len(r) for r in data_rows), default=0)
+    if len(headers) > max_cols:
+        max_cols = len(headers)
     eff_headers = [
         (headers[i] if i < len(headers) and headers[i] else f"col_{i + 1}")
         for i in range(max_cols)
     ]
-    for r in data_rows:
-        rec = {eff_headers[i]: (r[i] if i < len(r) else "") for i in range(len(eff_headers))}
-        records.append(rec)
+    n_hdr = len(eff_headers)
+    records = [
+        dict(zip(eff_headers, r))
+        if len(r) == n_hdr
+        else {eff_headers[i]: (r[i] if i < len(r) else "") for i in range(n_hdr)}
+        for r in data_rows
+    ]
 
     return (headers, data_rows, records, redacted_cells)
 
@@ -303,13 +326,14 @@ def _finalize_table(
 ) -> tuple[list[str], list[list[str]], list[dict[str, str]], int]:
     """Redacts secret cells, filters rows, caps `max_rows`, and builds header-keyed `records`."""
     redacted_cells = 0
+    sec_fn = contains_sensitive_secret
 
     def _redact_row(r: list[str]) -> list[str]:
         nonlocal redacted_cells
         out: list[str] = []
         for cell in r:
-            txt = str(cell).strip()
-            if txt and contains_sensitive_secret(txt):
+            txt = cell.strip() if type(cell) is str else str(cell).strip()
+            if len(txt) >= 20 and sec_fn(txt):
                 out.append("[REDACTED]")
                 redacted_cells += 1
             else:
@@ -317,7 +341,11 @@ def _finalize_table(
         return out
 
     headers = _redact_row(raw_headers) if (include_headers and raw_headers) else []
-    data_rows = [_redact_row(r) for r in raw_rows if any(str(c).strip() for c in r)]
+    data_rows: list[list[str]] = []
+    for r in raw_rows:
+        rr = _redact_row(r)
+        if any(rr):
+            data_rows.append(rr)
 
     if filter_pattern:
         flt_low = filter_pattern.lower()
@@ -336,15 +364,20 @@ def _finalize_table(
 
     data_rows = data_rows[:max_rows]
 
-    records: list[dict[str, str]] = []
-    max_cols = max([len(headers)] + [len(r) for r in data_rows]) if data_rows else len(headers)
+    max_cols = max((len(r) for r in data_rows), default=0)
+    if len(headers) > max_cols:
+        max_cols = len(headers)
     eff_headers = [
         (headers[i] if i < len(headers) and headers[i] else f"col_{i + 1}")
         for i in range(max_cols)
     ]
-    for r in data_rows:
-        rec = {eff_headers[i]: (r[i] if i < len(r) else "") for i in range(len(eff_headers))}
-        records.append(rec)
+    n_hdr = len(eff_headers)
+    records = [
+        dict(zip(eff_headers, r))
+        if len(r) == n_hdr
+        else {eff_headers[i]: (r[i] if i < len(r) else "") for i in range(n_hdr)}
+        for r in data_rows
+    ]
 
     return (headers, data_rows, records, redacted_cells)
 

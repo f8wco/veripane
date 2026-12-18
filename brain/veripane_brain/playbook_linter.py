@@ -46,6 +46,7 @@ from veripane_brain.window_manager import (
     parse_close_window_spec,
     parse_focus_window_spec,
     parse_launch_app_spec,
+    parse_read_window_list_spec,
     parse_window_arrange_spec,
     resolve_launch_target,
 )
@@ -67,6 +68,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "invoke_menu_bar": parse_menu_bar_spec,
     "read_control_state": parse_read_control_state_spec,
     "fill_form": parse_fill_form_spec,
+    "read_window_list": parse_read_window_list_spec,
     "scroll_until": parse_scroll_until_spec,
     "click_text": parse_click_text_spec,
     "hover_text": parse_hover_text_spec,

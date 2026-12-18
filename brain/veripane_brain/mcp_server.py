@@ -150,16 +150,19 @@ from veripane_brain.window_manager import (
     CloseWindowSpec,
     FocusWindowSpec,
     LaunchAppSpec,
+    ReadWindowListSpec,
     WindowArrangeSpec,
     WindowEntry,
     execute_close_window,
     execute_focus_window,
     execute_launch_app,
+    execute_read_window_list,
     execute_window_arrange,
     list_desktop_windows,
     parse_close_window_spec,
     parse_focus_window_spec,
     parse_launch_app_spec,
+    parse_read_window_list_spec,
     parse_window_arrange_spec,
 )
 
@@ -708,6 +711,20 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
                 "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 10000, "default": 2000},
                 "stop_on_error": {"type": "boolean", "default": True},
+            },
+        },
+        {
+            "title": "ReadWindowListAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_window_list"},
+                "process_name": {"type": "string", "default": "", "description": "Optional process name or friendly alias filter (e.g. notepad, edge, msinfo32)."},
+                "title_contains": {"type": "string", "default": "", "description": "Optional public window title substring filter (never matches redacted Tier-3 titles)."},
+                "include_minimized": {"type": "boolean", "default": True},
+                "monitor_index": {"type": "integer", "minimum": 0, "maximum": 15},
+                "max_windows": {"type": "integer", "minimum": 1, "maximum": 100, "default": 40},
+                "require_match": {"type": "boolean", "default": False},
             },
         },
     ]
@@ -2351,6 +2368,7 @@ class VeriPanePluginRuntime:
                 "invoke_menu_bar",
                 "read_control_state",
                 "fill_form",
+                "read_window_list",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2392,6 +2410,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_control_state_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
+                    elif kind_s == "read_window_list":
+                        parsed_actions.append(parse_read_window_list_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -2583,7 +2603,14 @@ class VeriPanePluginRuntime:
             not (
                 isinstance(
                     a,
-                    (WaitUntilSpec, AssertScreenSpec, ReadTextSpec, ReadTableSpec, ReadControlStateSpec),
+                    (
+                        WaitUntilSpec,
+                        AssertScreenSpec,
+                        ReadTextSpec,
+                        ReadTableSpec,
+                        ReadControlStateSpec,
+                        ReadWindowListSpec,
+                    ),
                 )
                 or (isinstance(a, ClipboardOpsSpec) and a.op == "read")
             )
@@ -3781,6 +3808,53 @@ class VeriPanePluginRuntime:
                     break
                 executed_count += 1
                 uia = None
+                continue
+
+            if isinstance(act, ReadWindowListSpec):
+                dispatched_count += 1
+                mon_i = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+                wl_out = await execute_read_window_list(
+                    act,
+                    monitor=mon_i,
+                    gatekeeper=self.gatekeeper,
+                    auth_manager=self.auth,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_wl: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": wl_out.ok,
+                    "executed": wl_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": wl_out.blocked_by_emergency_stop,
+                    "tier": wl_out.tier,
+                    "rule_id": "",
+                    "message": wl_out.reason,
+                    "window_list_result": wl_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_window_list_{wl_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_wl)
+                if not wl_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "read_window_list"
+                    failed_tier = wl_out.tier
+                    top_status = wl_out.status
+                    top_error_code = wl_out.error_code
+                    top_reason = wl_out.reason
+                    if wl_out.blocked_by_emergency_stop:
+                        blocked_count += 1
+                    break
+                executed_count += 1
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -5427,8 +5501,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 24 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 25 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

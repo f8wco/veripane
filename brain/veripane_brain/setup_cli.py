@@ -661,7 +661,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_val = sub.add_parser(
         "validate",
-        help="Offline static preflight linter for VeriPane JSON playbooks (validates all 20 primitives, {{var}} placeholders, hardcoded secrets, and Tier-2/3 safety risks)",
+        help="Offline static preflight linter for VeriPane JSON playbooks (validates all 25 primitives, {{var}} placeholders, hardcoded secrets, and Tier-2/3 safety risks)",
     )
     p_val.add_argument("playbook", help="Path to JSON playbook file")
     p_val.add_argument(
@@ -677,6 +677,17 @@ def main(argv: list[str] | None = None) -> int:
         help="Treat Tier-2 safety warnings as errors (non-zero exit code)",
     )
     p_val.add_argument("--json", action="store_true", help="Output structured JSON lint report")
+
+    p_win = sub.add_parser(
+        "windows",
+        help="List open Windows desktop windows with multi-monitor geometry and automatic Tier-3 privacy redaction",
+    )
+    p_win.add_argument("--process", default="", help="Filter by process name or friendly alias (e.g. notepad, edge, msinfo32)")
+    p_win.add_argument("--title", default="", help="Filter by public window title substring")
+    p_win.add_argument("--no-minimized", action="store_true", help="Exclude minimized windows")
+    p_win.add_argument("--monitor", type=int, default=None, help="Filter by zero-based monitor index")
+    p_win.add_argument("--max", type=int, default=40, help="Maximum windows to return (1..100, default: 40)")
+    p_win.add_argument("--json", action="store_true", help="Output structured JSON window inventory")
 
     p_mcp = sub.add_parser("mcp", help="Launch VeriPane MCP server (forwards remaining args)")
     p_mcp.add_argument("mcp_args", nargs=argparse.REMAINDER)
@@ -890,6 +901,53 @@ def main(argv: list[str] | None = None) -> int:
             for w in rep.get("warnings", []):
                 print(f"  [WARN]  {w.get('code')}: {w.get('message')}")
         return 0 if rep.get("ok") else 1
+
+    if args.cmd == "windows":
+        from veripane_brain import __version__
+        from veripane_brain.config import SafetyConfig
+        from veripane_brain.gatekeeper import PreActionGatekeeper
+        from veripane_brain.window_manager import (
+            ReadWindowListSpec,
+            filter_window_entries,
+            list_desktop_windows,
+        )
+
+        t_w0 = time.perf_counter()
+        gk = PreActionGatekeeper(SafetyConfig(strict_mode=False))
+        raw_wins = list_desktop_windows(None, gatekeeper=gk, max_windows=max(int(args.max), 60))
+        wspec = ReadWindowListSpec(
+            process_name=str(args.process or "").strip(),
+            title_contains=str(args.title or "").strip(),
+            include_minimized=not bool(args.no_minimized),
+            monitor_index=args.monitor,
+            max_windows=max(1, min(100, int(args.max))),
+        )
+        filtered = filter_window_entries(raw_wins, wspec)
+        pub = [w.to_public_dict() for w in filtered]
+        red_cnt = sum(1 for w in filtered if w.blocked_tier3)
+        fg_h = next((int(w.hwnd) for w in raw_wins if w.is_foreground), 0)
+        elapsed_w = round((time.perf_counter() - t_w0) * 1000.0, 1)
+        payload = {
+            "ok": True,
+            "version": __version__,
+            "window_count": len(pub),
+            "redacted_count": red_cnt,
+            "foreground_hwnd": fg_h,
+            "elapsed_ms": elapsed_w,
+            "windows": pub,
+        }
+        if args.json:
+            print(json.dumps(payload, ensure_ascii=False, indent=2))
+        else:
+            print(f"VeriPane Windows ({len(pub)} open, {red_cnt} Tier-3 redacted, {elapsed_w} ms):")
+            for w in pub:
+                fg_tag = "*" if w["is_foreground"] else " "
+                min_tag = " [MIN]" if w["is_minimized"] else ""
+                print(
+                    f"  {fg_tag} hwnd={w['hwnd']} mon#{w['monitor_index']} {w['process_name']} — "
+                    f"{w['window_title']}{min_tag}"
+                )
+        return 0
 
     if args.cmd == "mcp":
         from veripane_brain.mcp_server import main as mcp_main

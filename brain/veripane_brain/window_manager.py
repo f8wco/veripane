@@ -17,7 +17,7 @@ from pathlib import Path
 import subprocess
 import sys
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
 
 from veripane_brain.auth import AuthTier, AuthorizationManager
@@ -1549,4 +1549,200 @@ async def execute_window_arrange(
         reason=f"Arranged '{target.process_name}' (hwnd={target.hwnd}) -> {spec.layout} on monitor #{mon_idx} in {elapsed:.1f} ms",
         elapsed_ms=elapsed,
         target=target.to_public_dict(),
+    )
+
+
+# ---- 25th Zero-Coordinate Semantic Primitive: `read_window_list` (Read-Only Safe!) ----
+
+
+@dataclass(frozen=True)
+class ReadWindowListSpec:
+    process_name: str = ""
+    title_contains: str = ""
+    include_minimized: bool = True
+    monitor_index: int | None = None
+    max_windows: int = 40
+    require_match: bool = False
+
+
+@dataclass
+class ReadWindowListOutcome:
+    ok: bool
+    status: str  # "ok" | "no_match" | "blocked_by_emergency_stop"
+    windows: list[dict[str, Any]] = field(default_factory=list)
+    window_count: int = 0
+    redacted_count: int = 0
+    foreground_hwnd: int = 0
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "window_count": self.window_count,
+            "redacted_count": self.redacted_count,
+            "foreground_hwnd": self.foreground_hwnd,
+            "windows": self.windows,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_window_list_spec(raw: dict[str, Any], *, index: int = 0) -> ReadWindowListSpec:
+    """Strictly validates a `read_window_list` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "process_name",
+        "title_contains",
+        "include_minimized",
+        "monitor_index",
+        "max_windows",
+        "require_match",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _opt_str(name: str) -> str:
+        v = raw.get(name, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
+        return v.strip()
+
+    inc_min = raw.get("include_minimized", True)
+    if not isinstance(inc_min, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_minimized': boolean required")
+
+    mon_idx = raw.get("monitor_index")
+    if mon_idx is not None:
+        if not isinstance(mon_idx, int) or isinstance(mon_idx, bool) or mon_idx < 0 or mon_idx > 15:
+            raise ValueError(f"Validation failed at '{prefix}.monitor_index': integer in [0, 15] required")
+
+    max_w = raw.get("max_windows", 40)
+    if not isinstance(max_w, int) or isinstance(max_w, bool) or max_w < 1 or max_w > 100:
+        raise ValueError(f"Validation failed at '{prefix}.max_windows': integer in [1, 100] required")
+
+    req_m = raw.get("require_match", False)
+    if not isinstance(req_m, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_match': boolean required")
+
+    return ReadWindowListSpec(
+        process_name=_opt_str("process_name"),
+        title_contains=_opt_str("title_contains"),
+        include_minimized=inc_min,
+        monitor_index=int(mon_idx) if mon_idx is not None else None,
+        max_windows=int(max_w),
+        require_match=req_m,
+    )
+
+
+def filter_window_entries(
+    entries: list[WindowEntry],
+    spec: ReadWindowListSpec,
+) -> list[WindowEntry]:
+    """Filters enumerated desktop windows safely without exposing redacted Tier-3 titles to `title_contains`."""
+    proc_filter = spec.process_name.strip().lower()
+    proc_aliases = _FRIENDLY_PROCESS_ALIASES.get(proc_filter) if proc_filter else None
+    title_low = spec.title_contains.strip().lower()
+
+    out: list[WindowEntry] = []
+    for w in entries:
+        if not spec.include_minimized and w.is_minimized:
+            continue
+        if spec.monitor_index is not None and int(w.monitor_index) != spec.monitor_index:
+            continue
+        if proc_filter:
+            wp = (w.process_name or "").strip().lower()
+            if proc_aliases is not None:
+                if wp not in proc_aliases:
+                    continue
+            elif proc_filter not in wp:
+                continue
+        if title_low:
+            # Never match `title_contains` against redacted Tier-3 `raw_title` (prevents title oracle leaks!)
+            if w.blocked_tier3 or title_low not in (w.window_title or "").lower():
+                continue
+        out.append(w)
+        if len(out) >= spec.max_windows:
+            break
+    return out
+
+
+async def execute_read_window_list(
+    spec: ReadWindowListSpec,
+    *,
+    monitor: MonitorInfo | None,
+    monitors: list[MonitorInfo] | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    auth_manager: AuthorizationManager | None = None,
+    is_emergency_stopped: Callable[[], bool],
+    list_fn: Callable[[], list[WindowEntry]] | None = None,
+) -> ReadWindowListOutcome:
+    """Returns a structured, multi-monitor, Tier-3-redacted inventory of open Windows desktop windows."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 1)
+
+    if is_emergency_stopped():
+        return ReadWindowListOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_window_list: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    if list_fn is not None:
+        raw_entries = list_fn()
+    else:
+        raw_entries = await asyncio.to_thread(
+            list_desktop_windows,
+            monitor,
+            monitors=monitors,
+            gatekeeper=gatekeeper,
+            auth_manager=auth_manager,
+            max_windows=max(spec.max_windows, 60),
+        )
+
+    matched = filter_window_entries(raw_entries, spec)
+    pub_list = [w.to_public_dict() for w in matched]
+    redacted_cnt = sum(1 for w in matched if w.blocked_tier3)
+    fg_hwnd = next((int(w.hwnd) for w in raw_entries if w.is_foreground), 0)
+    elapsed = _ms()
+
+    if spec.require_match and not pub_list:
+        return ReadWindowListOutcome(
+            ok=False,
+            status="no_match",
+            windows=[],
+            window_count=0,
+            redacted_count=0,
+            foreground_hwnd=fg_hwnd,
+            error_code="window_list_no_match",
+            reason=(
+                f"read_window_list matched 0 windows (process_name={spec.process_name!r}, "
+                f"title_contains={spec.title_contains!r})"
+            ),
+            elapsed_ms=elapsed,
+        )
+
+    return ReadWindowListOutcome(
+        ok=True,
+        status="ok",
+        windows=pub_list,
+        window_count=len(pub_list),
+        redacted_count=redacted_cnt,
+        foreground_hwnd=fg_hwnd,
+        reason=f"read_window_list enumerated {len(pub_list)} windows ({redacted_cnt} Tier-3 redacted) in {elapsed:.1f} ms",
+        elapsed_ms=elapsed,
     )
