@@ -93,6 +93,7 @@ from veripane_brain.control_state import (
     ReadControlStateSpec,
     ReadControlTreeSpec,
     ReadFocusedControlSpec,
+    ReadPixelColorSpec,
     ReadStatusBarSpec,
     ReadTextSelectionSpec,
     execute_read_active_dialog,
@@ -100,6 +101,7 @@ from veripane_brain.control_state import (
     execute_read_control_state,
     execute_read_control_tree,
     execute_read_focused_control,
+    execute_read_pixel_color,
     execute_read_status_bar,
     execute_read_text_selection,
     parse_read_active_dialog_spec,
@@ -107,6 +109,7 @@ from veripane_brain.control_state import (
     parse_read_control_state_spec,
     parse_read_control_tree_spec,
     parse_read_focused_control_spec,
+    parse_read_pixel_color_spec,
     parse_read_status_bar_spec,
     parse_read_text_selection_spec,
 )
@@ -937,6 +940,23 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "max_segments": {"type": "integer", "minimum": 1, "maximum": 60, "default": 24, "description": "Maximum status segments returned left-to-right."},
                 "require_non_empty": {"type": "boolean", "default": False, "description": "Fail if no status bar or zero text segments are found."},
                 "expect_contains": {"type": "string", "default": "", "description": "Optional case-insensitive substring assertion across joined status bar text."},
+            },
+        },
+        {
+            "title": "ReadPixelColorAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_pixel_color"},
+                "x": {"type": "integer", "minimum": 0, "maximum": 1000, "description": "Normalized X coordinate [0,1000] to sample (omit when using 'target')."},
+                "y": {"type": "integer", "minimum": 0, "maximum": 1000, "description": "Normalized Y coordinate [0,1000] to sample (omit when using 'target')."},
+                "target": {"type": "string", "default": "", "description": "Optional UIA control label to sample at its center (zero coordinates)."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "radius_px": {"type": "integer", "minimum": 0, "maximum": 25, "default": 0, "description": "0 for single pixel; >0 averages a (2*r+1)x(2*r+1) square patch via single BitBlt."},
+                "expect_hex": {"type": "string", "default": "", "description": "Optional '#RRGGBB' color assertion."},
+                "expect_color_name": {"type": "string", "enum": ["", "white", "black", "gray", "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "brown"], "default": ""},
+                "tolerance": {"type": "integer", "minimum": 0, "maximum": 255, "default": 16, "description": "Maximum per-channel delta allowed when asserting 'expect_hex'."},
             },
         },
     ]
@@ -2585,6 +2605,7 @@ class VeriPanePluginRuntime:
                 "read_active_dialog",
                 "read_caret_position",
                 "read_status_bar",
+                "read_pixel_color",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2644,6 +2665,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_caret_position_spec(raw, index=idx))
                     elif kind_s == "read_status_bar":
                         parsed_actions.append(parse_read_status_bar_spec(raw, index=idx))
+                    elif kind_s == "read_pixel_color":
+                        parsed_actions.append(parse_read_pixel_color_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -2863,6 +2886,7 @@ class VeriPanePluginRuntime:
                         ReadActiveDialogSpec,
                         ReadCaretPositionSpec,
                         ReadStatusBarSpec,
+                        ReadPixelColorSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -4270,6 +4294,52 @@ class VeriPanePluginRuntime:
                     top_error_code = sb_out.error_code
                     top_reason = sb_out.reason
                     if sb_out.blocked_by_emergency_stop or sb_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadPixelColorSpec):
+                dispatched_count += 1
+                px_out = await execute_read_pixel_color(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_px: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": px_out.ok,
+                    "executed": px_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": px_out.blocked_by_emergency_stop,
+                    "tier": px_out.tier,
+                    "rule_id": px_out.rule_id,
+                    "message": px_out.reason,
+                    "pixel_color_result": px_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_pixel_color_{px_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_px)
+                if not px_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if px_out.status == "denied" else "read_pixel_color"
+                    failed_tier = px_out.tier
+                    failed_rule_id = px_out.rule_id
+                    top_status = px_out.status
+                    top_error_code = px_out.error_code
+                    top_reason = px_out.reason
+                    if px_out.blocked_by_emergency_stop or px_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -6369,8 +6439,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 37 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 38 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

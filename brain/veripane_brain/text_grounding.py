@@ -52,6 +52,44 @@ _DIRECT_FALLBACK_UIA_TYPES = _INTERACTIVE_UIA | frozenset({"Custom", "Group", "P
 _TOGGLE_UIA_TYPES = frozenset({"CheckBox", "RadioButton"})
 _TOGGLE_STATES_KNOWN = frozenset({"on", "off", "indeterminate"})
 
+# Across all 1,114,112 Unicode code points, ONLY 'i' (from U+0130 'İ') and 'k' (from U+212A 'K')
+# can be produced by str.lower() of a non-ASCII character; all other 24 ASCII letters satisfy
+# `(c in s.lower()) <=> (c in s or c.upper() in s)` for EVERY Unicode string `s` without calling `.lower()`.
+# Likewise, every CJK Unified Ideograph (U+4E00..U+9FFF) and every ASCII non-letter is strictly
+# invariant under `.lower()`, so `(c in s.lower()) <=> (c in s)`.
+_SAFE_ASCII_PROBE_RANK: dict[str, int] = {
+    ch: rank for rank, ch in enumerate("zqxjvbpfgwymucldrhsnoate")
+}
+
+
+def _pick_contains_probe(compact_lower: str) -> tuple[str, str]:
+    """Selects a mathematically lossless zero-allocation prefilter probe `(p_lo, p_hi)` for `compact_lower`.
+
+    Returns:
+      - `(inv_char, "")`: single `.lower()`-invariant char (CJK or ASCII digit/symbol); `inv_char in s` is necessary.
+      - `(p_lo, p_hi)`: rarest safe ASCII letter + uppercase; `(p_lo in s or p_hi in s)` is necessary.
+      - `("", "")`: no lossless ASCII/CJK probe available (e.g. pure `'i'`/`'k'` or pure Cyrillic/Greek).
+    """
+    if not compact_lower:
+        return ("", "")
+    inv_char = ""
+    best_letter = ""
+    best_rank = 999
+    for ch in compact_lower:
+        o = ord(ch)
+        if ("\u4e00" <= ch <= "\u9fff") or (o < 128 and not (97 <= o <= 122)):
+            inv_char = ch  # Prefer trailing digit/CJK discriminator (e.g. "Item 90" -> '0', "保存更改" -> '改')
+        else:
+            r = _SAFE_ASCII_PROBE_RANK.get(ch)
+            if r is not None and r < best_rank:
+                best_rank = r
+                best_letter = ch
+    if inv_char:
+        return (inv_char, "")
+    if best_letter:
+        return (best_letter, best_letter.upper())
+    return ("", "")
+
 
 @dataclass(frozen=True)
 class ClickTextSpec:
@@ -507,54 +545,119 @@ def select_best_uia_match(
     mode = spec.match_mode
     rx = spec.compiled_regex
     low_t = spec.text.lower()
+    low_t_len = len(low_t)
     ct = low_t.replace(" ", "") if ("\t" not in low_t and "\n" not in low_t and "\r" not in low_t) else "".join(low_t.split())
     ct_len = len(ct)
     has_space_t = ct != low_t
     interactive = _INTERACTIVE_UIA
 
-    matches: list[tuple[int, int, int, UiaElementInfo]] = []
+    matches: list[tuple[int, int, int, int, UiaElementInfo]] = []
     if mode == "contains":
-        # Inlined zero-call hot path for `contains` (accounts for >90% of desktop grounding calls)
+        # Lossless zero-allocation Unicode probe + deferred-bbox hot path for `contains` (>90% of calls)
         do_compact = ct_len >= 4
-        for el in elements:
-            x1, y1, x2, y2 = el.bbox_norm
-            if (x2 - x1) < 2 or (y2 - y1) < 2:
-                continue
-            ok = False
-            is_exact = False
-            nm = el.name
-            if nm:
-                low_c = nm.strip().lower()
-                if low_c:
+        min_len = ct_len if do_compact else low_t_len
+        p_lo, p_hi = _pick_contains_probe(ct) if ct_len else ("", "")
+        if p_lo and not p_hi:
+            for idx, el in enumerate(elements):
+                ok = False
+                is_exact = False
+                nm = el.name
+                if nm and p_lo in nm and len(nm) >= min_len:
+                    low_c = nm.lower()
                     if low_t in low_c:
                         ok = True
-                        is_exact = low_c == low_t
-                    elif do_compact and len(low_c) >= ct_len and (has_space_t or " " in low_c):
-                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                        is_exact = (len(low_c) == low_t_len and low_c == low_t) or low_c.strip() == low_t
+                    elif do_compact and (has_space_t or " " in low_c or "\t" in low_c or "\n" in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
                         if ct in cc:
                             ok = True
-            if not ok:
-                aid = el.automation_id
-                if aid:
-                    low_a = aid.strip().lower()
-                    if low_a:
+                if not ok:
+                    aid = el.automation_id
+                    if aid and p_lo in aid and len(aid) >= min_len:
+                        low_a = aid.lower()
                         if low_t in low_a:
                             ok = True
-                            is_exact = low_a == low_t
-                        elif do_compact and len(low_a) >= ct_len and (has_space_t or " " in low_a):
-                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                            is_exact = (len(low_a) == low_t_len and low_a == low_t) or low_a.strip() == low_t
+                        elif do_compact and (has_space_t or " " in low_a or "\t" in low_a or "\n" in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a and "\r" not in low_a) else "".join(low_a.split())
                             if ct in ca:
                                 ok = True
-            if not ok:
-                continue
-            is_inter = el.is_enabled and el.control_type in interactive
-            prio = (0 if is_exact else 1) if is_inter else (2 if is_exact else 3)
-            matches.append((prio, int(y1), int(x1), el))
+                if not ok:
+                    continue
+                x1, y1, x2, y2 = el.bbox_norm
+                if (x2 - x1) < 2 or (y2 - y1) < 2:
+                    continue
+                is_inter = el.is_enabled and el.control_type in interactive
+                prio = (0 if is_exact else 1) if is_inter else (2 if is_exact else 3)
+                matches.append((prio, int(y1), int(x1), idx, el))
+        elif p_lo:
+            for idx, el in enumerate(elements):
+                ok = False
+                is_exact = False
+                nm = el.name
+                if nm and (p_lo in nm or p_hi in nm) and len(nm) >= min_len:
+                    low_c = nm.lower()
+                    if low_t in low_c:
+                        ok = True
+                        is_exact = (len(low_c) == low_t_len and low_c == low_t) or low_c.strip() == low_t
+                    elif do_compact and (has_space_t or " " in low_c or "\t" in low_c or "\n" in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
+                        if ct in cc:
+                            ok = True
+                if not ok:
+                    aid = el.automation_id
+                    if aid and (p_lo in aid or p_hi in aid) and len(aid) >= min_len:
+                        low_a = aid.lower()
+                        if low_t in low_a:
+                            ok = True
+                            is_exact = (len(low_a) == low_t_len and low_a == low_t) or low_a.strip() == low_t
+                        elif do_compact and (has_space_t or " " in low_a or "\t" in low_a or "\n" in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a and "\r" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                ok = True
+                if not ok:
+                    continue
+                x1, y1, x2, y2 = el.bbox_norm
+                if (x2 - x1) < 2 or (y2 - y1) < 2:
+                    continue
+                is_inter = el.is_enabled and el.control_type in interactive
+                prio = (0 if is_exact else 1) if is_inter else (2 if is_exact else 3)
+                matches.append((prio, int(y1), int(x1), idx, el))
+        else:
+            for idx, el in enumerate(elements):
+                ok = False
+                is_exact = False
+                nm = el.name
+                if nm and len(nm) >= min_len:
+                    low_c = nm.lower()
+                    if low_t in low_c:
+                        ok = True
+                        is_exact = (len(low_c) == low_t_len and low_c == low_t) or low_c.strip() == low_t
+                    elif do_compact and (has_space_t or " " in low_c or "\t" in low_c or "\n" in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
+                        if ct in cc:
+                            ok = True
+                if not ok:
+                    aid = el.automation_id
+                    if aid and len(aid) >= min_len:
+                        low_a = aid.lower()
+                        if low_t in low_a:
+                            ok = True
+                            is_exact = (len(low_a) == low_t_len and low_a == low_t) or low_a.strip() == low_t
+                        elif do_compact and (has_space_t or " " in low_a or "\t" in low_a or "\n" in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a and "\r" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                ok = True
+                if not ok:
+                    continue
+                x1, y1, x2, y2 = el.bbox_norm
+                if (x2 - x1) < 2 or (y2 - y1) < 2:
+                    continue
+                is_inter = el.is_enabled and el.control_type in interactive
+                prio = (0 if is_exact else 1) if is_inter else (2 if is_exact else 3)
+                matches.append((prio, int(y1), int(x1), idx, el))
     else:
-        for el in elements:
-            x1, y1, x2, y2 = el.bbox_norm
-            if (x2 - x1) < 2 or (y2 - y1) < 2:
-                continue
+        for idx, el in enumerate(elements):
             ok = False
             is_exact = False
             nm = el.name
@@ -566,17 +669,20 @@ def select_best_uia_match(
                     ok, is_exact = _matches_precomputed(aid, mode, low_t, ct, ct_len, has_space_t, rx)
             if not ok:
                 continue
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
             is_inter = el.is_enabled and el.control_type in interactive
             prio = (0 if is_exact else 1) if is_inter else (2 if is_exact else 3)
-            matches.append((prio, int(y1), int(x1), el))
+            matches.append((prio, int(y1), int(x1), idx, el))
 
     if not matches:
         return (None, 0)
     if len(matches) > 1:
-        matches.sort(key=lambda item: (item[0], item[1], item[2]))
+        matches.sort()
     if spec.index >= len(matches):
         return (None, len(matches))
-    return (matches[spec.index][3], len(matches))
+    return (matches[spec.index][4], len(matches))
 
 
 def select_best_ocr_match(boxes: list[Any], spec: ClickTextSpec) -> tuple[Any | None, int]:
@@ -586,30 +692,112 @@ def select_best_ocr_match(boxes: list[Any], spec: ClickTextSpec) -> tuple[Any | 
     mode = spec.match_mode
     rx = spec.compiled_regex
     low_t = spec.text.lower()
-    ct = "".join(low_t.split()) if mode != "regex" else ""
+    low_t_len = len(low_t)
+    ct = (
+        (low_t.replace(" ", "") if ("\t" not in low_t and "\n" not in low_t and "\r" not in low_t) else "".join(low_t.split()))
+        if mode != "regex"
+        else ""
+    )
     ct_len = len(ct)
     has_space_t = ct != low_t
 
-    matches: list[tuple[int, int, int, Any]] = []
-    for b in boxes:
-        txt = str(getattr(b, "text", "") or "")
-        if not txt:
-            continue
-        bbox = getattr(b, "bbox_norm", (0, 0, 0, 0))
-        if len(bbox) != 4 or (bbox[2] - bbox[0]) < 2 or (bbox[3] - bbox[1]) < 2:
-            continue
-        ok, is_exact = _matches_precomputed(txt, mode, low_t, ct, ct_len, has_space_t, rx)
-        if not ok:
-            continue
-        matches.append((0 if is_exact else 1, int(bbox[1]), int(bbox[0]), b))
+    matches: list[tuple[int, int, int, int, Any]] = []
+    if mode == "contains":
+        do_compact = ct_len >= 4
+        min_len = ct_len if do_compact else low_t_len
+        p_lo, p_hi = _pick_contains_probe(ct) if ct_len else ("", "")
+        if p_lo and not p_hi:
+            for idx, b in enumerate(boxes):
+                raw_txt = b.text
+                if not raw_txt:
+                    continue
+                txt = raw_txt if type(raw_txt) is str else str(raw_txt)
+                if p_lo not in txt or len(txt) < min_len:
+                    continue
+                low_c = txt.lower()
+                ok = False
+                is_exact = False
+                if low_t in low_c:
+                    ok = True
+                    is_exact = (len(low_c) == low_t_len and low_c == low_t) or low_c.strip() == low_t
+                elif do_compact and (has_space_t or " " in low_c or "\t" in low_c or "\n" in low_c):
+                    cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
+                    if ct in cc:
+                        ok = True
+                if not ok:
+                    continue
+                bbox = b.bbox_norm
+                if len(bbox) != 4 or (bbox[2] - bbox[0]) < 2 or (bbox[3] - bbox[1]) < 2:
+                    continue
+                matches.append((0 if is_exact else 1, int(bbox[1]), int(bbox[0]), idx, b))
+        elif p_lo:
+            for idx, b in enumerate(boxes):
+                raw_txt = b.text
+                if not raw_txt:
+                    continue
+                txt = raw_txt if type(raw_txt) is str else str(raw_txt)
+                if (p_lo not in txt and p_hi not in txt) or len(txt) < min_len:
+                    continue
+                low_c = txt.lower()
+                ok = False
+                is_exact = False
+                if low_t in low_c:
+                    ok = True
+                    is_exact = (len(low_c) == low_t_len and low_c == low_t) or low_c.strip() == low_t
+                elif do_compact and (has_space_t or " " in low_c or "\t" in low_c or "\n" in low_c):
+                    cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
+                    if ct in cc:
+                        ok = True
+                if not ok:
+                    continue
+                bbox = b.bbox_norm
+                if len(bbox) != 4 or (bbox[2] - bbox[0]) < 2 or (bbox[3] - bbox[1]) < 2:
+                    continue
+                matches.append((0 if is_exact else 1, int(bbox[1]), int(bbox[0]), idx, b))
+        else:
+            for idx, b in enumerate(boxes):
+                raw_txt = b.text
+                if not raw_txt:
+                    continue
+                txt = raw_txt if type(raw_txt) is str else str(raw_txt)
+                if len(txt) < min_len:
+                    continue
+                low_c = txt.lower()
+                ok = False
+                is_exact = False
+                if low_t in low_c:
+                    ok = True
+                    is_exact = (len(low_c) == low_t_len and low_c == low_t) or low_c.strip() == low_t
+                elif do_compact and (has_space_t or " " in low_c or "\t" in low_c or "\n" in low_c):
+                    cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
+                    if ct in cc:
+                        ok = True
+                if not ok:
+                    continue
+                bbox = b.bbox_norm
+                if len(bbox) != 4 or (bbox[2] - bbox[0]) < 2 or (bbox[3] - bbox[1]) < 2:
+                    continue
+                matches.append((0 if is_exact else 1, int(bbox[1]), int(bbox[0]), idx, b))
+    else:
+        for idx, b in enumerate(boxes):
+            txt = str(getattr(b, "text", "") or "")
+            if not txt:
+                continue
+            ok, is_exact = _matches_precomputed(txt, mode, low_t, ct, ct_len, has_space_t, rx)
+            if not ok:
+                continue
+            bbox = getattr(b, "bbox_norm", (0, 0, 0, 0))
+            if len(bbox) != 4 or (bbox[2] - bbox[0]) < 2 or (bbox[3] - bbox[1]) < 2:
+                continue
+            matches.append((0 if is_exact else 1, int(bbox[1]), int(bbox[0]), idx, b))
 
     if not matches:
         return (None, 0)
     if len(matches) > 1:
-        matches.sort(key=lambda item: (item[0], item[1], item[2]))
+        matches.sort()
     if spec.index >= len(matches):
         return (None, len(matches))
-    return (matches[spec.index][3], len(matches))
+    return (matches[spec.index][4], len(matches))
 
 
 async def resolve_click_text_target(
@@ -788,39 +976,104 @@ def select_best_input_uia_match(
     best_by_box: dict[tuple[int, int, int, int], tuple[int, int, int, UiaElementInfo, str, str]] = {}
 
     if mode == "contains":
-        for el in elements:
-            x1, y1, x2, y2 = el.bbox_norm
-            if (x2 - x1) < 2 or (y2 - y1) < 2:
-                continue
-            ok = False
-            is_exact = False
-            nm = el.name
-            matched_label = nm or ""
-            if nm:
-                low_c = nm.strip().lower()
-                if low_c:
+        low_t_len = len(low_t)
+        min_len = ct_len if do_compact else low_t_len
+        p_lo, p_hi = _pick_contains_probe(ct) if ct_len else ("", "")
+        matched_hits: list[tuple[UiaElementInfo, bool, str]] = []
+        if p_lo and not p_hi:
+            for el in elements:
+                ok = False
+                is_exact = False
+                nm = el.name
+                matched_label = nm or ""
+                if nm and p_lo in nm and len(nm) >= min_len:
+                    low_c = nm.lower()
                     if low_t in low_c:
                         ok = True
-                        is_exact = low_c == low_t
-                    elif do_compact and len(low_c) >= ct_len and (has_space_t or " " in low_c):
-                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                        is_exact = (len(low_c) == low_t_len and low_c == low_t) or low_c.strip() == low_t
+                    elif do_compact and (has_space_t or " " in low_c or "\t" in low_c or "\n" in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
                         if ct in cc:
                             ok = True
-            if not ok:
-                aid = el.automation_id
-                if aid:
-                    low_a = aid.strip().lower()
-                    if low_a:
+                if not ok:
+                    aid = el.automation_id
+                    if aid and p_lo in aid and len(aid) >= min_len:
+                        low_a = aid.lower()
                         if low_t in low_a:
                             ok = True
-                            is_exact = low_a == low_t
+                            is_exact = (len(low_a) == low_t_len and low_a == low_t) or low_a.strip() == low_t
                             matched_label = nm or aid
-                        elif do_compact and len(low_a) >= ct_len and (has_space_t or " " in low_a):
-                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                        elif do_compact and (has_space_t or " " in low_a or "\t" in low_a or "\n" in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a and "\r" not in low_a) else "".join(low_a.split())
                             if ct in ca:
                                 ok = True
                                 matched_label = nm or aid
-            if not ok:
+                if ok:
+                    matched_hits.append((el, is_exact, matched_label))
+        elif p_lo:
+            for el in elements:
+                ok = False
+                is_exact = False
+                nm = el.name
+                matched_label = nm or ""
+                if nm and (p_lo in nm or p_hi in nm) and len(nm) >= min_len:
+                    low_c = nm.lower()
+                    if low_t in low_c:
+                        ok = True
+                        is_exact = (len(low_c) == low_t_len and low_c == low_t) or low_c.strip() == low_t
+                    elif do_compact and (has_space_t or " " in low_c or "\t" in low_c or "\n" in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
+                        if ct in cc:
+                            ok = True
+                if not ok:
+                    aid = el.automation_id
+                    if aid and (p_lo in aid or p_hi in aid) and len(aid) >= min_len:
+                        low_a = aid.lower()
+                        if low_t in low_a:
+                            ok = True
+                            is_exact = (len(low_a) == low_t_len and low_a == low_t) or low_a.strip() == low_t
+                            matched_label = nm or aid
+                        elif do_compact and (has_space_t or " " in low_a or "\t" in low_a or "\n" in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a and "\r" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                ok = True
+                                matched_label = nm or aid
+                if ok:
+                    matched_hits.append((el, is_exact, matched_label))
+        else:
+            for el in elements:
+                ok = False
+                is_exact = False
+                nm = el.name
+                matched_label = nm or ""
+                if nm and len(nm) >= min_len:
+                    low_c = nm.lower()
+                    if low_t in low_c:
+                        ok = True
+                        is_exact = (len(low_c) == low_t_len and low_c == low_t) or low_c.strip() == low_t
+                    elif do_compact and (has_space_t or " " in low_c or "\t" in low_c or "\n" in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
+                        if ct in cc:
+                            ok = True
+                if not ok:
+                    aid = el.automation_id
+                    if aid and len(aid) >= min_len:
+                        low_a = aid.lower()
+                        if low_t in low_a:
+                            ok = True
+                            is_exact = (len(low_a) == low_t_len and low_a == low_t) or low_a.strip() == low_t
+                            matched_label = nm or aid
+                        elif do_compact and (has_space_t or " " in low_a or "\t" in low_a or "\n" in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a and "\r" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                ok = True
+                                matched_label = nm or aid
+                if ok:
+                    matched_hits.append((el, is_exact, matched_label))
+
+        for el, is_exact, matched_label in matched_hits:
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
                 continue
 
             if el.is_enabled and el.control_type in input_types:

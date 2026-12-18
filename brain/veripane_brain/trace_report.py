@@ -40,6 +40,7 @@ _STEP_DURATION_KEYS = (
     "active_dialog_result",
     "caret_position_result",
     "status_bar_result",
+    "pixel_color_result",
     "form_result",
     "window_list_result",
     "monitors_result",

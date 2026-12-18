@@ -2207,3 +2207,451 @@ async def execute_read_status_bar(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 38th Zero-Coordinate Primitive: `read_pixel_color`
+# ---------------------------------------------------------------------------
+
+_VALID_COLOR_NAMES = frozenset(
+    {"white", "black", "gray", "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "brown"}
+)
+_HEX_COLOR_RX = re.compile(r"^#?([0-9a-fA-F]{6})$")
+
+
+def rgb_to_hsl_and_name(r: int, g: int, b: int) -> tuple[list[int], float, str, bool]:
+    """Converts `(r, g, b)` [0..255] into `(hsl_int[h,s,l], luminance, human_color_name, is_dark)`."""
+    rf, gf, bf = r / 255.0, g / 255.0, b / 255.0
+    cmax = max(rf, gf, bf)
+    cmin = min(rf, gf, bf)
+    delta = cmax - cmin
+    l_f = (cmax + cmin) * 0.5
+    if delta == 0.0:
+        h_f = 0.0
+        s_f = 0.0
+    else:
+        s_f = delta / (1.0 - abs(2.0 * l_f - 1.0))
+        if cmax == rf:
+            h_f = 60.0 * (((gf - bf) / delta) % 6.0)
+        elif cmax == gf:
+            h_f = 60.0 * (((bf - rf) / delta) + 2.0)
+        else:
+            h_f = 60.0 * (((rf - gf) / delta) + 4.0)
+    h_i = int(round(h_f)) % 360
+    s_i = int(round(s_f * 100.0))
+    l_i = int(round(l_f * 100.0))
+    lum = round(0.2126 * r + 0.7152 * g + 0.0722 * b, 1)
+    is_dark = lum < 128.0
+
+    # Perceptual deterministic color bucket
+    if l_i <= 11:
+        cname = "black"
+    elif l_i >= 92 and s_i <= 18:
+        cname = "white"
+    elif s_i <= 14:
+        cname = "gray"
+    elif h_i < 15 or h_i >= 345:
+        cname = "pink" if l_i >= 68 else ("brown" if l_i <= 30 else "red")
+    elif h_i < 42:
+        cname = "brown" if l_i <= 36 else "orange"
+    elif h_i < 72:
+        cname = "yellow"
+    elif h_i < 165:
+        cname = "green"
+    elif h_i < 205:
+        cname = "cyan"
+    elif h_i < 258:
+        cname = "blue"
+    elif h_i < 310:
+        cname = "purple"
+    else:
+        cname = "pink"
+
+    return ([h_i, s_i, l_i], lum, cname, is_dark)
+
+
+@dataclass(frozen=True)
+class ReadPixelColorSpec:
+    x: int | None = None
+    y: int | None = None
+    target: str = ""
+    match_mode: str = "contains"
+    index: int = 0
+    radius_px: int = 0
+    expect_hex: str = ""
+    expect_color_name: str = ""
+    tolerance: int = 16
+
+
+@dataclass
+class ReadPixelColorOutcome:
+    ok: bool
+    status: str  # "ok" | "target_not_found" | "assertion_failed" | "sample_failed" | "denied" | "blocked_by_emergency_stop"
+    rgb: list[int] = field(default_factory=lambda: [0, 0, 0])
+    hex: str = "#000000"
+    hsl: list[int] = field(default_factory=lambda: [0, 0, 0])
+    luminance: float = 0.0
+    color_name: str = ""
+    is_dark: bool = True
+    point_norm: list[int] = field(default_factory=lambda: [0, 0])
+    point_px: list[int] = field(default_factory=lambda: [0, 0])
+    radius_px: int = 0
+    sample_count: int = 0
+    target_name: str = ""
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "rgb": self.rgb,
+            "hex": self.hex,
+            "hsl": self.hsl,
+            "luminance": self.luminance,
+            "color_name": self.color_name,
+            "is_dark": self.is_dark,
+            "point_norm": self.point_norm,
+            "point_px": self.point_px,
+            "radius_px": self.radius_px,
+            "sample_count": self.sample_count,
+            "target_name": self.target_name,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_pixel_color_spec(raw: dict[str, Any], *, index: int = 0) -> ReadPixelColorSpec:
+    """Strictly validates a `read_pixel_color` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "x",
+        "y",
+        "target",
+        "match_mode",
+        "index",
+        "radius_px",
+        "expect_hex",
+        "expect_color_name",
+        "tolerance",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    x_raw = raw.get("x")
+    y_raw = raw.get("y")
+    tgt_raw = raw.get("target", "")
+    if tgt_raw is None:
+        tgt_raw = ""
+    if not isinstance(tgt_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.target': string required")
+    target = tgt_raw.strip()
+
+    x_val: int | None = None
+    y_val: int | None = None
+    if x_raw is not None or y_raw is not None:
+        if x_raw is None or y_raw is None:
+            raise ValueError(f"Validation failed at '{prefix}': both 'x' and 'y' must be provided together")
+        if not isinstance(x_raw, int) or isinstance(x_raw, bool) or x_raw < 0 or x_raw > 1000:
+            raise ValueError(f"Validation failed at '{prefix}.x': integer in [0, 1000] required")
+        if not isinstance(y_raw, int) or isinstance(y_raw, bool) or y_raw < 0 or y_raw > 1000:
+            raise ValueError(f"Validation failed at '{prefix}.y': integer in [0, 1000] required")
+        x_val, y_val = int(x_raw), int(y_raw)
+
+    if not target and (x_val is None or y_val is None):
+        raise ValueError(f"Validation failed at '{prefix}': provide either 'target' or ('x', 'y')")
+
+    mm = raw.get("match_mode", "contains")
+    if not isinstance(mm, str) or mm not in VALID_MATCH_MODES:
+        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}")
+
+    idx_v = raw.get("index", 0)
+    if not isinstance(idx_v, int) or isinstance(idx_v, bool) or idx_v < 0 or idx_v > 50:
+        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
+
+    rad = raw.get("radius_px", 0)
+    if not isinstance(rad, int) or isinstance(rad, bool) or rad < 0 or rad > 25:
+        raise ValueError(f"Validation failed at '{prefix}.radius_px': integer in [0, 25] required")
+
+    exp_hex_raw = raw.get("expect_hex", "")
+    if exp_hex_raw is None:
+        exp_hex_raw = ""
+    if not isinstance(exp_hex_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_hex': string required")
+    exp_hex = ""
+    if exp_hex_raw.strip():
+        m = _HEX_COLOR_RX.match(exp_hex_raw.strip())
+        if not m:
+            raise ValueError(f"Validation failed at '{prefix}.expect_hex': expected '#RRGGBB' hex color")
+        exp_hex = "#" + m.group(1).upper()
+
+    exp_cname_raw = raw.get("expect_color_name", "")
+    if exp_cname_raw is None:
+        exp_cname_raw = ""
+    if not isinstance(exp_cname_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_color_name': string required")
+    exp_cname = exp_cname_raw.strip().lower()
+    if exp_cname and exp_cname not in _VALID_COLOR_NAMES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.expect_color_name': must be one of {sorted(_VALID_COLOR_NAMES)}"
+        )
+
+    tol = raw.get("tolerance", 16)
+    if not isinstance(tol, int) or isinstance(tol, bool) or tol < 0 or tol > 255:
+        raise ValueError(f"Validation failed at '{prefix}.tolerance': integer in [0, 255] required")
+
+    return ReadPixelColorSpec(
+        x=x_val,
+        y=y_val,
+        target=target,
+        match_mode=mm,
+        index=int(idx_v),
+        radius_px=int(rad),
+        expect_hex=exp_hex,
+        expect_color_name=exp_cname,
+        tolerance=int(tol),
+    )
+
+
+def _default_native_sample_pixel(px_x: int, px_y: int, radius_px: int) -> tuple[int, int, int, int] | None:
+    try:
+        from veripane_core_py.uia import sample_screen_pixel_color
+
+        return sample_screen_pixel_color(px_x, px_y, radius_px=radius_px)
+    except Exception:
+        return None
+
+
+async def execute_read_pixel_color(
+    spec: ReadPixelColorSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    sample_pixel_fn: Callable[[int, int, int], tuple[int, int, int, int] | None] | None = None,
+) -> ReadPixelColorOutcome:
+    """Zero-screenshot screen pixel / UIA-target color sampler with Tier-3 shield & assertions."""
+    from veripane_brain.text_grounding import ClickTextSpec, select_best_uia_match
+
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadPixelColorOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_pixel_color: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    need_uia = bool(spec.target)
+    uia0 = await ipc.request_uia(max_elements=140 if need_uia else 0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # 1. Hard-block Tier-3 foreground windows BEFORE reading even 1 pixel from screen!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text=spec.target,
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadPixelColorOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_pixel_color blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    xn: int
+    yn: int
+    target_name = ""
+    if spec.target:
+        els = list(uia0.elements) if (uia0 is not None and uia0.elements) else []
+        compiled_rx = re.compile(spec.target, re.IGNORECASE) if spec.match_mode == "regex" else None
+        matched_el, _ = select_best_uia_match(
+            els,
+            ClickTextSpec(
+                text=spec.target,
+                source="uia",
+                match_mode=spec.match_mode,
+                index=spec.index,
+                compiled_regex=compiled_rx,
+            ),
+        )
+        if matched_el is None:
+            elapsed = _ms()
+            return ReadPixelColorOutcome(
+                ok=False,
+                status="target_not_found",
+                foreground=fg_dict,
+                error_code="pixel_target_not_found",
+                reason=f"read_pixel_color target {spec.target!r} not found in foreground UIA ({elapsed:.2f} ms)",
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+        if (matched_el.control_type or "").lower() == "passwordbox":
+            return ReadPixelColorOutcome(
+                ok=False,
+                status="denied",
+                foreground=fg_dict,
+                redacted=True,
+                error_code="tier3_password_control",
+                tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+                rule_id="tier3_password_control",
+                reason="read_pixel_color blocked: target is a Tier-3 PasswordBox",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+        x1, y1, x2, y2 = matched_el.bbox_norm
+        xn = (int(x1) + int(x2)) >> 1
+        yn = (int(y1) + int(y2)) >> 1
+        target_name = matched_el.name or spec.target
+    else:
+        assert spec.x is not None and spec.y is not None
+        xn, yn = spec.x, spec.y
+
+    # Convert normalized [0, 1000] point to physical screen pixels
+    if mon_info is not None:
+        m_left = int(getattr(mon_info, "left", 0))
+        m_top = int(getattr(mon_info, "top", 0))
+        m_w = max(1, int(getattr(mon_info, "width", 1920)))
+        m_h = max(1, int(getattr(mon_info, "height", 1080)))
+    else:
+        m_left, m_top, m_w, m_h = 0, 0, 1920, 1080
+    px_x = m_left + round((xn / 1000.0) * (m_w - 1))
+    px_y = m_top + round((yn / 1000.0) * (m_h - 1))
+
+    sampler = sample_pixel_fn if sample_pixel_fn is not None else _default_native_sample_pixel
+    sample = await asyncio.to_thread(sampler, px_x, px_y, spec.radius_px)
+    if sample is None:
+        elapsed = _ms()
+        return ReadPixelColorOutcome(
+            ok=False,
+            status="sample_failed",
+            point_norm=[xn, yn],
+            point_px=[px_x, px_y],
+            radius_px=spec.radius_px,
+            target_name=target_name,
+            foreground=fg_dict,
+            error_code="pixel_sample_failed",
+            reason=f"read_pixel_color failed sampling pixel at ({px_x}, {px_y}) ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    r, g, b, cnt = int(sample[0]), int(sample[1]), int(sample[2]), int(sample[3])
+    hex_str = f"#{r:02X}{g:02X}{b:02X}"
+    hsl, lum, cname, is_dark = rgb_to_hsl_and_name(r, g, b)
+    elapsed = _ms()
+
+    if spec.expect_hex:
+        er = int(spec.expect_hex[1:3], 16)
+        eg = int(spec.expect_hex[3:5], 16)
+        eb = int(spec.expect_hex[5:7], 16)
+        max_delta = max(abs(r - er), abs(g - eg), abs(b - eb))
+        if max_delta > spec.tolerance:
+            return ReadPixelColorOutcome(
+                ok=False,
+                status="assertion_failed",
+                rgb=[r, g, b],
+                hex=hex_str,
+                hsl=hsl,
+                luminance=lum,
+                color_name=cname,
+                is_dark=is_dark,
+                point_norm=[xn, yn],
+                point_px=[px_x, px_y],
+                radius_px=spec.radius_px,
+                sample_count=cnt,
+                target_name=target_name,
+                foreground=fg_dict,
+                error_code="pixel_color_assertion_failed",
+                reason=(
+                    f"read_pixel_color expected {spec.expect_hex} (±{spec.tolerance}), "
+                    f"got {hex_str} (max_delta={max_delta}, {elapsed:.2f} ms)"
+                ),
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+
+    if spec.expect_color_name and cname != spec.expect_color_name:
+        return ReadPixelColorOutcome(
+            ok=False,
+            status="assertion_failed",
+            rgb=[r, g, b],
+            hex=hex_str,
+            hsl=hsl,
+            luminance=lum,
+            color_name=cname,
+            is_dark=is_dark,
+            point_norm=[xn, yn],
+            point_px=[px_x, px_y],
+            radius_px=spec.radius_px,
+            sample_count=cnt,
+            target_name=target_name,
+            foreground=fg_dict,
+            error_code="pixel_color_assertion_failed",
+            reason=(
+                f"read_pixel_color expected color_name={spec.expect_color_name!r}, "
+                f"got {cname!r} ({hex_str}, {elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    return ReadPixelColorOutcome(
+        ok=True,
+        status="ok",
+        rgb=[r, g, b],
+        hex=hex_str,
+        hsl=hsl,
+        luminance=lum,
+        color_name=cname,
+        is_dark=is_dark,
+        point_norm=[xn, yn],
+        point_px=[px_x, px_y],
+        radius_px=spec.radius_px,
+        sample_count=cnt,
+        target_name=target_name,
+        foreground=fg_dict,
+        reason=(
+            f"read_pixel_color at norm=({xn},{yn}) sampled {hex_str} ({cname}, "
+            f"lum={lum}, n={cnt}) in {elapsed:.2f} ms"
+        ),
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )

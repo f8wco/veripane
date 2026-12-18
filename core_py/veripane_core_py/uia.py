@@ -3854,6 +3854,123 @@ def read_com_uia_status_bar(
                 _com_release(p)
 
 
+class _BITMAPINFOHEADER_PX(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wintypes.DWORD),
+        ("biWidth", ctypes.c_long),
+        ("biHeight", ctypes.c_long),
+        ("biPlanes", wintypes.WORD),
+        ("biBitCount", wintypes.WORD),
+        ("biCompression", wintypes.DWORD),
+        ("biSizeImage", wintypes.DWORD),
+        ("biXPelsPerMeter", ctypes.c_long),
+        ("biYPelsPerMeter", ctypes.c_long),
+        ("biClrUsed", wintypes.DWORD),
+        ("biClrImportant", wintypes.DWORD),
+    ]
+
+
+def sample_screen_pixel_color(
+    px_x: int,
+    px_y: int,
+    *,
+    radius_px: int = 0,
+) -> tuple[int, int, int, int] | None:
+    """Samples exact physical screen RGB at `(px_x, px_y)` (or `(2r+1)x(2r+1)` patch average) via `gdi32.dll`.
+
+    100% Microsoft-signed system DLLs (`user32.dll` + `gdi32.dll`), zero full-screen screenshot,
+    zero Pillow. Returns `(r, g, b, sample_count)` or `None` on failure.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+    rad = max(0, min(25, int(radius_px)))
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        g32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        u32.GetDC.argtypes = [wintypes.HWND]
+        u32.GetDC.restype = wintypes.HDC
+        u32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        u32.ReleaseDC.restype = ctypes.c_int
+
+        hdc = u32.GetDC(None)
+        if not hdc:
+            return None
+        try:
+            if rad == 0:
+                g32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+                g32.GetPixel.restype = wintypes.DWORD
+                cr = int(g32.GetPixel(hdc, int(px_x), int(px_y)))
+                if cr != 0xFFFFFFFF:
+                    return (cr & 0xFF, (cr >> 8) & 0xFF, (cr >> 16) & 0xFF, 1)
+
+            # Single BitBlt + GetDIBits for area average (or fallback if GetPixel returned CLR_INVALID)
+            size = (2 * rad) + 1
+            src_x = int(px_x) - rad
+            src_y = int(px_y) - rad
+
+            g32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+            g32.CreateCompatibleDC.restype = wintypes.HDC
+            g32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+            g32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+            g32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+            g32.SelectObject.restype = wintypes.HGDIOBJ
+            g32.BitBlt.argtypes = [
+                wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+                wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+            ]
+            g32.BitBlt.restype = wintypes.BOOL
+            g32.GetDIBits.argtypes = [
+                wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+                ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+            ]
+            g32.GetDIBits.restype = ctypes.c_int
+            g32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+            g32.DeleteObject.restype = wintypes.BOOL
+            g32.DeleteDC.argtypes = [wintypes.HDC]
+            g32.DeleteDC.restype = wintypes.BOOL
+
+            mem_dc = g32.CreateCompatibleDC(hdc)
+            if not mem_dc:
+                return None
+            hbmp = g32.CreateCompatibleBitmap(hdc, size, size)
+            if not hbmp:
+                g32.DeleteDC(mem_dc)
+                return None
+            old_obj = g32.SelectObject(mem_dc, hbmp)
+            try:
+                SRCCOPY = 0x00CC0020
+                if not g32.BitBlt(mem_dc, 0, 0, size, size, hdc, src_x, src_y, SRCCOPY):
+                    return None
+                bmi = _BITMAPINFOHEADER_PX()
+                bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER_PX)
+                bmi.biWidth = size
+                bmi.biHeight = -size  # top-down DIB
+                bmi.biPlanes = 1
+                bmi.biBitCount = 32
+                bmi.biCompression = 0  # BI_RGB
+                buf = (ctypes.c_ubyte * (size * size * 4))()
+                lines = g32.GetDIBits(mem_dc, hbmp, 0, size, buf, ctypes.byref(bmi), 0)
+                if lines <= 0:
+                    return None
+                raw = bytes(buf)
+                n_px = size * size
+                # BGRA 32bpp -> average R, G, B cleanly
+                sum_b = sum(raw[0::4])
+                sum_g = sum(raw[1::4])
+                sum_r = sum(raw[2::4])
+                return (round(sum_r / n_px), round(sum_g / n_px), round(sum_b / n_px), n_px)
+            finally:
+                if old_obj:
+                    g32.SelectObject(mem_dc, old_obj)
+                g32.DeleteObject(hbmp)
+                g32.DeleteDC(mem_dc)
+        finally:
+            u32.ReleaseDC(None, hdc)
+    except Exception as exc:
+        logger.debug("sample_screen_pixel_color failed cleanly: %s", exc)
+        return None
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,
