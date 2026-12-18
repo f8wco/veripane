@@ -6642,6 +6642,121 @@ def read_win32_audio_state(
             ole32.CoUninitialize()
 
 
+_TASKBAR_SHELL_AIDS = frozenset({"StartButton", "SearchButton", "TaskViewButton", "WidgetsButton"})
+
+
+def read_win32_tray_icons(
+    monitor: MonitorInfo | None = None,
+    *,
+    include_taskbar_apps: bool = False,
+    include_overflow: bool = True,
+    max_items: int = 60,
+) -> dict[str, Any] | None:
+    """Zero-screenshot Windows 11/10 taskbar notification-area (system tray) icon inspector.
+
+    Uses Microsoft-signed `user32.dll` (`FindWindowW`, `IsWindowVisible`) + COM `IUIAutomation`
+    over `Shell_TrayWnd` (and optional open overflow popup `TopLevelWindowForOverflowXamlIsland` /
+    `NotifyIconOverflowWindow`) without opening/clicking the tray or moving the mouse cursor.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+    try:
+        from veripane_core_py.dpi import query_monitors
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        u32.FindWindowW.restype = wintypes.HWND
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+
+        tray_hwnd = int(u32.FindWindowW("Shell_TrayWnd", None) or 0)
+        if not tray_hwnd:
+            return None
+
+        # Always normalize Shell_TrayWnd against the real physical monitor that owns the taskbar
+        mons = query_monitors()
+        mon = mons[0] if mons else monitor
+        rc_t = RECT()
+        if mons and u32.GetWindowRect(wintypes.HWND(tray_hwnd), ctypes.byref(rc_t)):
+            tcx = (rc_t.left + rc_t.right) // 2
+            tcy = (rc_t.top + rc_t.bottom) // 2
+            for m in mons:
+                if m.left <= tcx < (m.left + m.width) and m.top <= tcy < (m.top + m.height):
+                    mon = m
+                    break
+        if mon is None:
+            return None
+
+        overflow_hwnd = 0
+        if include_overflow:
+            for cls in ("TopLevelWindowForOverflowXamlIsland", "NotifyIconOverflowWindow"):
+                oh = int(u32.FindWindowW(cls, None) or 0)
+                if oh and u32.IsWindowVisible(wintypes.HWND(oh)):
+                    overflow_hwnd = oh
+                    break
+
+        cap = max(1, min(120, int(max_items)))
+        items: list[dict[str, Any]] = []
+
+        def _collect_from_hwnd(hwnd_src: int, *, in_overflow: bool) -> None:
+            els = _walk_com_uia_tree(hwnd_src, mon, max(120, cap * 2))
+            for el in els:
+                if len(items) >= cap:
+                    break
+                aid = str(el.automation_id or "")
+                raw_name = str(el.name or "")
+                clean_name = " ".join(ln.strip() for ln in raw_name.splitlines() if ln.strip())
+                if not clean_name and not aid:
+                    continue
+
+                if in_overflow:
+                    cat = "notify_app"
+                elif aid == "NotifyItemIcon":
+                    cat = "notify_app"
+                elif aid == "SystemTrayIcon":
+                    cat = "system_tray"
+                elif aid.startswith("Appid:"):
+                    cat = "taskbar_app"
+                elif aid in _TASKBAR_SHELL_AIDS:
+                    cat = "taskbar_shell"
+                else:
+                    # Windows 10 classic taskbar fallback
+                    cat = "system_tray" if el.bbox_norm[0] >= 750 else "taskbar_shell"
+
+                if not include_taskbar_apps and cat in ("taskbar_app", "taskbar_shell"):
+                    continue
+
+                x1, y1, x2, y2 = el.bbox_norm
+                items.append(
+                    {
+                        "name": clean_name[:200],
+                        "automation_id": aid[:100],
+                        "control_type": str(el.control_type or "Button"),
+                        "category": cat,
+                        "in_overflow": in_overflow,
+                        "is_enabled": bool(el.is_enabled),
+                        "bbox_norm": [int(x1), int(y1), int(x2), int(y2)],
+                        "center_norm": [(int(x1) + int(x2)) // 2, (int(y1) + int(y2)) // 2],
+                    }
+                )
+
+        _collect_from_hwnd(tray_hwnd, in_overflow=False)
+        if overflow_hwnd and len(items) < cap:
+            _collect_from_hwnd(overflow_hwnd, in_overflow=True)
+
+        return {
+            "tray_hwnd": tray_hwnd,
+            "overflow_open": bool(overflow_hwnd),
+            "count": len(items),
+            "items": items,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_tray_icons failed cleanly: %s", exc)
+        return None
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,

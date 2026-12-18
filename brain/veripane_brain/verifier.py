@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import base64
 import io
+import threading
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -320,6 +321,44 @@ def _crop_norm(arr: np.ndarray, box_norm: tuple[int, int, int, int] | None) -> n
     return arr[y1:y2, x1:x2]
 
 
+_L2_STEP_PX = 32768  # 128 KB BGRA strip fits cleanly inside CPU L1/L2 cache
+_U32_WHITE_MASK = np.uint32(0x00F0F0F0)
+_U32_RGB_MASK = np.uint32(0x00FFFFFF)
+_VERIFIER_TLS = threading.local()
+
+
+def _get_verifier_scratch() -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    bufs = getattr(_VERIFIER_TLS, "bufs", None)
+    if bufs is None:
+        bufs = (
+            np.empty(_L2_STEP_PX, dtype=np.uint32),
+            np.empty(_L2_STEP_PX * 4, dtype=np.uint8),
+            np.empty(_L2_STEP_PX * 4, dtype=np.uint8),
+            np.empty(_L2_STEP_PX * 4, dtype=np.bool_),
+            np.empty(_L2_STEP_PX, dtype=np.bool_),
+            np.empty(_L2_STEP_PX, dtype=np.bool_),
+        )
+        _VERIFIER_TLS.bufs = bufs
+    return bufs
+
+
+def _count_white_u32_l2(bu1: np.ndarray, tu32: np.ndarray, tbw: np.ndarray) -> int:
+    """Counts white pixels (`R,G,B >= 240`) inside L1/L2 cache without allocating a full-frame mask."""
+    n = bu1.size
+    cnt = 0
+    step = _L2_STEP_PX
+    wm = _U32_WHITE_MASK
+    for i in range(0, n, step):
+        end = min(n, i + step)
+        m = end - i
+        tu = tu32[:m]
+        tb = tbw[:m]
+        np.bitwise_and(bu1[i:end], wm, out=tu)
+        np.equal(tu, wm, out=tb)
+        cnt += int(np.count_nonzero(tb))
+    return cnt
+
+
 def analyze_frame_change(
     before_b64: str,
     after_b64: str,
@@ -386,9 +425,13 @@ def analyze_frame_change(
     if identical_b64:
         if is_u32_bgra:
             bu = b_raw.view(np.uint32)[:, :, 0]
-            white_ratio = float(
-                np.count_nonzero((bu & np.uint32(0x00F0F0F0)) == np.uint32(0x00F0F0F0)) / max(1, bu.size)
-            )
+            if b_raw.flags.c_contiguous:
+                tu32, _thi, _tlo, _tgt, tbw, _taw = _get_verifier_scratch()
+                white_ratio = float(_count_white_u32_l2(bu.ravel(), tu32, tbw) / max(1, bu.size))
+            else:
+                white_ratio = float(
+                    np.count_nonzero((bu & _U32_WHITE_MASK) == _U32_WHITE_MASK) / max(1, bu.size)
+                )
         else:
             white_ratio = float(np.mean((b[:, :, 0] >= 240) & (b[:, :, 1] >= 240) & (b[:, :, 2] >= 240)))
         return {
@@ -401,42 +444,104 @@ def analyze_frame_change(
 
     total_px = max(1, b.shape[0] * b.shape[1])
     changed_mask: np.ndarray | None = None
-    _u32_white_mask = np.uint32(0x00F0F0F0)
+    _u32_white_mask = _U32_WHITE_MASK
 
     if is_u32_bgra:
-        # Zero-copy 32-bit SIMD white detection & sparse diff (works on BOTH full frames AND sliced ROIs!).
-        # Mathematically exact: pixels with `au == bu` have identical whiteness, so localized edits
-        # skip scanning unchanged pixels for `after_white` and `lost_white`.
+        # Zero-copy 32-bit SIMD white detection & L2-cache-resident diff (bit-exact on full frames & ROIs!).
         bu = b_raw.view(np.uint32)[:, :, 0]
         au = a_raw.view(np.uint32)[:, :, 0]
-        before_white = (bu & _u32_white_mask) == _u32_white_mask
-        before_white_cnt = int(np.count_nonzero(before_white))
-        before_white_ratio = float(before_white_cnt / total_px)
+        is_contig = bool(b_raw.flags.c_contiguous and a_raw.flags.c_contiguous)
 
         neq = au != bu
         neq_cnt = int(np.count_nonzero(neq))
         if neq_cnt == 0:
+            if is_contig:
+                tu32, _thi, _tlo, _tgt, tbw, _taw = _get_verifier_scratch()
+                before_white_cnt = _count_white_u32_l2(bu.ravel(), tu32, tbw)
+            else:
+                before_white_cnt = int(np.count_nonzero((bu & _u32_white_mask) == _u32_white_mask))
+            before_white_ratio = float(before_white_cnt / total_px)
             changed_count = 0
             after_white_cnt = before_white_cnt
             lost_white_cnt = 0
         elif neq_cnt < (total_px // 3):
-            av = a[neq]
-            bv = b[neq]
-            cm_sub = (
-                ((np.maximum(av[:, 0], bv[:, 0]) - np.minimum(av[:, 0], bv[:, 0])) > pixel_tol)
-                | ((np.maximum(av[:, 1], bv[:, 1]) - np.minimum(av[:, 1], bv[:, 1])) > pixel_tol)
-                | ((np.maximum(av[:, 2], bv[:, 2]) - np.minimum(av[:, 2], bv[:, 2])) > pixel_tol)
-            )
+            if is_contig:
+                tu32, _thi, _tlo, _tgt, tbw, _taw = _get_verifier_scratch()
+                before_white_cnt = _count_white_u32_l2(bu.ravel(), tu32, tbw)
+            else:
+                before_white_cnt = int(np.count_nonzero((bu & _u32_white_mask) == _u32_white_mask))
+            before_white_ratio = float(before_white_cnt / total_px)
+
+            # Compact 1D uint32 gather -> contiguous (N, 4) AVX2 diff (skips 3D strided fancy indexing & full-frame bw mask!)
+            bu_neq = bu[neq]
+            au_neq = au[neq]
+            bv = bu_neq.view(np.uint8).reshape(-1, 4)
+            av = au_neq.view(np.uint8).reshape(-1, 4)
+            d4 = np.maximum(av, bv)
+            d4 -= np.minimum(av, bv)
+            cm_sub = ((d4 > pixel_tol).view(np.uint32).ravel() & _U32_RGB_MASK) != 0
             changed_count = int(np.count_nonzero(cm_sub))
             if changed_count / total_px > 0.05:
-                changed_mask = np.zeros(b.shape[:2], dtype=np.bool_)
+                changed_mask = np.zeros(bu.shape, dtype=np.bool_)
                 changed_mask[neq] = cm_sub
-            bw_neq = before_white[neq]
-            aw_neq = (au[neq] & _u32_white_mask) == _u32_white_mask
+            bw_neq = (bu_neq & _u32_white_mask) == _u32_white_mask
+            aw_neq = (au_neq & _u32_white_mask) == _u32_white_mask
             lost_white_cnt = int(np.count_nonzero(bw_neq & (~aw_neq)))
             gained_white_cnt = int(np.count_nonzero((~bw_neq) & aw_neq))
             after_white_cnt = before_white_cnt - lost_white_cnt + gained_white_cnt
+        elif is_contig:
+            # Single-pass L2-cache-resident strip scan: computes before_white, after_white, lost_white & exact diff
+            # inside 128 KB strips with ZERO 3MB temporary allocations!
+            tu32, thi, tlo, tgt, tbw, taw = _get_verifier_scratch()
+            bu1 = bu.ravel()
+            au1 = au.ravel()
+            bf1 = b_raw.ravel()
+            af1 = a_raw.ravel()
+            cm_flat = np.empty(total_px, dtype=np.bool_)
+            before_white_cnt = 0
+            after_white_cnt = 0
+            lost_white_cnt = 0
+            changed_count = 0
+            step = _L2_STEP_PX
+            rgb_mask = _U32_RGB_MASK
+            for i in range(0, total_px, step):
+                end = min(total_px, i + step)
+                m = end - i
+                mb = m * 4
+                ib = i * 4
+                eb = end * 4
+                tu = tu32[:m]
+                bw_s = tbw[:m]
+                aw_s = taw[:m]
+                np.bitwise_and(bu1[i:end], _u32_white_mask, out=tu)
+                np.equal(tu, _u32_white_mask, out=bw_s)
+                before_white_cnt += int(np.count_nonzero(bw_s))
+                np.bitwise_and(au1[i:end], _u32_white_mask, out=tu)
+                np.equal(tu, _u32_white_mask, out=aw_s)
+                after_white_cnt += int(np.count_nonzero(aw_s))
+                np.logical_not(aw_s, out=aw_s)
+                np.logical_and(bw_s, aw_s, out=aw_s)
+                lost_white_cnt += int(np.count_nonzero(aw_s))
+
+                hi = thi[:mb]
+                lo = tlo[:mb]
+                gt = tgt[:mb]
+                np.maximum(af1[ib:eb], bf1[ib:eb], out=hi)
+                np.minimum(af1[ib:eb], bf1[ib:eb], out=lo)
+                np.subtract(hi, lo, out=hi)
+                np.greater(hi, pixel_tol, out=gt)
+                np.bitwise_and(gt.view(np.uint32), rgb_mask, out=tu)
+                cm_s = cm_flat[i:end]
+                np.not_equal(tu, 0, out=cm_s)
+                changed_count += int(np.count_nonzero(cm_s))
+            before_white_ratio = float(before_white_cnt / total_px)
+            if before_white_ratio < 0.25:
+                lost_white_cnt = 0
+            changed_mask = cm_flat.reshape(bu.shape)
         else:
+            before_white = (bu & _u32_white_mask) == _u32_white_mask
+            before_white_cnt = int(np.count_nonzero(before_white))
+            before_white_ratio = float(before_white_cnt / total_px)
             after_white = (au & _u32_white_mask) == _u32_white_mask
             after_white_cnt = int(np.count_nonzero(after_white))
             lost_white_cnt = (
@@ -482,17 +587,31 @@ def analyze_frame_change(
     if changed_ratio > 0.05 and changed_mask is not None:
         # 2x-subsampled linear bincount for large (>5%) flood regions: exact to ~0.0005 and 4x faster!
         cm_s = changed_mask[::2, ::2]
-        c0 = a[:, :, 0][::2, ::2][cm_s]
-        c1 = a[:, :, 1][::2, ::2][cm_s]
-        c2 = a[:, :, 2][::2, ::2][cm_s]
-        if c0.size > 0:
-            keys = (
-                ((c0 >> 4).astype(np.uint16) << 8)
-                | ((c1 >> 4).astype(np.uint16) << 4)
-                | (c2 >> 4).astype(np.uint16)
-            )
-            counts = np.bincount(keys, minlength=4096)
-            dom_ratio = float(int(counts.max()) / max(1, cm_s.size))
+        if is_u32_bgra:
+            vals = au[::2, ::2][cm_s]
+            if vals.size > 0:
+                keys = np.right_shift(vals, 4)
+                keys &= 0xF
+                t1 = np.right_shift(vals, 8)
+                t1 &= 0xF0
+                keys |= t1
+                np.right_shift(vals, 12, out=t1)
+                t1 &= 0xF00
+                keys |= t1
+                counts = np.bincount(keys, minlength=4096)
+                dom_ratio = float(int(counts.max()) / max(1, cm_s.size))
+        else:
+            c0 = a[:, :, 0][::2, ::2][cm_s]
+            c1 = a[:, :, 1][::2, ::2][cm_s]
+            c2 = a[:, :, 2][::2, ::2][cm_s]
+            if c0.size > 0:
+                keys = (
+                    ((c0 >> 4).astype(np.uint16) << 8)
+                    | ((c1 >> 4).astype(np.uint16) << 4)
+                    | (c2 >> 4).astype(np.uint16)
+                )
+                counts = np.bincount(keys, minlength=4096)
+                dom_ratio = float(int(counts.max()) / max(1, cm_s.size))
 
     return {
         "changed_pixel_ratio": round(changed_ratio, 5),
@@ -636,9 +755,7 @@ class PostActionVerifier:
             proc_low = before_fg.process_name.lower()
             if any(k in proc_low for k in ("mspaint", "paint", "krita", "photoshop", "gimp", "whiteboard")):
                 try:
-                    roi = detect_bright_canvas_box_norm_from_array(
-                        decoded_before[:, :, :3] if decoded_before.shape[2] == 4 else decoded_before
-                    )
+                    roi = detect_bright_canvas_box_norm_from_array(decoded_before)
                 except Exception:
                     roi = None
 

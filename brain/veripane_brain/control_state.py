@@ -5973,3 +5973,317 @@ async def execute_read_audio_state(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 49th Zero-Coordinate Primitive: `read_tray_icons` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_VALID_TRAY_CATEGORIES = frozenset({"", "notify_app", "system_tray", "taskbar_app", "taskbar_shell"})
+
+_READ_TRAY_ICONS_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "category",
+        "target",
+        "match_mode",
+        "include_taskbar_apps",
+        "include_overflow",
+        "max_items",
+        "require_found",
+        "expect_contains",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadTrayIconsSpec:
+    category: str = ""  # "" | "notify_app" | "system_tray" | "taskbar_app" | "taskbar_shell"
+    target: str = ""
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    include_taskbar_apps: bool = False
+    include_overflow: bool = True
+    max_items: int = 60
+    require_found: bool = False
+    expect_contains: str = ""
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class ReadTrayIconsOutcome:
+    ok: bool
+    status: str  # "ok" | "not_found" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    found: bool = False
+    count: int = 0
+    tray_hwnd: int = 0
+    overflow_open: bool = False
+    items: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "found": self.found,
+            "count": self.count,
+            "tray_hwnd": self.tray_hwnd,
+            "overflow_open": self.overflow_open,
+            "items": self.items,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_tray_icons_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTrayIconsSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_tray_icons":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_tray_icons'")
+    extra = sorted(set(raw.keys()) - _READ_TRAY_ICONS_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    cat_raw = raw.get("category", "")
+    if cat_raw is None:
+        cat_raw = ""
+    if not isinstance(cat_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.category': string required")
+    cat_s = cat_raw.strip().lower()
+    if cat_s not in _VALID_TRAY_CATEGORIES:
+        raise ValueError(f"Validation failed at '{prefix}.category': must be one of {sorted(_VALID_TRAY_CATEGORIES)}")
+
+    tgt_raw = raw.get("target", "")
+    if tgt_raw is None:
+        tgt_raw = ""
+    if not isinstance(tgt_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.target': string required")
+    tgt_s = tgt_raw.strip()
+
+    mm = raw.get("match_mode", "contains")
+    if not isinstance(mm, str) or mm not in VALID_MATCH_MODES:
+        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}")
+
+    compiled: re.Pattern[str] | None = None
+    if mm == "regex" and tgt_s:
+        try:
+            compiled = re.compile(tgt_s, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex ({exc})") from exc
+
+    inc_apps = raw.get("include_taskbar_apps", False)
+    if not isinstance(inc_apps, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_taskbar_apps': boolean required")
+    # Automatically include taskbar apps if caller explicitly filters for taskbar_app/taskbar_shell!
+    if cat_s in ("taskbar_app", "taskbar_shell"):
+        inc_apps = True
+
+    inc_ovf = raw.get("include_overflow", True)
+    if not isinstance(inc_ovf, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_overflow': boolean required")
+
+    max_it = raw.get("max_items", 60)
+    if isinstance(max_it, bool) or not isinstance(max_it, int) or max_it < 1 or max_it > 120:
+        raise ValueError(f"Validation failed at '{prefix}.max_items': integer in [1, 120] required")
+
+    req_f = raw.get("require_found", False)
+    if not isinstance(req_f, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_found': boolean required")
+
+    exp_c_raw = raw.get("expect_contains", "")
+    if exp_c_raw is None:
+        exp_c_raw = ""
+    if not isinstance(exp_c_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_contains': string required")
+    exp_c = exp_c_raw.strip()
+
+    return ReadTrayIconsSpec(
+        category=cat_s,
+        target=tgt_s,
+        match_mode=mm,
+        include_taskbar_apps=inc_apps,
+        include_overflow=inc_ovf,
+        max_items=int(max_it),
+        require_found=req_f,
+        expect_contains=exp_c,
+        compiled_regex=compiled,
+    )
+
+
+def _default_native_tray_icons(monitor: Any, spec: ReadTrayIconsSpec) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_tray_icons
+
+        return read_win32_tray_icons(
+            monitor,
+            include_taskbar_apps=spec.include_taskbar_apps,
+            include_overflow=spec.include_overflow,
+            max_items=max(60, spec.max_items),
+        )
+    except Exception:
+        return None
+
+
+def _matches_tray_item(item: dict[str, Any], spec: ReadTrayIconsSpec) -> bool:
+    if spec.category and str(item.get("category") or "").lower() != spec.category:
+        return False
+    if not spec.target:
+        return True
+    nm = str(item.get("name") or "")
+    aid = str(item.get("automation_id") or "")
+    if spec.match_mode == "exact":
+        t_low = spec.target.lower()
+        return nm.strip().lower() == t_low or aid.strip().lower() == t_low
+    if spec.match_mode == "regex" and spec.compiled_regex is not None:
+        return bool(spec.compiled_regex.search(nm) or spec.compiled_regex.search(aid))
+    t_low = spec.target.lower()
+    return (t_low in nm.lower()) or (t_low in aid.lower())
+
+
+async def execute_read_tray_icons(
+    spec: ReadTrayIconsSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_tray_icons_fn: Callable[[Any, ReadTrayIconsSpec], dict[str, Any] | None] | None = None,
+) -> ReadTrayIconsOutcome:
+    """Zero-screenshot Windows taskbar notification-area (system tray) icon & coordinate inspector."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadTrayIconsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_tray_icons: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE touching Shell_TrayWnd UIA!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text=spec.target,
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadTrayIconsOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_tray_icons blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_tray_icons_fn if native_tray_icons_fn is not None else _default_native_tray_icons
+    raw = await asyncio.to_thread(reader, mon_info, spec)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadTrayIconsOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="tray_icons_unavailable",
+            reason=f"read_tray_icons: Shell_TrayWnd unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    raw_items = list(raw.get("items") or [])
+    scrubbed: list[dict[str, Any]] = []
+    any_redacted = False
+    for it in raw_items:
+        nm_s = str(it.get("name") or "")
+        if len(nm_s) >= 20 and contains_sensitive_secret(nm_s):
+            nm_s = "[REDACTED]"
+            any_redacted = True
+        out_it = dict(it)
+        out_it["name"] = nm_s
+        if _matches_tray_item(out_it, spec):
+            scrubbed.append(out_it)
+            if len(scrubbed) >= spec.max_items:
+                break
+
+    tray_hwnd = int(raw.get("tray_hwnd") or 0)
+    ovf_open = bool(raw.get("overflow_open", False))
+    found = len(scrubbed) > 0
+    elapsed = _ms()
+
+    if not found and (spec.require_found or spec.expect_contains):
+        return ReadTrayIconsOutcome(
+            ok=False,
+            status="not_found",
+            found=False,
+            count=0,
+            tray_hwnd=tray_hwnd,
+            overflow_open=ovf_open,
+            items=[],
+            redacted=any_redacted,
+            error_code="tray_icon_not_found",
+            reason=f"read_tray_icons found 0 matching icon(s) ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    if spec.expect_contains:
+        needle = spec.expect_contains.lower()
+        if not any(needle in str(it.get("name") or "").lower() for it in scrubbed):
+            return ReadTrayIconsOutcome(
+                ok=False,
+                status="assertion_failed",
+                found=found,
+                count=len(scrubbed),
+                tray_hwnd=tray_hwnd,
+                overflow_open=ovf_open,
+                items=scrubbed,
+                redacted=any_redacted,
+                error_code="tray_icon_assertion_failed",
+                reason=(
+                    f"read_tray_icons expected an icon containing {spec.expect_contains!r}, "
+                    f"none matched among {len(scrubbed)} icon(s) ({elapsed:.2f} ms)"
+                ),
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+
+    return ReadTrayIconsOutcome(
+        ok=True,
+        status="ok",
+        found=found,
+        count=len(scrubbed),
+        tray_hwnd=tray_hwnd,
+        overflow_open=ovf_open,
+        items=scrubbed,
+        redacted=any_redacted,
+        reason=(
+            f"read_tray_icons found {len(scrubbed)} icon(s) "
+            f"(overflow_open={ovf_open}) in {elapsed:.2f} ms"
+        ),
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )
