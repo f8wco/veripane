@@ -1272,3 +1272,244 @@ async def execute_close_window(
         elapsed_ms=elapsed,
         target=target.to_public_dict(),
     )
+
+
+# ---------------------------------------------------------------------------
+# 14th Zero-Coordinate Primitive: Window Arrangement (`window_arrange`)
+# ---------------------------------------------------------------------------
+
+_VALID_ARRANGE_LAYOUTS = frozenset(
+    {"minimize", "maximize", "restore", "snap_left", "snap_right", "snap_top", "snap_bottom", "move_resize"}
+)
+
+
+@dataclass(frozen=True)
+class WindowArrangeSpec:
+    layout: str
+    hwnd: int | None = None
+    process_name: str = ""
+    title_contains: str = ""
+    monitor_index: int | None = None
+    rect_norm: tuple[int, int, int, int] | None = None
+
+
+@dataclass
+class WindowArrangeOutcome:
+    ok: bool
+    status: str  # "arranged" | "dry_run" | "window_not_found" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "arrange_failed"
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    danger_category: str = ""
+    countdown_ms: int = 0
+    layout: str = ""
+    monitor_index: int = 0
+    after_rect_px: list[int] | None = None
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    target: dict[str, Any] | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "layout": self.layout,
+            "monitor_index": self.monitor_index,
+            "after_rect_px": self.after_rect_px,
+            "elapsed_ms": self.elapsed_ms,
+            "target": self.target,
+        }
+
+
+def parse_window_arrange_spec(raw: dict[str, Any], *, index: int = 0) -> WindowArrangeSpec:
+    """Strictly validates a `window_arrange` action item before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "layout", "hwnd", "process_name", "title_contains", "monitor_index", "rect_norm"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    layout = raw.get("layout")
+    if not isinstance(layout, str) or layout not in _VALID_ARRANGE_LAYOUTS:
+        raise ValueError(
+            f"Validation failed at '{prefix}.layout': must be one of {sorted(_VALID_ARRANGE_LAYOUTS)}"
+        )
+
+    hwnd_raw = raw.get("hwnd")
+    hwnd: int | None = None
+    if hwnd_raw is not None:
+        if not isinstance(hwnd_raw, int) or isinstance(hwnd_raw, bool) or hwnd_raw <= 0:
+            raise ValueError(f"Validation failed at '{prefix}.hwnd': must be positive integer")
+        hwnd = int(hwnd_raw)
+
+    proc_name = str(raw.get("process_name") or "").strip()
+    title_contains = str(raw.get("title_contains") or "").strip()
+    if hwnd is None and not proc_name and not title_contains:
+        raise ValueError(
+            f"Validation failed at '{prefix}': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
+        )
+
+    mon_raw = raw.get("monitor_index")
+    mon_idx: int | None = None
+    if mon_raw is not None:
+        if not isinstance(mon_raw, int) or isinstance(mon_raw, bool) or mon_raw < 0 or mon_raw > 16:
+            raise ValueError(f"Validation failed at '{prefix}.monitor_index': must be integer in [0, 16]")
+        mon_idx = int(mon_raw)
+
+    rect_raw = raw.get("rect_norm")
+    rect_norm: tuple[int, int, int, int] | None = None
+    if layout == "move_resize":
+        if (
+            not isinstance(rect_raw, (list, tuple))
+            or len(rect_raw) != 4
+            or any(not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > 1000 for v in rect_raw)
+        ):
+            raise ValueError(
+                f"Validation failed at '{prefix}.rect_norm': move_resize requires [x1, y1, x2, y2] ints in [0, 1000]"
+            )
+        x1, y1, x2, y2 = (int(v) for v in rect_raw)
+        if x2 <= x1 + 20 or y2 <= y1 + 20:
+            raise ValueError(f"Validation failed at '{prefix}.rect_norm': width and height must exceed 20 norm units")
+        rect_norm = (x1, y1, x2, y2)
+    elif rect_raw is not None:
+        raise ValueError(f"Validation failed at '{prefix}.rect_norm': only valid when layout='move_resize'")
+
+    return WindowArrangeSpec(
+        layout=layout,
+        hwnd=hwnd,
+        process_name=proc_name,
+        title_contains=title_contains,
+        monitor_index=mon_idx,
+        rect_norm=rect_norm,
+    )
+
+
+def _default_win32_arrange(
+    hwnd: int,
+    layout: str,
+    monitor_index: int | None,
+    rect_norm: tuple[int, int, int, int] | None,
+) -> tuple[bool, tuple[int, int, int, int] | None, int]:
+    if not IS_WINDOWS:
+        return (False, None, 0)
+    try:
+        from veripane_core_py.uia import arrange_window_hwnd
+
+        return arrange_window_hwnd(hwnd, layout, monitor_index=monitor_index, rect_norm=rect_norm)
+    except Exception:
+        return (False, None, 0)
+
+
+async def execute_window_arrange(
+    spec: WindowArrangeSpec,
+    *,
+    windows: list[WindowEntry],
+    gatekeeper: PreActionGatekeeper,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    arrange_fn: Callable[[int, str, int | None, tuple[int, int, int, int] | None], tuple[bool, tuple[int, int, int, int] | None, int]] | None = None,
+) -> WindowArrangeOutcome:
+    """Arranges a specific desktop window (snap/maximize/minimize/restore/move_resize) after Gatekeeper checks."""
+    t0 = time.perf_counter()
+    if is_emergency_stopped():
+        return WindowArrangeOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            layout=spec.layout,
+            reason="Blocked window_arrange: EMERGENCY_STOP is active",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=True,
+        )
+
+    selector = FocusWindowSpec(
+        hwnd=spec.hwnd,
+        process_name=spec.process_name,
+        title_contains=spec.title_contains,
+    )
+    target = match_window_entry(selector, windows)
+    if target is None:
+        return WindowArrangeOutcome(
+            ok=False,
+            status="window_not_found",
+            error_code="window_not_found",
+            layout=spec.layout,
+            reason=(
+                f"No open window matched window_arrange selector (hwnd={spec.hwnd}, "
+                f"process_name={spec.process_name!r}, title_contains={spec.title_contains!r})"
+            ),
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+        )
+
+    cand_fg = ForegroundWindowInfo(
+        hwnd=target.hwnd,
+        pid=target.pid,
+        process_name=target.process_name,
+        window_title=target.raw_title or target.window_title,
+    )
+    decision = gatekeeper.evaluate(
+        action=ClickAction(x=500, y=500),
+        foreground=cand_fg,
+        session_id=session_id,
+    )
+    if decision.verdict != GateVerdict.ALLOW:
+        is_confirm = decision.verdict == GateVerdict.REQUIRE_CONFIRMATION
+        return WindowArrangeOutcome(
+            ok=False,
+            status="confirmation_required" if is_confirm else "denied",
+            error_code="tier2_confirmation_required" if is_confirm else (decision.rule_id or "gatekeeper_denied"),
+            tier=decision.tier.value,
+            rule_id=decision.rule_id,
+            danger_category=getattr(decision, "danger_category", ""),
+            countdown_ms=decision.countdown_ms,
+            layout=spec.layout,
+            reason=decision.reason,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            target=target.to_public_dict(),
+        )
+
+    if not is_live:
+        return WindowArrangeOutcome(
+            ok=True,
+            status="dry_run",
+            tier=decision.tier.value,
+            layout=spec.layout,
+            monitor_index=spec.monitor_index or 0,
+            reason=f"[dry-run] Would arrange '{target.process_name}' (hwnd={target.hwnd}) -> {spec.layout}",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            target=target.to_public_dict(),
+        )
+
+    do_arrange = arrange_fn or _default_win32_arrange
+    ok, rect_after, mon_idx = await asyncio.to_thread(
+        do_arrange, target.hwnd, spec.layout, spec.monitor_index, spec.rect_norm
+    )
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+    if not ok:
+        return WindowArrangeOutcome(
+            ok=False,
+            status="arrange_failed",
+            error_code="window_arrange_failed",
+            tier=decision.tier.value,
+            layout=spec.layout,
+            monitor_index=mon_idx,
+            reason=f"Win32 window_arrange({spec.layout}) failed for '{target.process_name}' (hwnd={target.hwnd})",
+            elapsed_ms=elapsed,
+            target=target.to_public_dict(),
+        )
+
+    return WindowArrangeOutcome(
+        ok=True,
+        status="arranged",
+        tier=decision.tier.value,
+        layout=spec.layout,
+        monitor_index=mon_idx,
+        after_rect_px=list(rect_after) if rect_after else None,
+        reason=f"Arranged '{target.process_name}' (hwnd={target.hwnd}) -> {spec.layout} on monitor #{mon_idx} in {elapsed:.1f} ms",
+        elapsed_ms=elapsed,
+        target=target.to_public_dict(),
+    )

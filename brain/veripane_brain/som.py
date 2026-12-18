@@ -194,6 +194,45 @@ def _build_prebaked_tiles(
 _DIGIT_TILES_RGB_2X = _build_prebaked_tiles(_PALETTE, _PALETTE_FG_RGB, scale=2)
 _DIGIT_TILES_BGRA_2X = _build_prebaked_tiles(_PALETTE_BGRA, _PALETTE_FG_BGRA, scale=2)
 
+# Pre-packed uint32 little-endian BGRA palette & complete pre-rendered badge tiles (1..120)
+# Eliminates 360+ NumPy tuple-broadcast allocations & per-digit loops on every Set-of-Mark frame!
+def _pack_bgra_u32(c: tuple[int, int, int, int]) -> np.uint32:
+    return np.uint32(c[0] | (c[1] << 8) | (c[2] << 16) | (c[3] << 24))
+
+
+_PALETTE_BGRA_U32: tuple[np.uint32, ...] = tuple(_pack_bgra_u32(c) for c in _PALETTE_BGRA)
+_BORDER_BGRA_U32: np.uint32 = _pack_bgra_u32(_BORDER_BGRA)
+
+
+def _prebake_complete_badges_bgra_u32(max_id: int = 120) -> tuple[np.ndarray, ...]:
+    """Pre-renders complete (18, box_w) uint32 BGRA badge pills for element IDs 1..max_id."""
+    scale = 2
+    glyph_w = 5 * scale
+    glyph_h = 7 * scale
+    gap = scale
+    pad_x = 3
+    pad_y = 2
+    box_h = glyph_h + pad_y * 2
+    plen = len(_PALETTE_BGRA)
+    badges: list[np.ndarray] = [np.empty((0, 0), dtype=np.uint32)]  # 0 unused (1-based IDs)
+    for num in range(1, max_id + 1):
+        pidx = (num - 1) % plen
+        text = str(num)
+        box_w = len(text) * glyph_w + max(0, len(text) - 1) * gap + pad_x * 2
+        badge = np.empty((box_h, box_w, 4), dtype=np.uint8)
+        badge[:, :] = _BORDER_BGRA
+        badge[1 : box_h - 1, 1 : box_w - 1] = _PALETTE_BGRA[pidx]
+        tiles = _DIGIT_TILES_BGRA_2X[pidx]
+        cur_x = pad_x
+        for ch in text:
+            badge[pad_y : pad_y + glyph_h, cur_x : cur_x + glyph_w] = tiles[ch]
+            cur_x += glyph_w + gap
+        badges.append(np.ascontiguousarray(badge).view(np.uint32).reshape(box_h, box_w))
+    return tuple(badges)
+
+
+_BADGES_BGRA_U32_2X: tuple[np.ndarray, ...] = _prebake_complete_badges_bgra_u32(120)
+
 
 @dataclass(frozen=True)
 class SomElement:
@@ -239,22 +278,41 @@ def build_som_elements(
     ranked.sort(key=lambda item: (item[0], item[1].bbox_norm[1], item[1].bbox_norm[0]))
 
     marks: list[SomElement] = []
-    seen_centers: list[tuple[int, int, str]] = []
+    # O(1) spatial hash bucket (cell size = 5 norm units) keyed by name for fast duplicate suppression
+    seen_buckets: dict[tuple[str, int, int], list[tuple[int, int]]] = {}
     for _prio, el in ranked:
         if len(marks) >= max_marks:
             break
         x1, y1, x2, y2 = el.bbox_norm
-        cx = max(0, min(1000, (x1 + x2) // 2))
-        cy = max(0, min(1000, (y1 + y2) // 2))
-        # Skip duplicate wrappers pointing to essentially the same pixel & name
+        cx = (x1 + x2) >> 1
+        if cx < 0:
+            cx = 0
+        elif cx > 1000:
+            cx = 1000
+        cy = (y1 + y2) >> 1
+        if cy < 0:
+            cy = 0
+        elif cy > 1000:
+            cy = 1000
+        ename = el.name or ""
+        bx = cx // 5
+        by = cy // 5
         dup = False
-        for sx, sy, sname in seen_centers:
-            if abs(cx - sx) <= 4 and abs(cy - sy) <= 4 and (el.name or "") == sname:
-                dup = True
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                pts = seen_buckets.get((ename, bx + dx, by + dy))
+                if pts is not None:
+                    for sx, sy in pts:
+                        if abs(cx - sx) <= 4 and abs(cy - sy) <= 4:
+                            dup = True
+                            break
+                if dup:
+                    break
+            if dup:
                 break
         if dup:
             continue
-        seen_centers.append((cx, cy, el.name or ""))
+        seen_buckets.setdefault((ename, bx, by), []).append((cx, cy))
         marks.append(
             SomElement(
                 element_id=len(marks) + 1,
@@ -418,13 +476,74 @@ def _render_som_inplace(arr: np.ndarray, marks: list[SomElement], *, is_bgra: bo
     if h < 16 or w < 16 or not marks:
         return arr
 
+    sx = w / 1000.0
+    sy = h / 1000.0
+
+    # Zero-allocation uint32 BGRA fast path: scalar 32-bit border fills + single-slice pre-baked badge blit!
+    if is_bgra and arr.flags.c_contiguous and arr.shape[2] == 4:
+        u32 = arr.view(np.uint32).reshape(h, w)
+        pal_u32 = _PALETTE_BGRA_U32
+        plen = len(pal_u32)
+        badges = _BADGES_BGRA_U32_2X
+        max_prebaked = len(badges) - 1
+        w_m1 = w - 1
+        h_m1 = h - 1
+        for m in marks:
+            eid = m.element_id
+            pidx = (eid - 1) % plen
+            col = pal_u32[pidx]
+            bx1, by1, bx2, by2 = m.bbox_norm
+            x1 = int(round(bx1 * sx))
+            y1 = int(round(by1 * sy))
+            x2 = int(round(bx2 * sx))
+            y2 = int(round(by2 * sy))
+
+            lx = 0 if x1 < 0 else (w_m1 if x1 > w_m1 else x1)
+            rx = lx + 1 if x2 <= lx else (w if x2 > w else x2)
+            ty = 0 if y1 < 0 else (h_m1 if y1 > h_m1 else y1)
+            by = ty + 1 if y2 <= ty else (h if y2 > h else y2)
+            t_by = ty + 2 if ty + 2 < by else by
+            b_ty = by - 2 if by - 2 > ty else ty
+            l_rx = lx + 2 if lx + 2 < rx else rx
+            r_lx = rx - 2 if rx - 2 > lx else lx
+            u32[ty:t_by, lx:rx] = col
+            u32[b_ty:by, lx:rx] = col
+            u32[ty:by, lx:l_rx] = col
+            u32[ty:by, r_lx:rx] = col
+
+            badge_y = y1 - 18 if y1 >= 18 else y1
+            if 1 <= eid <= max_prebaked:
+                badge = badges[eid]
+                bh, bw = badge.shape
+                blx = 0 if x1 < 0 else (w - bw if x1 > w - bw else x1)
+                if blx < 0:
+                    blx = 0
+                bty = 0 if badge_y < 0 else (h - bh if badge_y > h - bh else badge_y)
+                if bty < 0:
+                    bty = 0
+                brx = blx + bw if blx + bw <= w else w
+                bby = bty + bh if bty + bh <= h else h
+                if brx > blx and bby > bty:
+                    u32[bty:bby, blx:brx] = badge[: bby - bty, : brx - blx]
+            else:
+                _draw_number_badge(
+                    arr,
+                    x1,
+                    badge_y,
+                    eid,
+                    bg_color=_PALETTE_BGRA[pidx],
+                    fg_color=_PALETTE_FG_BGRA[pidx],
+                    border_color=_BORDER_BGRA,
+                    digit_tiles=_DIGIT_TILES_BGRA_2X[pidx],
+                    scale=2,
+                )
+        return arr
+
     palette = _PALETTE_BGRA if is_bgra else _PALETTE
     fg_palette = _PALETTE_FG_BGRA if is_bgra else _PALETTE_FG_RGB
     tile_palette = _DIGIT_TILES_BGRA_2X if is_bgra else _DIGIT_TILES_RGB_2X
     border = _BORDER_BGRA if is_bgra else _BORDER_RGB
     plen = len(palette)
-    sx = w / 1000.0
-    sy = h / 1000.0
 
     for m in marks:
         pidx = (m.element_id - 1) % plen

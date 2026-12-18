@@ -114,11 +114,12 @@ def run_doctor() -> dict[str, Any]:
     # 3. DPI + Screen Capture (DXGI / GDI)
     try:
         from veripane_core_py.capture import ScreenCapturer, is_interactive_desktop_available
-        from veripane_core_py.dpi import init_dpi_awareness, query_monitors
+        from veripane_core_py.dpi import init_dpi_awareness, query_monitors, query_monitors_detailed
 
         desktop_avail = is_interactive_desktop_available()
         dpi_ok = init_dpi_awareness()
         mon = query_monitors()[0]
+        monitors_detailed = query_monitors_detailed()
         if not desktop_avail:
             checks.append(
                 {
@@ -127,6 +128,8 @@ def run_doctor() -> dict[str, Any]:
                     "dpi_aware": dpi_ok,
                     "desktop_available": False,
                     "monitor": f"{mon.width}x{mon.height}@{mon.dpi_x}dpi",
+                    "monitors_count": len(monitors_detailed),
+                    "monitors": monitors_detailed,
                     "detail": "Interactive Windows desktop session is locked or RDP-disconnected; reconnect/unlock to capture frames",
                 }
             )
@@ -144,9 +147,11 @@ def run_doctor() -> dict[str, Any]:
                     "dpi_aware": dpi_ok,
                     "desktop_available": True,
                     "monitor": f"{mon.width}x{mon.height}@{mon.dpi_x}dpi",
+                    "monitors_count": len(monitors_detailed),
+                    "monitors": monitors_detailed,
                     "backend": backend,
                     "sample_capture_ms": cap_ms,
-                    "detail": f"{backend}: {mon.width}x{mon.height} -> {pkt.encoded_width}x{pkt.encoded_height} in {cap_ms}ms"
+                    "detail": f"{backend}: {mon.width}x{mon.height} -> {pkt.encoded_width}x{pkt.encoded_height} in {cap_ms}ms ({len(monitors_detailed)} monitor(s))"
                     if pkt
                     else "Capture returned empty frame",
                 }

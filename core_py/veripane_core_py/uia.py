@@ -1253,3 +1253,108 @@ def capture_uia_snapshot(
         _add_hwnd(fg.hwnd, fallback_name=fg.window_title)
 
     return (fg, elements)
+
+
+def arrange_window_hwnd(
+    hwnd: int,
+    layout: str,
+    *,
+    monitor_index: int | None = None,
+    rect_norm: tuple[int, int, int, int] | None = None,
+) -> tuple[bool, tuple[int, int, int, int] | None, int]:
+    """Arranges a Win32 window (`minimize`/`maximize`/`restore`/`snap_left`/`snap_right`/`snap_top`/`snap_bottom`/`move_resize`).
+
+    Uses the target monitor's taskbar-free `work_area` (`rcWork`) so snapped/resized windows never
+    overlap the Windows taskbar. Returns `(ok, new_rect_px, resolved_monitor_index)`.
+    """
+    if not IS_WINDOWS or user32 is None or not hwnd:
+        return (False, None, 0)
+    try:
+        from veripane_core_py.dpi import query_monitors_detailed
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindow.argtypes = [ctypes.c_void_p]
+        u32.IsWindow.restype = ctypes.c_int
+        u32.ShowWindow.argtypes = [ctypes.c_void_p, ctypes.c_int]
+        u32.ShowWindow.restype = ctypes.c_int
+        u32.SetWindowPos.argtypes = [
+            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_uint
+        ]
+        u32.SetWindowPos.restype = ctypes.c_int
+        u32.GetWindowRect.argtypes = [ctypes.c_void_p, ctypes.POINTER(RECT)]
+        u32.GetWindowRect.restype = ctypes.c_int
+        u32.IsIconic.argtypes = [ctypes.c_void_p]
+        u32.IsIconic.restype = ctypes.c_int
+        u32.IsZoomed.argtypes = [ctypes.c_void_p]
+        u32.IsZoomed.restype = ctypes.c_int
+
+        h = ctypes.c_void_p(int(hwnd))
+        if not u32.IsWindow(h):
+            return (False, None, 0)
+
+        monitors = query_monitors_detailed()
+        idx = 0
+        if monitor_index is not None and 0 <= int(monitor_index) < len(monitors):
+            idx = int(monitor_index)
+        else:
+            rc0 = RECT()
+            if u32.GetWindowRect(h, ctypes.byref(rc0)):
+                cx0 = (rc0.left + rc0.right) // 2
+                cy0 = (rc0.top + rc0.bottom) // 2
+                for m in monitors:
+                    if m["left"] <= cx0 < m["left"] + m["width"] and m["top"] <= cy0 < m["top"] + m["height"]:
+                        idx = int(m["index"])
+                        break
+        mon = monitors[idx]
+        wx, wy, ww, wh = mon["work_area"]
+
+        SW_MAXIMIZE = 3
+        SW_MINIMIZE = 6
+        SW_RESTORE = 9
+        SWP_NOZORDER = 0x0004
+        SWP_NOACTIVATE = 0x0010
+
+        if layout == "minimize":
+            u32.ShowWindow(h, SW_MINIMIZE)
+        elif layout == "maximize":
+            if monitor_index is not None:
+                u32.ShowWindow(h, SW_RESTORE)
+                u32.SetWindowPos(h, None, wx + 40, wy + 40, min(800, ww), min(600, wh), SWP_NOZORDER | SWP_NOACTIVATE)
+            u32.ShowWindow(h, SW_MAXIMIZE)
+        elif layout == "restore":
+            u32.ShowWindow(h, SW_RESTORE)
+        else:
+            if u32.IsIconic(h) or u32.IsZoomed(h):
+                u32.ShowWindow(h, SW_RESTORE)
+            if layout == "snap_left":
+                tx, ty, tw, th = wx, wy, max(160, ww // 2), max(120, wh)
+            elif layout == "snap_right":
+                half = ww // 2
+                tx, ty, tw, th = wx + half, wy, max(160, ww - half), max(120, wh)
+            elif layout == "snap_top":
+                tx, ty, tw, th = wx, wy, max(160, ww), max(120, wh // 2)
+            elif layout == "snap_bottom":
+                half_h = wh // 2
+                tx, ty, tw, th = wx, wy + half_h, max(160, ww), max(120, wh - half_h)
+            elif layout == "move_resize" and rect_norm is not None:
+                x1n, y1n, x2n, y2n = rect_norm
+                tx = wx + int(round((x1n / 1000.0) * ww))
+                ty = wy + int(round((y1n / 1000.0) * wh))
+                tw = max(120, int(round(((x2n - x1n) / 1000.0) * ww)))
+                th = max(80, int(round(((y2n - y1n) / 1000.0) * wh)))
+            else:
+                return (False, None, idx)
+            ok = bool(u32.SetWindowPos(h, None, int(tx), int(ty), int(tw), int(th), SWP_NOZORDER | SWP_NOACTIVATE))
+            if not ok:
+                return (False, None, idx)
+
+        rc_after = RECT()
+        rect_out = (
+            (int(rc_after.left), int(rc_after.top), int(rc_after.right), int(rc_after.bottom))
+            if u32.GetWindowRect(h, ctypes.byref(rc_after))
+            else None
+        )
+        return (True, rect_out, idx)
+    except Exception as exc:
+        logger.debug("arrange_window_hwnd failed: %s", exc)
+        return (False, None, 0)

@@ -100,14 +100,17 @@ from veripane_brain.window_manager import (
     CloseWindowSpec,
     FocusWindowSpec,
     LaunchAppSpec,
+    WindowArrangeSpec,
     WindowEntry,
     execute_close_window,
     execute_focus_window,
     execute_launch_app,
+    execute_window_arrange,
     list_desktop_windows,
     parse_close_window_spec,
     parse_focus_window_spec,
     parse_launch_app_spec,
+    parse_window_arrange_spec,
 )
 
 logger = logging.getLogger(__name__)
@@ -461,6 +464,30 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "allow_missing": {"type": "boolean", "default": False, "description": "Succeed with status='already_closed' if no matching window is open."},
             },
         },
+        {
+            "title": "WindowArrangeAction",
+            "type": "object",
+            "required": ["kind", "layout"],
+            "properties": {
+                "kind": {"const": "window_arrange"},
+                "layout": {
+                    "type": "string",
+                    "enum": ["minimize", "maximize", "restore", "snap_left", "snap_right", "snap_top", "snap_bottom", "move_resize"],
+                    "description": "Zero-coordinate window layout mapped onto the target monitor's taskbar-free work_area.",
+                },
+                "hwnd": {"type": "integer", "minimum": 1, "description": "Exact HWND from screen_observe(include_windows=True) or launch_app."},
+                "process_name": {"type": "string", "description": "Target process name or alias (e.g. 'notepad.exe', 'msedge.exe')."},
+                "title_contains": {"type": "string", "description": "Case-insensitive window title substring filter."},
+                "monitor_index": {"type": "integer", "minimum": 0, "maximum": 16, "description": "Optional target monitor index from screen_observe(include_windows=True).monitors."},
+                "rect_norm": {
+                    "type": "array",
+                    "items": {"type": "integer", "minimum": 0, "maximum": 1000},
+                    "minItems": 4,
+                    "maxItems": 4,
+                    "description": "Normalized [x1, y1, x2, y2] within target monitor work_area (required only for layout='move_resize').",
+                },
+            },
+        },
     ]
 }
 
@@ -589,6 +616,7 @@ class VeriPanePluginRuntime:
         window_focuser: Any | None = None,
         window_closer: Any | None = None,
         window_alive_fn: Any | None = None,
+        window_arranger: Any | None = None,
         app_spawner: Any | None = None,
     ) -> None:
         self.config = config
@@ -616,6 +644,7 @@ class VeriPanePluginRuntime:
         self._window_focuser: Any = window_focuser
         self._window_closer: Any = window_closer
         self._window_alive_fn: Any = window_alive_fn
+        self._window_arranger: Any = window_arranger
         self._app_spawner: Any = app_spawner
 
         self._embedded_server: Any = None
@@ -1432,6 +1461,37 @@ class VeriPanePluginRuntime:
             max_windows=max_windows,
         )
 
+    async def _query_monitors_detailed(self, fallback_monitor: Any = None) -> list[dict[str, Any]]:
+        def _query() -> list[dict[str, Any]]:
+            try:
+                from veripane_core_py.dpi import query_monitors_detailed
+
+                return list(query_monitors_detailed())
+            except Exception:
+                if fallback_monitor is not None:
+                    d = fallback_monitor.model_dump() if hasattr(fallback_monitor, "model_dump") else dict(fallback_monitor)
+                    return [
+                        {
+                            "index": int(d.get("index", 0)),
+                            "left": int(d.get("left", 0)),
+                            "top": int(d.get("top", 0)),
+                            "width": int(d.get("width", 1920)),
+                            "height": int(d.get("height", 1080)),
+                            "work_area": [
+                                int(d.get("left", 0)),
+                                int(d.get("top", 0)),
+                                int(d.get("width", 1920)),
+                                int(d.get("height", 1080)),
+                            ],
+                            "dpi_x": int(d.get("dpi_x", 96)),
+                            "dpi_y": int(d.get("dpi_y", 96)),
+                            "is_primary": bool(d.get("is_primary", True)),
+                        }
+                    ]
+                return []
+
+        return await asyncio.to_thread(_query)
+
     async def tool_screen_observe(
         self,
         *,
@@ -1491,11 +1551,18 @@ class VeriPanePluginRuntime:
             mon_info_w = ipc.hello.monitor if ipc.hello else None
             return await self._list_open_windows(mon_info_w, max_windows=30)
 
-        # Run GPU screen capture, COM UIA snapshot, and window inventory concurrently!
-        (frame, got_newer), uia, open_wins = await asyncio.gather(
+        async def _fetch_monitors() -> list[dict[str, Any]]:
+            if not include_windows:
+                return []
+            mon_info_w = ipc.hello.monitor if ipc.hello else None
+            return await self._query_monitors_detailed(mon_info_w)
+
+        # Run GPU screen capture, COM UIA snapshot, window inventory, and multi-monitor layout concurrently!
+        (frame, got_newer), uia, open_wins, monitors_detailed = await asyncio.gather(
             _fetch_frame(),
             ipc.request_uia(max_elements=max_uia),
             _fetch_windows(),
+            _fetch_monitors(),
         )
         uia_sampled_at_ms = int(time.time() * 1000)
         elements = list(uia.elements[:max_uia]) if max_uia > 0 else []
@@ -1641,6 +1708,8 @@ class VeriPanePluginRuntime:
         if include_windows:
             out["open_window_count"] = len(open_wins)
             out["open_windows"] = [w.to_public_dict() for w in open_wins]
+            out["monitor_count"] = len(monitors_detailed)
+            out["monitors"] = monitors_detailed
         if annotate_som:
             out["som_annotated"] = True
             out["som_element_count"] = len(som_marks)
@@ -1928,6 +1997,7 @@ class VeriPanePluginRuntime:
             | WaitUntilSpec
             | AssertScreenSpec
             | FocusWindowSpec
+            | WindowArrangeSpec
             | LaunchAppSpec
             | CloseWindowSpec
             | ClickTextSpec
@@ -1945,6 +2015,7 @@ class VeriPanePluginRuntime:
                 "wait_until",
                 "assert_screen",
                 "focus_window",
+                "window_arrange",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -1964,6 +2035,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_assert_screen_spec(raw, index=idx))
                     elif kind_s == "focus_window":
                         parsed_actions.append(parse_focus_window_spec(raw, index=idx))
+                    elif kind_s == "window_arrange":
+                        parsed_actions.append(parse_window_arrange_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -2192,6 +2265,7 @@ class VeriPanePluginRuntime:
         _self_grounding_types = (
             AssertScreenSpec,
             FocusWindowSpec,
+            WindowArrangeSpec,
             LaunchAppSpec,
             CloseWindowSpec,
             ClickTextSpec,
@@ -2623,6 +2697,89 @@ class VeriPanePluginRuntime:
                 if next_act is not None and not isinstance(
                     next_act, _self_grounding_types
                 ):
+                    uia = await ipc.request_uia(max_elements=60)
+                else:
+                    uia = None
+                continue
+
+            if isinstance(act, WindowArrangeSpec):
+                dispatched_count += 1
+                mon_info_wa = ipc.hello.monitor if ipc.hello else None
+                wins_arr = await self._list_open_windows(mon_info_wa, max_windows=50)
+                arr_out = await execute_window_arrange(
+                    act,
+                    windows=wins_arr,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    arrange_fn=self._window_arranger,
+                )
+                step_rec_wa: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": arr_out.ok,
+                    "executed": arr_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": arr_out.blocked_by_emergency_stop,
+                    "tier": arr_out.tier,
+                    "rule_id": arr_out.rule_id,
+                    "message": arr_out.reason,
+                    "arrange_result": arr_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": "window_arrange_applied" if arr_out.ok else arr_out.status,
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                if arr_out.status == "confirmation_required":
+                    approved_wa, wa_meta = await self._maybe_confirm_danger_action(
+                        danger_category=arr_out.danger_category or "system_security",
+                        reason=arr_out.reason,
+                        action_summary=f"window_arrange(layout={act.layout!r}, process={act.process_name!r}, hwnd={act.hwnd!r})",
+                        foreground_app=str((arr_out.target or {}).get("process_name", act.process_name)),
+                    )
+                    confirmation_required = True
+                    confirmation_status = str(
+                        wa_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                    )
+                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                    confirmation_countdown_ms = arr_out.countdown_ms
+                    step_rec_wa["danger_category"] = arr_out.danger_category
+                    step_rec_wa["confirmation_required"] = True
+                    step_rec_wa["confirmation_status"] = confirmation_status
+                    step_rec_wa["confirmation_id"] = confirmation_id
+                    step_rec_wa["countdown_ms"] = confirmation_countdown_ms
+                    if "dialog_shown" in wa_meta:
+                        step_rec_wa["dialog_shown"] = wa_meta["dialog_shown"]
+                    if not approved_wa and wa_meta.get("reason"):
+                        step_rec_wa["message"] = wa_meta["reason"]
+                        arr_out.reason = wa_meta["reason"]
+                results.append(step_rec_wa)
+                if not arr_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if arr_out.status in ("denied", "confirmation_required")
+                        else "window_arrange"
+                    )
+                    failed_tier = arr_out.tier
+                    failed_rule_id = arr_out.rule_id
+                    top_status = arr_out.status
+                    top_error_code = arr_out.error_code
+                    top_reason = arr_out.reason
+                    if arr_out.blocked_by_emergency_stop or arr_out.status in ("denied", "confirmation_required"):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                if next_act is not None and not isinstance(next_act, _self_grounding_types):
                     uia = await ipc.request_uia(max_elements=60)
                 else:
                     uia = None
@@ -4202,7 +4359,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             Field(
                 description=(
                     "Return structured inventory of visible & minimized desktop windows (`open_windows`) "
-                    "with multi-monitor index and Tier-3 privacy redaction for deterministic `focus_window` switching."
+                    "plus connected monitors with taskbar-free `work_area` (`monitors`) and Tier-3 privacy redaction "
+                    "for deterministic `focus_window` / `window_arrange` orchestration."
                 )
             ),
         ] = False,
@@ -4260,8 +4418,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 13 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 14 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

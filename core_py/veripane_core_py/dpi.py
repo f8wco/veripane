@@ -106,6 +106,81 @@ def query_monitors() -> list[MonitorInfo]:
     return collected
 
 
+def query_monitors_detailed() -> list[dict]:
+    """Returns all connected monitors including taskbar-free `work_area` (`rcWork`), physical bounds & DPI."""
+    if not IS_WINDOWS or user32 is None:
+        return [
+            {
+                "index": 0,
+                "left": 0,
+                "top": 0,
+                "width": 1920,
+                "height": 1080,
+                "work_area": [0, 0, 1920, 1040],
+                "dpi_x": 96,
+                "dpi_y": 96,
+                "is_primary": True,
+            }
+        ]
+
+    collected: list[dict] = []
+
+    @MONITORENUMPROC
+    def _enum_cb(hmonitor, _hdc, _rect, _lparam):
+        info = MONITORINFO()
+        info.cbSize = ctypes.sizeof(MONITORINFO)
+        if user32.GetMonitorInfoW(hmonitor, ctypes.byref(info)):
+            dpi_x = wintypes.UINT(96)
+            dpi_y = wintypes.UINT(96)
+            if shcore is not None:
+                shcore.GetDpiForMonitor(
+                    hmonitor, MDT_EFFECTIVE_DPI, ctypes.byref(dpi_x), ctypes.byref(dpi_y)
+                )
+            rc = info.rcMonitor
+            wk = info.rcWork
+            collected.append(
+                {
+                    "index": len(collected),
+                    "left": int(rc.left),
+                    "top": int(rc.top),
+                    "width": max(1, int(rc.right - rc.left)),
+                    "height": max(1, int(rc.bottom - rc.top)),
+                    "work_area": [
+                        int(wk.left),
+                        int(wk.top),
+                        max(1, int(wk.right - wk.left)),
+                        max(1, int(wk.bottom - wk.top)),
+                    ],
+                    "dpi_x": int(dpi_x.value) or 96,
+                    "dpi_y": int(dpi_y.value) or 96,
+                    "is_primary": bool(info.dwFlags & MONITORINFOF_PRIMARY),
+                }
+            )
+        return True
+
+    user32.EnumDisplayMonitors(None, None, _enum_cb, 0)
+    collected.sort(key=lambda m: (not m["is_primary"], m["left"], m["top"]))
+    for i, m in enumerate(collected):
+        m["index"] = i
+
+    if not collected:
+        vd = query_virtual_desktop()
+        collected.append(
+            {
+                "index": 0,
+                "left": vd.left,
+                "top": vd.top,
+                "width": vd.width,
+                "height": vd.height,
+                "work_area": [vd.left, vd.top, vd.width, vd.height],
+                "dpi_x": 96,
+                "dpi_y": 96,
+                "is_primary": True,
+            }
+        )
+    return collected
+
+
 def norm_to_physical(x_norm: int, y_norm: int, monitor: MonitorInfo) -> tuple[int, int]:
     xn = max(0, min(1000, x_norm)) / NORM_MAX
     yn = max(0, min(1000, y_norm)) / NORM_MAX
