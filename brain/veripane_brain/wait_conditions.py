@@ -15,8 +15,9 @@ from typing import Any, Callable
 
 import numpy as np
 
-from veripane_brain.image_codec import decode_image_base64_rgb
+from veripane_brain.image_codec import decode_image_base64_rgb, decode_image_bgra, decode_image_rgb
 from veripane_brain.protocol import ForegroundWindowInfo, UiaElementInfo
+from veripane_brain.verifier import _decode_fast_3ch
 
 VALID_WAIT_CONDITIONS = frozenset(
     {
@@ -26,6 +27,15 @@ VALID_WAIT_CONDITIONS = frozenset(
         "ocr_text",
         "screen_changed",
         "screen_stable",
+    }
+)
+VALID_ASSERT_CONDITIONS = frozenset(
+    {
+        "window_title",
+        "process_name",
+        "uia_text",
+        "ocr_text",
+        "window_open",
     }
 )
 VALID_MATCH_MODES = frozenset({"contains", "exact", "regex"})
@@ -197,18 +207,38 @@ def _match_uia_elements(elements: list[UiaElementInfo], spec: WaitUntilSpec) -> 
     return None
 
 
-def compute_frame_diff_ratio_b64(b64_a: str, b64_b: str, *, stride: int = 4, channel_tol: int = 12) -> float:
-    """Fast sampled pixel change ratio between two base64 JPEG frames (0.0 .. 1.0)."""
+def _diff_ratio_3ch(arr_a: np.ndarray, arr_b: np.ndarray, *, stride: int = 4, channel_tol: int = 12) -> float:
+    if arr_a.shape != arr_b.shape or arr_a.size == 0:
+        return 1.0
+    sub_a = arr_a[::stride, ::stride, :3]
+    sub_b = arr_b[::stride, ::stride, :3]
+    if np.array_equal(sub_a, sub_b):
+        return 0.0
+    a0, a1, a2 = sub_a[:, :, 0], sub_a[:, :, 1], sub_a[:, :, 2]
+    b0, b1, b2 = sub_b[:, :, 0], sub_b[:, :, 1], sub_b[:, :, 2]
+    changed = (
+        ((np.maximum(a0, b0) - np.minimum(a0, b0)) > channel_tol)
+        | ((np.maximum(a1, b1) - np.minimum(a1, b1)) > channel_tol)
+        | ((np.maximum(a2, b2) - np.minimum(a2, b2)) > channel_tol)
+    )
+    return float(np.count_nonzero(changed) / max(1, changed.size))
+
+
+def compute_frame_diff_ratio_b64(
+    b64_a: str,
+    b64_b: str,
+    *,
+    stride: int = 4,
+    channel_tol: int = 12,
+    _arr_a: np.ndarray | None = None,
+    _arr_b: np.ndarray | None = None,
+) -> float:
+    """Fast zero-swizzle pure-uint8 sampled pixel change ratio between two base64 frames (0.0 .. 1.0)."""
     if b64_a == b64_b:
         return 0.0
-    rgb_a = decode_image_base64_rgb(b64_a)
-    rgb_b = decode_image_base64_rgb(b64_b)
-    if rgb_a.shape != rgb_b.shape or rgb_a.size == 0:
-        return 1.0
-    sub_a = rgb_a[::stride, ::stride].astype(np.int16)
-    sub_b = rgb_b[::stride, ::stride].astype(np.int16)
-    diff = np.abs(sub_a - sub_b)
-    return float(np.mean(np.any(diff > channel_tol, axis=2)))
+    arr_a = _arr_a if _arr_a is not None else _decode_fast_3ch(b64_a)
+    arr_b = _arr_b if _arr_b is not None else _decode_fast_3ch(b64_b)
+    return _diff_ratio_3ch(arr_a, arr_b, stride=stride, channel_tol=channel_tol)
 
 
 async def _capture_fresh_frame_b64(ipc: Any, *, timeout_sec: float = 1.2) -> tuple[int, str | None]:
@@ -239,9 +269,11 @@ async def execute_wait_until(
     last_uia: Any = None
     last_observed: dict[str, Any] = {}
 
-    # Frame state for screen_changed / screen_stable
+    # Frame state for screen_changed / screen_stable (cache decoded BGRA arrays across poll ticks!)
     baseline_b64: str | None = None
+    baseline_arr: np.ndarray | None = None
     prev_b64: str | None = None
+    prev_arr: np.ndarray | None = None
     stable_since: float | None = None
 
     if is_emergency_stopped():
@@ -323,9 +355,14 @@ async def execute_wait_until(
             fid, cur_b64 = await _capture_fresh_frame_b64(ipc, timeout_sec=0.8)
             ratio = 0.0
             if baseline_b64 is not None and cur_b64 is not None:
-                ratio = await asyncio.to_thread(compute_frame_diff_ratio_b64, baseline_b64, cur_b64)
+                if cur_b64 != baseline_b64:
+                    if baseline_arr is None:
+                        baseline_arr = await asyncio.to_thread(_decode_fast_3ch, baseline_b64)
+                    cur_arr = await asyncio.to_thread(_decode_fast_3ch, cur_b64)
+                    ratio = _diff_ratio_3ch(baseline_arr, cur_arr)
             elif baseline_b64 is None and cur_b64 is not None:
                 baseline_b64 = cur_b64
+                baseline_arr = None
             last_observed = {
                 "frame_id": fid,
                 "change_ratio": round(ratio, 5),
@@ -336,9 +373,18 @@ async def execute_wait_until(
             fid, cur_b64 = await _capture_fresh_frame_b64(ipc, timeout_sec=0.8)
             now = time.perf_counter()
             ratio = 0.0
+            cur_arr_s: np.ndarray | None = None
             if prev_b64 is not None and cur_b64 is not None:
-                ratio = await asyncio.to_thread(compute_frame_diff_ratio_b64, prev_b64, cur_b64)
-            prev_b64 = cur_b64 or prev_b64
+                if cur_b64 != prev_b64:
+                    if prev_arr is None:
+                        prev_arr = await asyncio.to_thread(_decode_fast_3ch, prev_b64)
+                    cur_arr_s = await asyncio.to_thread(_decode_fast_3ch, cur_b64)
+                    ratio = _diff_ratio_3ch(prev_arr, cur_arr_s)
+                else:
+                    cur_arr_s = prev_arr
+            if cur_b64 is not None:
+                prev_b64 = cur_b64
+                prev_arr = cur_arr_s
             if ratio <= spec.max_change_ratio:
                 if stable_since is None:
                     stable_since = now
@@ -393,3 +439,239 @@ async def execute_wait_until(
             )
 
         await asyncio.sleep(min(poll_sec, remaining))
+
+
+@dataclass(frozen=True)
+class AssertScreenSpec:
+    condition: str  # "window_title" | "process_name" | "uia_text" | "ocr_text" | "window_open"
+    value: str
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    negate: bool = False
+    message: str = ""
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class AssertScreenOutcome:
+    passed: bool
+    condition: str
+    value: str
+    negate: bool
+    elapsed_ms: float
+    blocked_by_emergency_stop: bool = False
+    denied_by_tier3: bool = False
+    rule_id: str = ""
+    reason: str = ""
+    observed: dict[str, Any] = field(default_factory=dict)
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "passed": self.passed,
+            "condition": self.condition,
+            "value": self.value,
+            "negate": self.negate,
+            "elapsed_ms": self.elapsed_ms,
+            "blocked_by_emergency_stop": self.blocked_by_emergency_stop,
+            "observed": self.observed,
+        }
+
+
+def parse_assert_screen_spec(raw: dict[str, Any], *, index: int = 0) -> AssertScreenSpec:
+    """Strictly validates an `assert_screen` action dict before batch step 1 runs."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed_keys = {"kind", "condition", "value", "match_mode", "negate", "message"}
+    extra = sorted(set(raw.keys()) - allowed_keys)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    cond = raw.get("condition")
+    if not isinstance(cond, str) or cond not in VALID_ASSERT_CONDITIONS:
+        raise ValueError(
+            f"Validation failed at '{prefix}.condition': must be one of {sorted(VALID_ASSERT_CONDITIONS)}, got {cond!r}"
+        )
+
+    value = raw.get("value")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Validation failed at '{prefix}.value': non-empty string required")
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+        )
+
+    compiled_re: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        try:
+            compiled_re = re.compile(value, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.value': invalid regex ({exc})") from exc
+
+    negate = raw.get("negate", False)
+    if not isinstance(negate, bool):
+        raise ValueError(f"Validation failed at '{prefix}.negate': must be boolean")
+
+    msg = raw.get("message", "")
+    if msg is None:
+        msg = ""
+    if not isinstance(msg, str):
+        raise ValueError(f"Validation failed at '{prefix}.message': must be string")
+
+    return AssertScreenSpec(
+        condition=cond,
+        value=value.strip(),
+        match_mode=match_mode,
+        negate=negate,
+        message=msg.strip(),
+        compiled_regex=compiled_re,
+    )
+
+
+async def execute_assert_screen(
+    spec: AssertScreenSpec,
+    *,
+    ipc: Any,
+    gatekeeper: Any,
+    is_emergency_stopped: Callable[[], bool],
+    max_uia: int = 80,
+    ocr_fn: Callable[[str, int, Any], Any] | None = None,
+    list_windows_fn: Callable[[], Any] | None = None,
+) -> AssertScreenOutcome:
+    """Evaluates an instant Playwright-style desktop assertion with Tier-3 redaction & E-Stop check."""
+    from veripane_brain.auth import AuthTier
+    from veripane_brain.gatekeeper import GateVerdict
+    from veripane_brain.protocol import ClickAction
+
+    t0 = time.perf_counter()
+    if is_emergency_stopped():
+        return AssertScreenOutcome(
+            passed=False,
+            condition=spec.condition,
+            value=spec.value,
+            negate=spec.negate,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=True,
+            reason="Aborted assert_screen: EMERGENCY_STOP is active",
+        )
+
+    proxy = WaitUntilSpec(
+        condition=spec.condition if spec.condition in VALID_WAIT_CONDITIONS else "window_title",
+        value=spec.value,
+        match_mode=spec.match_mode,
+        negate=spec.negate,
+        compiled_regex=spec.compiled_regex,
+    )
+    last_uia: Any = None
+    observed: dict[str, Any] = {}
+    raw_match = False
+
+    if spec.condition == "window_open":
+        wins = await list_windows_fn() if list_windows_fn is not None else []
+        matched_wins: list[dict[str, Any]] = []
+        for w in wins:
+            # Never inspect raw_title of Tier-3 windows (already redacted in window_title!)
+            proc = str(getattr(w, "process_name", "") or "")
+            pub_title = str(getattr(w, "window_title", "") or "")
+            fake_fg = ForegroundWindowInfo(
+                hwnd=int(getattr(w, "hwnd", 0)),
+                pid=int(getattr(w, "pid", 0)),
+                process_name=proc,
+                window_title=pub_title,
+            )
+            if _process_matches(fake_fg, proxy) or _text_matches(pub_title, proxy):
+                matched_wins.append(
+                    {
+                        "hwnd": fake_fg.hwnd,
+                        "process_name": proc,
+                        "window_title": pub_title,
+                    }
+                )
+        raw_match = len(matched_wins) > 0
+        observed = {
+            "open_windows_checked": len(wins),
+            "matched_count": len(matched_wins),
+            "matched_windows": matched_wins[:5],
+        }
+    else:
+        req_limit = max_uia if spec.condition == "uia_text" else 0
+        uia = await ipc.request_uia(max_elements=req_limit)
+        last_uia = uia
+        fg = uia.foreground
+
+        # Privacy redaction: NEVER read or leak text/titles from Tier-3 protected windows!
+        if fg is not None and gatekeeper is not None:
+            dec = gatekeeper.evaluate(action=ClickAction(x=500, y=500), foreground=fg, session_id="")
+            if dec.verdict == GateVerdict.DENY and dec.tier == AuthTier.TIER_3_NEVER_TOUCH:
+                return AssertScreenOutcome(
+                    passed=False,
+                    condition=spec.condition,
+                    value=spec.value,
+                    negate=spec.negate,
+                    elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                    denied_by_tier3=True,
+                    rule_id=dec.rule_id,
+                    reason=f"Blocked assert_screen on Tier-3 protected window: {dec.reason}",
+                    observed={"redacted": True},
+                    last_uia=uia,
+                )
+
+        observed = {
+            "process_name": fg.process_name if fg else "",
+            "window_title": fg.window_title if fg else "",
+            "hwnd": int(fg.hwnd) if fg else 0,
+        }
+        if spec.condition == "window_title":
+            raw_match = bool(fg and _text_matches(fg.window_title, proxy))
+        elif spec.condition == "process_name":
+            raw_match = _process_matches(fg, proxy)
+        elif spec.condition == "uia_text":
+            matched_el = _match_uia_elements(uia.elements, proxy)
+            observed["uia_count"] = len(uia.elements)
+            if matched_el is not None:
+                raw_match = True
+                observed["matched_element"] = matched_el
+        elif spec.condition == "ocr_text":
+            fid, cur_b64 = await _capture_fresh_frame_b64(ipc, timeout_sec=0.8)
+            observed["frame_id"] = fid
+            observed["ocr_box_count"] = 0
+            if ocr_fn is not None and (cur_b64 or (fg and fg.hwnd)):
+                fg_h = int(fg.hwnd) if fg else 0
+                mon_i = ipc.hello.monitor if ipc.hello else None
+                ocr_res = await asyncio.to_thread(ocr_fn, cur_b64 or "", fg_h, mon_i)
+                boxes = getattr(ocr_res, "boxes", None) or []
+                observed["ocr_ok"] = bool(getattr(ocr_res, "ok", False))
+                observed["ocr_box_count"] = len(boxes)
+                observed["ocr_ms"] = getattr(ocr_res, "elapsed_ms", 0.0)
+                for b in boxes:
+                    txt = str(getattr(b, "text", "") or "")
+                    if txt and _text_matches(txt, proxy):
+                        raw_match = True
+                        observed["matched_ocr_text"] = txt
+                        observed["matched_bbox_norm"] = list(getattr(b, "bbox_norm", ()))
+                        break
+
+    passed = (not raw_match) if spec.negate else raw_match
+    elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+    neg_lbl = "not " if spec.negate else ""
+    msg_prefix = f"[{spec.message}] " if spec.message else ""
+    if passed:
+        reason = f"{msg_prefix}assert_screen({neg_lbl}{spec.condition}={spec.value!r}) passed in {elapsed_ms:.1f} ms"
+    else:
+        reason = (
+            f"{msg_prefix}assert_screen({neg_lbl}{spec.condition}={spec.value!r}) FAILED "
+            f"in {elapsed_ms:.1f} ms; observed={observed}"
+        )
+    return AssertScreenOutcome(
+        passed=passed,
+        condition=spec.condition,
+        value=spec.value,
+        negate=spec.negate,
+        elapsed_ms=elapsed_ms,
+        reason=reason,
+        observed=observed,
+        last_uia=last_uia,
+    )

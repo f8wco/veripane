@@ -71,7 +71,7 @@ Apply **ONLY** the `veripane` server entry to your target host:
 
 ## 4. Recommended Agent Workflow — Zero-Coordinate First (Zero Image Tokens!)
 
-Prefer single-batch **`desktop_perform_actions`** with VeriPane's **8 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
+Prefer single-batch **`desktop_perform_actions`** with VeriPane's **10 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
 
 | Action `kind` | What it does | Grounding / Safety |
 |---|---|---|
@@ -80,20 +80,25 @@ Prefer single-batch **`desktop_perform_actions`** with VeriPane's **8 zero-coord
 | `close_window` | Gracefully close a target window via targeted `WM_CLOSE` (by `hwnd`, `process_name`, or `title_contains`) and wait until gone (`allow_missing` supported) | Full 4-tier gatekeeper (Tier-3 hard deny, Tier-1 session check) + E-Stop; never blind `Alt+F4` or `taskkill /F` |
 | `scroll_until` | Scroll `down`/`up` until target text appears; auto-stops at page bottom (`reached_scroll_end`) | Hybrid COM UIA + Dual-Polarity OCR + Gatekeeper |
 | `click_text` | Locate & click any visible button/menu/Canvas label by text (`contains`/`exact`/`regex`) | COM UIA first (`~28 ms`), OCR fallback (`~65 ms`), full Tier-2/3 checks |
+| `hover_text` | Move cursor over any visible control/menu/tooltip label without clicking (optional `dwell_ms` for hover menus/tooltips) | Hybrid COM UIA + OCR + full 4-tier gatekeeper + E-Stop |
 | `type_into` | Focus input field (direct `Edit`/`ComboBox` or label-adjacent `Edit` + OCR fallback), clear, type Unicode, optional `submit` | Audits BOTH click & typed payload BEFORE first click |
 | `wait_until` | Deterministic poll for `uia_text`, `ocr_text`, `window_title`, `process_name`, `screen_changed`, or `screen_stable` | E-Stop checked every poll tick |
+| `assert_screen` | Playwright-style instant assertion (`uia_text`, `ocr_text`, `window_title`, `process_name`, `window_open`, `negate`) with zero wait overhead | Tier-3 privacy redaction + E-Stop |
 | `read_text` | Inline zero-image text extraction (`source: "auto"\|"uia"\|"ocr"`, optional `filter`, `require_match`) | Tier-3 privacy redaction (zero leakage) |
 
-Example single-call cold-desktop-to-clean-close workflow (zero coordinates, zero screenshots):
+Example single-call cold-desktop-to-clean-close workflow with assertions (zero coordinates, zero screenshots):
 
 ```json
 [
   {"kind": "launch_app", "app": "charmap"},
+  {"kind": "assert_screen", "condition": "window_open", "value": "charmap.exe"},
+  {"kind": "hover_text", "text": "高级查看", "dwell_ms": 80},
   {"kind": "click_text", "text": "高级查看"},
   {"kind": "wait_until", "condition": "uia_text", "value": "搜索(E)"},
   {"kind": "type_into", "target": "搜索", "text": "alpha", "submit": true},
-  {"kind": "read_text", "source": "uia", "filter": "高级查看", "require_match": true},
-  {"kind": "close_window", "process_name": "charmap.exe"}
+  {"kind": "assert_screen", "condition": "uia_text", "value": "搜索"},
+  {"kind": "close_window", "process_name": "charmap.exe"},
+  {"kind": "assert_screen", "condition": "window_open", "value": "charmap.exe", "negate": true}
 ]
 ```
 

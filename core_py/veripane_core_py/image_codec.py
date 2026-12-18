@@ -111,13 +111,29 @@ class _BitmapData(ctypes.Structure):
     ]
 
 
+_RELEASE_COM_FN_TYPE = (
+    ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p) if IS_WINDOWS else None
+)
+_JPEG_ENC_PARAMS_CACHE: dict[int, tuple[wintypes.ULONG, _EncoderParameters]] = {}
+
+
+def _get_jpeg_encoder_params(quality: int) -> _EncoderParameters:
+    q_int = max(10, min(100, int(quality)))
+    cached = _JPEG_ENC_PARAMS_CACHE.get(q_int)
+    if cached is not None:
+        return cached[1]
+    q = wintypes.ULONG(q_int)
+    ep = _EncoderParameters(1, (_EncoderParameter(_ENCODER_QUALITY, 1, 4, ctypes.addressof(q)),))
+    _JPEG_ENC_PARAMS_CACHE[q_int] = (q, ep)
+    return ep
+
+
 def _release_com(ptr: ctypes.c_void_p | None) -> None:
-    if ptr is None or not ptr.value:
+    if ptr is None or not ptr.value or _RELEASE_COM_FN_TYPE is None:
         return
     try:
         vt = ctypes.cast(ptr, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-        fn = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])
-        fn(ptr)
+        _RELEASE_COM_FN_TYPE(vt[2])(ptr)
     except Exception:
         pass
 
@@ -298,11 +314,7 @@ def _encode_gdiplus(rgb: np.ndarray, *, fmt: str, quality: int = 80) -> bytes:
             raise RuntimeError("CreateStreamOnHGlobal failed")
 
         if fmt == "jpeg":
-            q = wintypes.ULONG(max(10, min(100, int(quality))))
-            ep = _EncoderParameters(
-                1,
-                (_EncoderParameter(_ENCODER_QUALITY, 1, 4, ctypes.addressof(q)),),
-            )
+            ep = _get_jpeg_encoder_params(quality)
             st_save = _gdiplus.GdipSaveImageToStream(
                 bmp, stream, ctypes.byref(_CLSID_JPEG), ctypes.byref(ep)
             )

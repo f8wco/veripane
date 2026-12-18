@@ -46,22 +46,26 @@ from veripane_brain.protocol import (
     DragAction,
     ForegroundWindowInfo,
     HotkeyAction,
+    MoveAction,
     OverlayState,
     TypeTextAction,
 )
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.text_grounding import (
     ClickTextSpec,
+    HoverTextSpec,
     ReadTextSpec,
     ScrollUntilSpec,
     TypeIntoSpec,
     execute_read_text,
     execute_scroll_until,
     parse_click_text_spec,
+    parse_hover_text_spec,
     parse_read_text_spec,
     parse_scroll_until_spec,
     parse_type_into_spec,
     resolve_click_text_target,
+    resolve_hover_text_target,
     resolve_type_into_target,
 )
 from veripane_brain.verifier import (
@@ -73,8 +77,11 @@ from veripane_brain.verifier import (
 from veripane_brain.vision_brain import LocalVisualGroundingAdapter
 from veripane_brain.voice import VoiceCommander
 from veripane_brain.wait_conditions import (
+    AssertScreenSpec,
     WaitUntilSpec,
+    execute_assert_screen,
     execute_wait_until,
+    parse_assert_screen_spec,
     parse_wait_until_spec,
 )
 from veripane_brain.win_ocr import WinOcrEngine, ocr_boxes_to_uia_elements
@@ -193,6 +200,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
                 "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 2000},
                 "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
+            },
+        },
+        {
+            "title": "HoverTextAction",
+            "type": "object",
+            "required": ["kind", "text"],
+            "properties": {
+                "kind": {"const": "hover_text"},
+                "text": {"type": "string", "minLength": 1, "description": "Visible control/menu/tooltip text to hover cursor over without clicking."},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 2000},
+                "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
+                "dwell_ms": {"type": "integer", "minimum": 0, "maximum": 3000, "default": 0, "description": "Optional dwell time (ms) after moving cursor so tooltips/hover menus open."},
             },
         },
         {
@@ -321,6 +343,22 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "min_change_ratio": {"type": "number", "minimum": 0.0005, "maximum": 1.0, "default": 0.005},
                 "max_change_ratio": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.003},
                 "negate": {"type": "boolean", "default": False},
+            },
+        },
+        {
+            "title": "AssertScreenAction",
+            "type": "object",
+            "required": ["kind", "condition", "value"],
+            "properties": {
+                "kind": {"const": "assert_screen"},
+                "condition": {
+                    "type": "string",
+                    "enum": ["window_title", "process_name", "uia_text", "ocr_text", "window_open"],
+                },
+                "value": {"type": "string", "minLength": 1, "description": "Expected text/process/window pattern to assert immediately."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "negate": {"type": "boolean", "default": False, "description": "Invert assertion (pass when condition is NOT matched)."},
+                "message": {"type": "string", "default": "", "description": "Optional human-readable label for assertion diagnostics."},
             },
         },
         {
@@ -1316,10 +1354,12 @@ class VeriPanePluginRuntime:
         parsed_actions: list[
             Action
             | WaitUntilSpec
+            | AssertScreenSpec
             | FocusWindowSpec
             | LaunchAppSpec
             | CloseWindowSpec
             | ClickTextSpec
+            | HoverTextSpec
             | TypeIntoSpec
             | ScrollUntilSpec
             | ReadTextSpec
@@ -1328,10 +1368,12 @@ class VeriPanePluginRuntime:
         for idx, raw in enumerate(actions):
             if isinstance(raw, dict) and raw.get("kind") in (
                 "wait_until",
+                "assert_screen",
                 "focus_window",
                 "launch_app",
                 "close_window",
                 "click_text",
+                "hover_text",
                 "type_into",
                 "scroll_until",
                 "read_text",
@@ -1340,6 +1382,8 @@ class VeriPanePluginRuntime:
                     kind_s = raw.get("kind")
                     if kind_s == "wait_until":
                         parsed_actions.append(parse_wait_until_spec(raw, index=idx))
+                    elif kind_s == "assert_screen":
+                        parsed_actions.append(parse_assert_screen_spec(raw, index=idx))
                     elif kind_s == "focus_window":
                         parsed_actions.append(parse_focus_window_spec(raw, index=idx))
                     elif kind_s == "launch_app":
@@ -1348,6 +1392,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_close_window_spec(raw, index=idx))
                     elif kind_s == "click_text":
                         parsed_actions.append(parse_click_text_spec(raw, index=idx))
+                    elif kind_s == "hover_text":
+                        parsed_actions.append(parse_hover_text_spec(raw, index=idx))
                     elif kind_s == "type_into":
                         parsed_actions.append(parse_type_into_spec(raw, index=idx))
                     elif kind_s == "scroll_until":
@@ -1526,10 +1572,12 @@ class VeriPanePluginRuntime:
         # (focus_window / click_text / type_into) and no Set-of-Mark element_id needs HWND validation!
         first_act = parsed_actions[0]
         _self_grounding_types = (
+            AssertScreenSpec,
             FocusWindowSpec,
             LaunchAppSpec,
             CloseWindowSpec,
             ClickTextSpec,
+            HoverTextSpec,
             TypeIntoSpec,
             ScrollUntilSpec,
             ReadTextSpec,
@@ -1665,6 +1713,79 @@ class VeriPanePluginRuntime:
                     next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
                 ):
                     uia = await ipc.request_uia(max_elements=60)
+                continue
+
+            if isinstance(act, AssertScreenSpec):
+                dispatched_count += 1
+                mon_info_a = ipc.hello.monitor if ipc.hello else None
+
+                async def _list_wins_for_assert() -> list[WindowEntry]:
+                    return await self._list_open_windows(mon_info_a, max_windows=50)
+
+                def _assert_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                as_out = await execute_assert_screen(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_assert_ocr,
+                    list_windows_fn=_list_wins_for_assert,
+                )
+                if as_out.last_uia is not None:
+                    uia = as_out.last_uia
+                step_rec_a: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": as_out.passed,
+                    "executed": as_out.passed,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": as_out.blocked_by_emergency_stop,
+                    "tier": AuthTier.TIER_3_NEVER_TOUCH.value
+                    if as_out.denied_by_tier3
+                    else AuthTier.TIER_0_DEFAULT_OPEN.value,
+                    "rule_id": as_out.rule_id,
+                    "message": as_out.reason,
+                    "assert_result": as_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": "assert_screen_evaluated",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_a)
+                if not as_out.passed:
+                    all_ok = False
+                    failed_step = idx + 1
+                    top_reason = as_out.reason
+                    if as_out.blocked_by_emergency_stop:
+                        blocked_count += 1
+                        failed_phase = "assert_screen"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_status = "blocked_by_emergency_stop"
+                        top_error_code = "emergency_stop_active"
+                    elif as_out.denied_by_tier3:
+                        blocked_count += 1
+                        failed_phase = "gatekeeper"
+                        failed_tier = AuthTier.TIER_3_NEVER_TOUCH.value
+                        failed_rule_id = as_out.rule_id
+                        top_status = "denied"
+                        top_error_code = as_out.rule_id or "tier3_blocked"
+                    else:
+                        failed_phase = "assert_screen"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_status = "assertion_failed"
+                        top_error_code = "assertion_failed"
+                    break
+                executed_count += 1
                 continue
 
             if isinstance(act, LaunchAppSpec):
@@ -2236,6 +2357,78 @@ class VeriPanePluginRuntime:
                 continue
 
             resolved_text_meta: dict[str, Any] | None = None
+            hover_dwell_ms = 0
+            if isinstance(act, HoverTextSpec):
+                def _hover_text_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                ground_h = await resolve_hover_text_target(
+                    act,
+                    ipc=ipc,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_hover_text_ocr,
+                )
+                if ground_h.last_uia is not None:
+                    uia = ground_h.last_uia
+                if not ground_h.matched:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "text_grounding"
+                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                    top_reason = ground_h.reason
+                    if ground_h.blocked_by_emergency_stop:
+                        blocked_count += 1
+                        top_status = "blocked_by_emergency_stop"
+                        top_error_code = "emergency_stop_active"
+                    else:
+                        top_status = "target_text_not_found"
+                        top_error_code = "hover_text_not_found"
+                    results.append(
+                        {
+                            "step": idx + 1,
+                            "action": raw,
+                            "ok": False,
+                            "executed": False,
+                            "blocked_by_emergency_stop": ground_h.blocked_by_emergency_stop,
+                            "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                            "message": ground_h.reason,
+                            "grounding": {
+                                "matched": False,
+                                "elapsed_ms": ground_h.elapsed_ms,
+                                "polls": ground_h.polls,
+                                "match_count": ground_h.match_count,
+                            },
+                            "verification": {
+                                "applicable": False,
+                                "ok": None,
+                                "status": "skipped",
+                                "skip_reason": top_error_code,
+                                "deviation_kind": "",
+                                "metrics": {},
+                            },
+                        }
+                    )
+                    break
+
+                resolved_text_meta = {
+                    "source": ground_h.source,
+                    "name": ground_h.name,
+                    "control_type": ground_h.control_type,
+                    "bbox_norm": list(ground_h.bbox_norm),
+                    "center_norm": list(ground_h.center_norm),
+                    "grounding_ms": ground_h.elapsed_ms,
+                    "polls": ground_h.polls,
+                }
+                hover_dwell_ms = int(act.dwell_ms)
+                act = MoveAction(
+                    x=ground_h.center_norm[0],
+                    y=ground_h.center_norm[1],
+                )
+
             if isinstance(act, ClickTextSpec):
                 def _click_text_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
                     if hasattr(self._win_ocr, "recognize_window_or_frame"):
@@ -2476,6 +2669,13 @@ class VeriPanePluginRuntime:
                     "metrics": {},
                 }
                 break
+
+            if hover_dwell_ms > 0 and is_live:
+                dwell_end = time.perf_counter() + (hover_dwell_ms / 1000.0)
+                while time.perf_counter() < dwell_end:
+                    if self._current_emergency_stop() or ipc.emergency_stop:
+                        break
+                    await asyncio.sleep(min(0.05, max(0.0, dwell_end - time.perf_counter())))
 
             if should_verify:
                 await asyncio.sleep(0.18)
@@ -3128,8 +3328,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/type_into/wait_until/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 8 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `type_into`, `wait_until`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/close_window/scroll_until/click_text/hover_text/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 10 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

@@ -63,6 +63,18 @@ class ClickTextSpec:
 
 
 @dataclass(frozen=True)
+class HoverTextSpec:
+    text: str
+    source: str = "auto"  # "auto" | "uia" | "ocr"
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    index: int = 0
+    timeout_ms: int = 2000
+    poll_ms: int = 60
+    dwell_ms: int = 0
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass(frozen=True)
 class TypeIntoSpec:
     target: str
     text: str
@@ -1280,3 +1292,92 @@ async def execute_read_text(
         reason=f"Read {len(texts)} text item(s) via Windows OCR in {elapsed:.1f} ms",
         last_uia=uia,
     )
+
+
+def parse_hover_text_spec(raw: dict[str, Any], *, index: int = 0) -> HoverTextSpec:
+    """Strictly validates a `hover_text` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "text", "source", "match_mode", "index", "timeout_ms", "poll_ms", "dwell_ms"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    text = raw.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError(f"Validation failed at '{prefix}.text': non-empty string required")
+
+    source = raw.get("source", "auto")
+    if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
+        )
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+        )
+
+    compiled_re: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        try:
+            compiled_re = re.compile(text, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.text': invalid regex ({exc})") from exc
+
+    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
+        v = raw.get(name, default)
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(
+                f"Validation failed at '{prefix}.{name}': must be integer in [{lo}, {hi}], got {v!r}"
+            )
+        return int(v)
+
+    return HoverTextSpec(
+        text=text.strip(),
+        source=source,
+        match_mode=match_mode,
+        index=_check_int("index", 0, 0, 50),
+        timeout_ms=_check_int("timeout_ms", 2000, 0, 15000),
+        poll_ms=_check_int("poll_ms", 60, 30, 500),
+        dwell_ms=_check_int("dwell_ms", 0, 0, 3000),
+        compiled_regex=compiled_re,
+    )
+
+
+async def resolve_hover_text_target(
+    spec: HoverTextSpec,
+    *,
+    ipc: Any,
+    is_emergency_stopped: Callable[[], bool],
+    ocr_fn: Callable[[str, int, Any], Any] | None = None,
+    max_uia: int = 80,
+) -> TextTargetOutcome:
+    """Resolves a visible UIA/OCR target center coordinate for zero-coordinate `hover_text`."""
+    proxy = ClickTextSpec(
+        text=spec.text,
+        source=spec.source,
+        match_mode=spec.match_mode,
+        index=spec.index,
+        timeout_ms=spec.timeout_ms,
+        poll_ms=spec.poll_ms,
+        compiled_regex=spec.compiled_regex,
+    )
+    out = await resolve_click_text_target(
+        proxy,
+        ipc=ipc,
+        is_emergency_stopped=is_emergency_stopped,
+        ocr_fn=ocr_fn,
+        max_uia=max_uia,
+    )
+    if out.matched:
+        out.reason = (
+            f"Resolved hover_text({spec.text!r}) via {out.source} to '{out.name}' "
+            f"at {out.center_norm} in {out.elapsed_ms:.1f} ms"
+        )
+    elif not out.blocked_by_emergency_stop:
+        out.reason = out.reason.replace("click_text(", "hover_text(", 1)
+    return out

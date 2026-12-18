@@ -100,17 +100,24 @@ def _decode_rgb(image_base64: str) -> np.ndarray:
     return decode_image_base64_rgb(image_base64)
 
 
-def _decode_fast_3ch(image_base64: str) -> np.ndarray:
-    """Zero-swizzle 3-channel decode (BGR view on Windows GDI+, RGB fallback elsewhere).
+def _decode_fast_native(image_base64: str) -> np.ndarray:
+    """Zero-swizzle native decode (contiguous HxWx4 BGRA on Windows GDI+, HxWx3 RGB fallback).
 
     All verifier operations (per-channel abs-diff, white >= 240, 12-bit histogram, flood-fill
-    color distance) are 100% channel-order invariant, eliminating full-frame RGB swizzle copies.
+    color distance) are 100% channel-order invariant, eliminating full-frame RGB swizzle copies
+    and enabling single-instruction uint32 SIMD white/diff checks on 4-channel BGRA frames.
     """
     raw = base64.b64decode(image_base64, validate=True)
     bgra = decode_image_bgra(raw)
     if bgra is not None:
-        return bgra[:, :, :3]
+        return bgra
     return decode_image_rgb(raw)
+
+
+def _decode_fast_3ch(image_base64: str) -> np.ndarray:
+    """Zero-swizzle 3-channel view (BGR view on Windows GDI+, RGB fallback elsewhere)."""
+    arr = _decode_fast_native(image_base64)
+    return arr[:, :, :3] if arr.ndim == 3 and arr.shape[2] == 4 else arr
 
 
 def predict_flood_fill_coverage(
@@ -291,13 +298,13 @@ def analyze_frame_change(
     _after_arr: np.ndarray | None = None,
 ) -> dict[str, float]:
     """Computes pixel change, white-canvas loss, and uniform flood-fill ratios inside ROI."""
-    identical_b64 = (_before_arr is None and _after_arr is None and before_b64 == after_b64)
+    identical_b64 = bool(before_b64 and after_b64 and before_b64 == after_b64)
     try:
-        before_full = _before_arr if _before_arr is not None else _decode_fast_3ch(before_b64)
+        before_full = _before_arr if _before_arr is not None else _decode_fast_native(before_b64)
         after_full = (
             before_full
             if identical_b64
-            else (_after_arr if _after_arr is not None else _decode_fast_3ch(after_b64))
+            else (_after_arr if _after_arr is not None else _decode_fast_native(after_b64))
         )
     except Exception:
         return {
@@ -309,7 +316,7 @@ def analyze_frame_change(
             "invalid_image": 1.0,
         }
 
-    if before_full.shape != after_full.shape:
+    if before_full.shape[:2] != after_full.shape[:2]:
         return {
             "changed_pixel_ratio": 1.0,
             "before_white_ratio": 0.0,
@@ -318,9 +325,9 @@ def analyze_frame_change(
             "dominant_new_color_ratio": 0.0,
         }
 
-    b = _crop_norm(before_full, roi_box_norm)
-    a = _crop_norm(after_full, roi_box_norm)
-    if b.size == 0 or a.size == 0:
+    b_raw = _crop_norm(before_full, roi_box_norm)
+    a_raw = _crop_norm(after_full, roi_box_norm)
+    if b_raw.size == 0 or a_raw.size == 0:
         return {
             "changed_pixel_ratio": 0.0,
             "before_white_ratio": 0.0,
@@ -329,8 +336,25 @@ def analyze_frame_change(
             "dominant_new_color_ratio": 0.0,
         }
 
+    is_u32_bgra = (
+        b_raw.ndim == 3
+        and a_raw.ndim == 3
+        and b_raw.shape[2] == 4
+        and a_raw.shape[2] == 4
+        and b_raw.flags.c_contiguous
+        and a_raw.flags.c_contiguous
+    )
+    b = b_raw[:, :, :3] if b_raw.shape[2] == 4 else b_raw
+    a = a_raw[:, :, :3] if a_raw.shape[2] == 4 else a_raw
+
     if identical_b64:
-        white_ratio = float(np.mean((b[:, :, 0] >= 240) & (b[:, :, 1] >= 240) & (b[:, :, 2] >= 240)))
+        if is_u32_bgra:
+            bu = b_raw.view(np.uint32).reshape(b_raw.shape[:2])
+            white_ratio = float(
+                np.count_nonzero((bu & np.uint32(0x00F0F0F0)) == np.uint32(0x00F0F0F0)) / max(1, bu.size)
+            )
+        else:
+            white_ratio = float(np.mean((b[:, :, 0] >= 240) & (b[:, :, 1] >= 240) & (b[:, :, 2] >= 240)))
         return {
             "changed_pixel_ratio": 0.0,
             "before_white_ratio": round(white_ratio, 5),
@@ -339,20 +363,55 @@ def analyze_frame_change(
             "dominant_new_color_ratio": 0.0,
         }
 
-    # Fast per-channel uint8 abs-diff (avoids 3-channel strided temporaries on BGRA views)
-    a0, a1, a2 = a[:, :, 0], a[:, :, 1], a[:, :, 2]
-    b0, b1, b2 = b[:, :, 0], b[:, :, 1], b[:, :, 2]
-    changed_mask = (
-        ((np.maximum(a0, b0) - np.minimum(a0, b0)) > pixel_tol)
-        | ((np.maximum(a1, b1) - np.minimum(a1, b1)) > pixel_tol)
-        | ((np.maximum(a2, b2) - np.minimum(a2, b2)) > pixel_tol)
-    )
-    changed_count = int(np.count_nonzero(changed_mask))
     total_px = max(1, b.shape[0] * b.shape[1])
-    changed_ratio = float(changed_count / total_px)
+    changed_mask: np.ndarray | None = None
 
-    before_white = (b0 >= 240) & (b1 >= 240) & (b2 >= 240)
-    after_white = (a0 >= 240) & (a1 >= 240) & (a2 >= 240)
+    if is_u32_bgra:
+        # Bit-exact 32-bit SIMD white detection (v >= 240 iff (v & 0xF0) == 0xF0 for uint8!)
+        # + sparse uint32 inequality prefilter (equal BGRA pixels can never exceed pixel_tol!)
+        bu = b_raw.view(np.uint32).reshape(b_raw.shape[:2])
+        au = a_raw.view(np.uint32).reshape(a_raw.shape[:2])
+        before_white = (bu & np.uint32(0x00F0F0F0)) == np.uint32(0x00F0F0F0)
+        after_white = (au & np.uint32(0x00F0F0F0)) == np.uint32(0x00F0F0F0)
+        neq = au != bu
+        neq_cnt = int(np.count_nonzero(neq))
+        if neq_cnt == 0:
+            changed_count = 0
+        elif neq_cnt < (total_px // 3):
+            av = a[neq]
+            bv = b[neq]
+            cm_sub = (
+                ((np.maximum(av[:, 0], bv[:, 0]) - np.minimum(av[:, 0], bv[:, 0])) > pixel_tol)
+                | ((np.maximum(av[:, 1], bv[:, 1]) - np.minimum(av[:, 1], bv[:, 1])) > pixel_tol)
+                | ((np.maximum(av[:, 2], bv[:, 2]) - np.minimum(av[:, 2], bv[:, 2])) > pixel_tol)
+            )
+            changed_count = int(np.count_nonzero(cm_sub))
+            if changed_count / total_px > 0.05:
+                changed_mask = np.zeros(b.shape[:2], dtype=np.bool_)
+                changed_mask[neq] = cm_sub
+        else:
+            a0, a1, a2 = a[:, :, 0], a[:, :, 1], a[:, :, 2]
+            b0, b1, b2 = b[:, :, 0], b[:, :, 1], b[:, :, 2]
+            changed_mask = (
+                ((np.maximum(a0, b0) - np.minimum(a0, b0)) > pixel_tol)
+                | ((np.maximum(a1, b1) - np.minimum(a1, b1)) > pixel_tol)
+                | ((np.maximum(a2, b2) - np.minimum(a2, b2)) > pixel_tol)
+            )
+            changed_count = int(np.count_nonzero(changed_mask))
+    else:
+        # Fast per-channel uint8 abs-diff fallback for 3-channel RGB arrays
+        a0, a1, a2 = a[:, :, 0], a[:, :, 1], a[:, :, 2]
+        b0, b1, b2 = b[:, :, 0], b[:, :, 1], b[:, :, 2]
+        changed_mask = (
+            ((np.maximum(a0, b0) - np.minimum(a0, b0)) > pixel_tol)
+            | ((np.maximum(a1, b1) - np.minimum(a1, b1)) > pixel_tol)
+            | ((np.maximum(a2, b2) - np.minimum(a2, b2)) > pixel_tol)
+        )
+        changed_count = int(np.count_nonzero(changed_mask))
+        before_white = (b0 >= 240) & (b1 >= 240) & (b2 >= 240)
+        after_white = (a0 >= 240) & (a1 >= 240) & (a2 >= 240)
+
+    changed_ratio = float(changed_count / total_px)
     before_white_cnt = int(np.count_nonzero(before_white))
     before_white_ratio = float(before_white_cnt / total_px)
     after_white_ratio = float(np.count_nonzero(after_white) / total_px)
@@ -364,12 +423,12 @@ def analyze_frame_change(
         white_loss_ratio = 0.0
 
     dom_ratio = 0.0
-    if changed_ratio > 0.05:
+    if changed_ratio > 0.05 and changed_mask is not None:
         # 2x-subsampled linear bincount for large (>5%) flood regions: exact to ~0.0005 and 4x faster!
         cm_s = changed_mask[::2, ::2]
-        c0 = a0[::2, ::2][cm_s]
-        c1 = a1[::2, ::2][cm_s]
-        c2 = a2[::2, ::2][cm_s]
+        c0 = a[:, :, 0][::2, ::2][cm_s]
+        c1 = a[:, :, 1][::2, ::2][cm_s]
+        c2 = a[:, :, 2][::2, ::2][cm_s]
         if c0.size > 0:
             keys = (
                 ((c0 >> 4).astype(np.uint16) << 8)
@@ -401,6 +460,20 @@ class PostActionVerifier:
 
     def __init__(self, expectation: ActionExpectation | None = None) -> None:
         self.expect = expectation or ActionExpectation()
+        # Bounded decoded-frame cache: consecutive batch steps reuse step k's `after_frame_b64`
+        # as step k+1's `before_frame_b64`, eliminating ~40-50% of redundant JPEG decodes!
+        self._frame_cache: dict[tuple[int, str, str], np.ndarray] = {}
+
+    def _get_decoded_native(self, image_base64: str) -> np.ndarray:
+        key = (len(image_base64), image_base64[:48], image_base64[-48:])
+        cached = self._frame_cache.get(key)
+        if cached is not None:
+            return cached
+        arr = _decode_fast_native(image_base64)
+        if len(self._frame_cache) >= 4:
+            self._frame_cache.pop(next(iter(self._frame_cache)))
+        self._frame_cache[key] = arr
+        return arr
 
     def verify(
         self,
@@ -491,14 +564,26 @@ class PostActionVerifier:
 
         roi = canvas_box_norm
         decoded_before: np.ndarray | None = None
-        if roi is None and before_fg is not None:
+        decoded_after: np.ndarray | None = None
+        try:
+            decoded_before = self._get_decoded_native(before_frame_b64)
+            decoded_after = (
+                decoded_before
+                if after_frame_b64 == before_frame_b64
+                else self._get_decoded_native(after_frame_b64)
+            )
+        except Exception:
+            decoded_before = None
+            decoded_after = None
+
+        if roi is None and before_fg is not None and decoded_before is not None:
             proc_low = before_fg.process_name.lower()
             if any(k in proc_low for k in ("mspaint", "paint", "krita", "photoshop", "gimp", "whiteboard")):
                 try:
-                    decoded_before = _decode_fast_3ch(before_frame_b64)
-                    roi = detect_bright_canvas_box_norm_from_array(decoded_before)
+                    roi = detect_bright_canvas_box_norm_from_array(
+                        decoded_before[:, :, :3] if decoded_before.shape[2] == 4 else decoded_before
+                    )
                 except Exception:
-                    decoded_before = None
                     roi = None
 
         metrics = analyze_frame_change(
@@ -506,6 +591,7 @@ class PostActionVerifier:
             after_frame_b64,
             roi_box_norm=roi,
             _before_arr=decoded_before,
+            _after_arr=decoded_after,
         )
         if metrics.get("invalid_image"):
             if self.expect.require_visual_evidence:
