@@ -100,10 +100,13 @@ from veripane_brain.form_filler import (
 from veripane_brain.control_invoke import (
     FocusControlSpec,
     InvokeControlSpec,
+    SetValueSpec,
     execute_focus_control,
     execute_invoke_control,
+    execute_set_value,
     parse_focus_control_spec,
     parse_invoke_control_spec,
+    parse_set_value_spec,
 )
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.table_reader import (
@@ -777,6 +780,23 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
                 "verify_focus": {"type": "boolean", "default": True, "description": "Verify CurrentHasKeyboardFocus == True after SetFocus()."},
                 "fallback_click": {"type": "boolean", "default": False, "description": "Optionally fall back to physical click if control is not natively focusable."},
+                "post_delay_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 0},
+            },
+        },
+        {
+            "title": "SetValueAction",
+            "type": "object",
+            "required": ["kind", "value"],
+            "properties": {
+                "kind": {"const": "set_value"},
+                "value": {"type": "string", "maxLength": 8000, "description": "Exact string to write via COM UIA ValuePattern.SetValue() (empty string clears the control)."},
+                "target": {"type": "string", "default": "", "description": "Visible control label or AutomationId (e.g. '查找什么', 'File name', 'Address')."},
+                "control_type": {"type": "string", "default": "", "description": "Optional UIA control type filter (Edit, ComboBox, Document, Spinner; PasswordBox hard-denied)."},
+                "automation_id": {"type": "string", "default": "", "description": "Optional UIA AutomationId filter."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "verify_value": {"type": "boolean", "default": True, "description": "Verify ValuePattern.CurrentValue matches written string immediately after SetValue()."},
+                "skip_if_unchanged": {"type": "boolean", "default": True, "description": "Idempotent fast-path: return already_at_value with 0 writes when CurrentValue already equals value."},
                 "post_delay_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 0},
             },
         },
@@ -2425,6 +2445,7 @@ class VeriPanePluginRuntime:
                 "read_monitors",
                 "invoke_control",
                 "focus_control",
+                "set_value",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2474,6 +2495,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_invoke_control_spec(raw, index=idx))
                     elif kind_s == "focus_control":
                         parsed_actions.append(parse_focus_control_spec(raw, index=idx))
+                    elif kind_s == "set_value":
+                        parsed_actions.append(parse_set_value_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -4078,6 +4101,65 @@ class VeriPanePluginRuntime:
                         blocked_count += 1
                     break
                 executed_count += 1
+                continue
+
+            if isinstance(act, SetValueSpec):
+                dispatched_count += 1
+                sv_out = await execute_set_value(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                if sv_out.last_uia is not None:
+                    uia = sv_out.last_uia
+                step_rec_sv: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": sv_out.ok,
+                    "executed": sv_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": sv_out.blocked_by_emergency_stop,
+                    "tier": sv_out.tier,
+                    "rule_id": sv_out.rule_id,
+                    "danger_category": sv_out.danger_category,
+                    "message": sv_out.reason,
+                    "set_value_result": sv_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"set_value_{sv_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_sv)
+                if not sv_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if sv_out.status in ("denied", "confirmation_required")
+                        else "set_value"
+                    )
+                    failed_tier = sv_out.tier
+                    failed_rule_id = sv_out.rule_id
+                    top_status = sv_out.status
+                    top_error_code = sv_out.error_code
+                    top_reason = sv_out.reason
+                    if sv_out.blocked_by_emergency_stop or sv_out.status in (
+                        "denied",
+                        "confirmation_required",
+                    ):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                uia = None
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -5724,8 +5806,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 28 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 29 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

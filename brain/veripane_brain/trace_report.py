@@ -39,6 +39,7 @@ _STEP_DURATION_KEYS = (
     "monitors_result",
     "invoke_result",
     "focus_control_result",
+    "set_value_result",
 )
 
 # Compact C-accelerated `_json.make_encoder` avoids pure-Python `indent=2` formatting overhead;

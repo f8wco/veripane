@@ -17,7 +17,7 @@ import numpy as np
 
 from veripane_brain.image_codec import decode_image_base64_rgb, decode_image_bgra, decode_image_rgb
 from veripane_brain.protocol import ForegroundWindowInfo, UiaElementInfo
-from veripane_brain.verifier import _decode_fast_3ch
+from veripane_brain.verifier import _decode_fast_3ch, _decode_fast_native
 
 VALID_WAIT_CONDITIONS = frozenset(
     {
@@ -179,16 +179,26 @@ def _text_matches(candidate: str, spec: WaitUntilSpec) -> bool:
             return False
         return bool(spec.compiled_regex.search(cand))
     low_c = cand.strip().lower()
+    if not low_c:
+        return False
     low_v = spec.value.strip().lower()
     if spec.match_mode == "exact":
         if low_c == low_v:
             return True
-        ct = "".join(low_v.split())
-        return len(ct) >= 2 and "".join(low_c.split()) == ct
+        if " " in low_c or " " in low_v or "\t" in low_c or "\t" in low_v:
+            ct = low_v.replace(" ", "") if ("\t" not in low_v and "\n" not in low_v) else "".join(low_v.split())
+            if len(ct) >= 2 and len(low_c) >= len(ct):
+                cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                return cc == ct
+        return False
     if low_v in low_c:
         return True
-    ct = "".join(low_v.split())
-    return len(ct) >= 4 and ct in "".join(low_c.split())
+    if " " in low_c or " " in low_v or "\t" in low_c or "\t" in low_v:
+        ct = low_v.replace(" ", "") if ("\t" not in low_v and "\n" not in low_v) else "".join(low_v.split())
+        if len(ct) >= 4 and len(low_c) >= len(ct):
+            cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+            return ct in cc
+    return False
 
 
 def _process_matches(fg: ForegroundWindowInfo | None, spec: WaitUntilSpec) -> bool:
@@ -207,17 +217,111 @@ def _process_matches(fg: ForegroundWindowInfo | None, spec: WaitUntilSpec) -> bo
 
 
 def _match_uia_elements(elements: list[UiaElementInfo], spec: WaitUntilSpec) -> str | None:
+    if not elements:
+        return None
+    mode = spec.match_mode
+    if mode == "regex":
+        rx = spec.compiled_regex
+        if rx is None:
+            return None
+        _search = rx.search
+        for el in elements:
+            if el.name and _search(el.name):
+                return el.name
+            if el.automation_id and _search(el.automation_id):
+                return el.automation_id
+        return None
+
+    low_v = spec.value.strip().lower()
+    ct = low_v.replace(" ", "") if ("\t" not in low_v and "\n" not in low_v and "\r" not in low_v) else "".join(low_v.split())
+    ct_len = len(ct)
+    has_space_v = ct != low_v
+
+    if mode == "contains":
+        do_compact = ct_len >= 4
+        for el in elements:
+            nm = el.name
+            if nm:
+                low_c = nm.strip().lower()
+                if low_c:
+                    if low_v in low_c:
+                        return nm
+                    if do_compact and len(low_c) >= ct_len and (has_space_v or " " in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                        if ct in cc:
+                            return nm
+            aid = el.automation_id
+            if aid:
+                low_a = aid.strip().lower()
+                if low_a:
+                    if low_v in low_a:
+                        return aid
+                    if do_compact and len(low_a) >= ct_len and (has_space_v or " " in low_a):
+                        ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                        if ct in ca:
+                            return aid
+        return None
+
+    # mode == "exact"
+    do_compact_ex = ct_len >= 2
     for el in elements:
-        if el.name and _text_matches(el.name, spec):
-            return el.name
-        if el.automation_id and _text_matches(el.automation_id, spec):
-            return el.automation_id
+        nm = el.name
+        if nm:
+            low_c = nm.strip().lower()
+            if low_c == low_v:
+                return nm
+            if do_compact_ex and len(low_c) >= ct_len and (has_space_v or " " in low_c):
+                cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                if cc == ct:
+                    return nm
+        aid = el.automation_id
+        if aid:
+            low_a = aid.strip().lower()
+            if low_a == low_v:
+                return aid
+            if do_compact_ex and len(low_a) >= ct_len and (has_space_v or " " in low_a):
+                ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                if ca == ct:
+                    return aid
     return None
 
 
 def _diff_ratio_3ch(arr_a: np.ndarray, arr_b: np.ndarray, *, stride: int = 4, channel_tol: int = 12) -> float:
     if arr_a.shape != arr_b.shape or arr_a.size == 0:
         return 1.0
+    if (
+        arr_a.ndim == 3
+        and arr_a.shape[2] == 4
+        and arr_a.strides[2] == 1
+        and arr_a.strides[1] == 4
+        and arr_b.strides[2] == 1
+        and arr_b.strides[1] == 4
+        and (arr_a.ctypes.data & 3) == 0
+        and (arr_b.ctypes.data & 3) == 0
+    ):
+        # Single-instruction uint32 SIMD pixel inequality + contiguous 1D sparse byte extraction!
+        au = arr_a.view(np.uint32)[::stride, ::stride, 0]
+        bu = arr_b.view(np.uint32)[::stride, ::stride, 0]
+        neq = au != bu
+        neq_cnt = int(np.count_nonzero(neq))
+        if neq_cnt == 0:
+            return 0.0
+        total = max(1, au.size)
+        if neq_cnt < (total // 3):
+            av = au[neq].view(np.uint8).reshape(-1, 4)
+            bv = bu[neq].view(np.uint8).reshape(-1, 4)
+        else:
+            av = np.ascontiguousarray(au).view(np.uint8).reshape(-1, 4)
+            bv = np.ascontiguousarray(bu).view(np.uint8).reshape(-1, 4)
+        a0, a1, a2 = av[:, 0], av[:, 1], av[:, 2]
+        b0, b1, b2 = bv[:, 0], bv[:, 1], bv[:, 2]
+        changed = (
+            ((np.maximum(a0, b0) - np.minimum(a0, b0)) > channel_tol)
+            | ((np.maximum(a1, b1) - np.minimum(a1, b1)) > channel_tol)
+            | ((np.maximum(a2, b2) - np.minimum(a2, b2)) > channel_tol)
+        )
+        return float(np.count_nonzero(changed) / total)
+
     sub_a = arr_a[::stride, ::stride, :3]
     sub_b = arr_b[::stride, ::stride, :3]
     if np.array_equal(sub_a, sub_b):
@@ -241,11 +345,11 @@ def compute_frame_diff_ratio_b64(
     _arr_a: np.ndarray | None = None,
     _arr_b: np.ndarray | None = None,
 ) -> float:
-    """Fast zero-swizzle pure-uint8 sampled pixel change ratio between two base64 frames (0.0 .. 1.0)."""
+    """Fast zero-swizzle pure-uint8/uint32 sampled pixel change ratio between two base64 frames (0.0 .. 1.0)."""
     if b64_a == b64_b:
         return 0.0
-    arr_a = _arr_a if _arr_a is not None else _decode_fast_3ch(b64_a)
-    arr_b = _arr_b if _arr_b is not None else _decode_fast_3ch(b64_b)
+    arr_a = _arr_a if _arr_a is not None else _decode_fast_native(b64_a)
+    arr_b = _arr_b if _arr_b is not None else _decode_fast_native(b64_b)
     return _diff_ratio_3ch(arr_a, arr_b, stride=stride, channel_tol=channel_tol)
 
 
@@ -365,8 +469,8 @@ async def execute_wait_until(
             if baseline_b64 is not None and cur_b64 is not None:
                 if cur_b64 != baseline_b64:
                     if baseline_arr is None:
-                        baseline_arr = await asyncio.to_thread(_decode_fast_3ch, baseline_b64)
-                    cur_arr = await asyncio.to_thread(_decode_fast_3ch, cur_b64)
+                        baseline_arr = await asyncio.to_thread(_decode_fast_native, baseline_b64)
+                    cur_arr = await asyncio.to_thread(_decode_fast_native, cur_b64)
                     ratio = _diff_ratio_3ch(baseline_arr, cur_arr)
             elif baseline_b64 is None and cur_b64 is not None:
                 baseline_b64 = cur_b64
@@ -385,8 +489,8 @@ async def execute_wait_until(
             if prev_b64 is not None and cur_b64 is not None:
                 if cur_b64 != prev_b64:
                     if prev_arr is None:
-                        prev_arr = await asyncio.to_thread(_decode_fast_3ch, prev_b64)
-                    cur_arr_s = await asyncio.to_thread(_decode_fast_3ch, cur_b64)
+                        prev_arr = await asyncio.to_thread(_decode_fast_native, prev_b64)
+                    cur_arr_s = await asyncio.to_thread(_decode_fast_native, cur_b64)
                     ratio = _diff_ratio_3ch(prev_arr, cur_arr_s)
                 else:
                     cur_arr_s = prev_arr

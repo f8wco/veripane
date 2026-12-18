@@ -32,8 +32,9 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from veripane_brain.auth import AuthTier
+from veripane_brain.clipboard_ops import contains_sensitive_secret
 from veripane_brain.gatekeeper import GateDecision, GateVerdict, PreActionGatekeeper
-from veripane_brain.protocol import ClickAction, UiaElementInfo
+from veripane_brain.protocol import ClickAction, TypeTextAction, UiaElementInfo
 from veripane_brain.text_grounding import VALID_MATCH_MODES
 
 
@@ -927,6 +928,411 @@ async def execute_focus_control(
         changed=changed,
         cursor_moved=bool(native_res.get("cursor_moved", False)),
         error_code="" if ok_native else (st or "focus_failed"),
+        reason=str(native_res.get("reason") or ""),
+        elapsed_ms=_ms(),
+        last_uia=uia,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 29th Zero-Coordinate Primitive: `set_value` (Zero-Cursor, Zero-Clipboard COM UIA ValuePattern)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class SetValueSpec:
+    value: str
+    target: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    index: int = 0
+    verify_value: bool = True
+    skip_if_unchanged: bool = True
+    post_delay_ms: int = 0
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class SetValueOutcome:
+    ok: bool
+    status: str  # "set" | "already_at_value" | "dry_run" | "not_found" | "control_disabled" | "control_read_only" | "pattern_unsupported" | "value_mismatch" | "set_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
+    method: str = "com_uia_value_pattern"
+    matched_name: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    bbox_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    before_value: str | None = None
+    after_value: str | None = None
+    changed: bool = False
+    cursor_moved: bool = False
+    clipboard_touched: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    danger_category: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        def _safe(v: str | None) -> str | None:
+            if v is None:
+                return None
+            return "[REDACTED]" if contains_sensitive_secret(v) else v
+
+        return {
+            "status": self.status,
+            "method": self.method,
+            "matched_name": self.matched_name,
+            "control_type": self.control_type,
+            "automation_id": self.automation_id,
+            "bbox_norm": self.bbox_norm,
+            "before_value": _safe(self.before_value),
+            "after_value": _safe(self.after_value),
+            "changed": self.changed,
+            "cursor_moved": self.cursor_moved,
+            "clipboard_touched": self.clipboard_touched,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_set_value_spec(raw: dict[str, Any], *, index: int = 0) -> SetValueSpec:
+    """Strictly validates a `set_value` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "value",
+        "target",
+        "control_type",
+        "automation_id",
+        "match_mode",
+        "index",
+        "verify_value",
+        "skip_if_unchanged",
+        "post_delay_ms",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    val = raw.get("value")
+    if not isinstance(val, str):
+        raise ValueError(f"Validation failed at '{prefix}.value': string required (empty string allowed to clear)")
+    if len(val) > 8000:
+        raise ValueError(f"Validation failed at '{prefix}.value': max length 8000 chars")
+
+    def _str_field(name: str) -> str:
+        v = raw.get(name, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
+        return v.strip()
+
+    target = _str_field("target")
+    control_type = _str_field("control_type")
+    automation_id = _str_field("automation_id")
+    if not target and not control_type and not automation_id:
+        raise ValueError(
+            f"Validation failed at '{prefix}': specify at least one of 'target', 'control_type', or 'automation_id'"
+        )
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+        )
+
+    idx_val = raw.get("index", 0)
+    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
+        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
+
+    ver_v = raw.get("verify_value", True)
+    if not isinstance(ver_v, bool):
+        raise ValueError(f"Validation failed at '{prefix}.verify_value': boolean required")
+
+    skip_u = raw.get("skip_if_unchanged", True)
+    if not isinstance(skip_u, bool):
+        raise ValueError(f"Validation failed at '{prefix}.skip_if_unchanged': boolean required")
+
+    post_delay = raw.get("post_delay_ms", 0)
+    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
+        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
+
+    compiled_rx: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        pattern_src = target or automation_id
+        if pattern_src:
+            try:
+                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+
+    return SetValueSpec(
+        value=val,
+        target=target,
+        control_type=control_type,
+        automation_id=automation_id,
+        match_mode=match_mode,
+        index=int(idx_val),
+        verify_value=ver_v,
+        skip_if_unchanged=skip_u,
+        post_delay_ms=int(post_delay),
+        compiled_regex=compiled_rx,
+    )
+
+
+def _default_native_set_value(
+    hwnd: int,
+    monitor: Any,
+    spec: SetValueSpec,
+    *,
+    dry_run: bool,
+    pre_set_check: Callable[[dict[str, Any]], tuple[bool, str]],
+) -> dict[str, Any] | None:
+    if hwnd <= 0:
+        return None
+    try:
+        from veripane_core_py.uia import set_com_uia_control_value
+
+        return set_com_uia_control_value(
+            hwnd,
+            monitor,
+            value=spec.value,
+            target=spec.target,
+            control_type=spec.control_type,
+            automation_id=spec.automation_id,
+            match_mode=spec.match_mode,
+            compiled_regex=spec.compiled_regex,
+            index=spec.index,
+            skip_if_unchanged=spec.skip_if_unchanged,
+            dry_run=dry_run,
+            pre_set_check=pre_set_check,
+        )
+    except Exception:
+        return None
+
+
+def _set_val_decision_to_outcome(
+    dec: GateDecision,
+    *,
+    elapsed_ms: float,
+    last_uia: Any = None,
+    meta: dict[str, Any] | None = None,
+) -> SetValueOutcome:
+    is_confirm = dec.verdict == GateVerdict.REQUIRE_CONFIRMATION
+    m = meta or {}
+    return SetValueOutcome(
+        ok=False,
+        status="confirmation_required" if is_confirm else "denied",
+        matched_name=str(m.get("matched_name") or ""),
+        control_type=str(m.get("control_type") or ""),
+        automation_id=str(m.get("automation_id") or ""),
+        bbox_norm=list(m.get("bbox_norm") or [0, 0, 0, 0]),
+        error_code="confirmation_required" if is_confirm else "denied",
+        tier=dec.tier.value,
+        rule_id=dec.rule_id,
+        danger_category=dec.danger_category,
+        reason=dec.reason,
+        elapsed_ms=elapsed_ms,
+        last_uia=last_uia,
+    )
+
+
+async def execute_set_value(
+    spec: SetValueSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    native_set_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> SetValueOutcome:
+    """Atomically writes a string to a UIA control via `ValuePattern.SetValue()` with zero cursor/clipboard side effects."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return SetValueOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP before set_value.",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    if spec.control_type.lower() == "passwordbox":
+        return SetValueOutcome(
+            ok=False,
+            status="denied",
+            control_type="PasswordBox",
+            error_code="tier3_password_control_blocked",
+            tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+            rule_id="tier3_password_box",
+            reason="Tier-3 hard deny: set_value never writes to PasswordBox controls.",
+            elapsed_ms=_ms(),
+        )
+
+    uia = await ipc.request_uia(max_elements=80)
+    fg = uia.foreground if uia is not None else None
+    mon = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # 1. Pre-audit foreground + selector AND written text payload via Gatekeeper!
+    pre_label = " ".join(p for p in (spec.target, spec.automation_id) if p).strip()
+    pre_dec = gatekeeper.evaluate(
+        action=TypeTextAction(text=spec.value or " "),
+        foreground=fg,
+        screen_uia=uia.elements if uia is not None else None,
+        target_text=pre_label,
+        session_id=session_id,
+    )
+    if pre_dec.verdict != GateVerdict.ALLOW:
+        return _set_val_decision_to_outcome(pre_dec, elapsed_ms=_ms(), last_uia=uia)
+
+    blocked_decision: dict[str, Any] = {}
+
+    def _post_match_audit(meta: dict[str, Any]) -> tuple[bool, str]:
+        if is_emergency_stopped():
+            blocked_decision["estop"] = True
+            return (False, "Blocked by EMERGENCY_STOP right before ValuePattern.SetValue().")
+        matched_name = str(meta.get("matched_name") or "")
+        matched_aid = str(meta.get("automation_id") or "")
+        matched_ct = str(meta.get("control_type") or "")
+        if matched_ct.lower() == "passwordbox":
+            blocked_decision["pwd"] = meta
+            return (False, "Tier-3 hard deny: matched control is a PasswordBox.")
+        bbox = list(meta.get("bbox_norm") or [0, 0, 0, 0])
+        real_label = " ".join(p for p in (matched_name, matched_aid) if p).strip()
+        synth_el = UiaElementInfo(
+            name=matched_name,
+            control_type=matched_ct or "Edit",
+            automation_id=matched_aid,
+            bbox_norm=(bbox[0], bbox[1], bbox[2], bbox[3]) if len(bbox) == 4 else (0, 0, 0, 0),
+            bbox_px=(0, 0, 0, 0),
+            is_enabled=bool(meta.get("is_enabled", True)),
+        )
+        post_dec = gatekeeper.evaluate(
+            action=TypeTextAction(text=spec.value or " "),
+            foreground=fg,
+            matched_uia=synth_el,
+            screen_uia=uia.elements if uia is not None else None,
+            target_text=real_label,
+            session_id=session_id,
+        )
+        if post_dec.verdict != GateVerdict.ALLOW:
+            blocked_decision["decision"] = post_dec
+            blocked_decision["meta"] = meta
+            return (False, post_dec.reason)
+        return (True, "")
+
+    hwnd = int(fg.hwnd) if fg is not None and int(fg.hwnd) > 0 else 0
+    setter = native_set_fn or _default_native_set_value
+    native_res = await asyncio.to_thread(
+        setter,
+        hwnd,
+        mon,
+        spec,
+        dry_run=not is_live,
+        pre_set_check=_post_match_audit,
+    )
+
+    if blocked_decision.get("estop"):
+        return SetValueOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP right before ValuePattern.SetValue().",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+            last_uia=uia,
+        )
+    if "pwd" in blocked_decision:
+        pm = blocked_decision["pwd"]
+        return SetValueOutcome(
+            ok=False,
+            status="denied",
+            matched_name=str(pm.get("matched_name") or ""),
+            control_type="PasswordBox",
+            automation_id=str(pm.get("automation_id") or ""),
+            error_code="tier3_password_control_blocked",
+            tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+            rule_id="tier3_password_box",
+            reason="Tier-3 hard deny: matched control is a PasswordBox.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+    if "decision" in blocked_decision:
+        return _set_val_decision_to_outcome(
+            blocked_decision["decision"],
+            elapsed_ms=_ms(),
+            last_uia=uia,
+            meta=blocked_decision.get("meta"),
+        )
+
+    if native_res is None:
+        return SetValueOutcome(
+            ok=False,
+            status="not_found",
+            error_code="control_not_found",
+            reason=f"No UIA control matched target={spec.target!r}, control_type={spec.control_type!r}, automation_id={spec.automation_id!r}.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    st = str(native_res.get("status") or "")
+    matched_name = str(native_res.get("matched_name") or "")
+    ct_name = str(native_res.get("control_type") or "")
+    aid = str(native_res.get("automation_id") or "")
+    bbox = list(native_res.get("bbox_norm") or [0, 0, 0, 0])
+    before_v = native_res.get("before_value")
+    after_v = native_res.get("after_value")
+    changed = bool(native_res.get("changed", False))
+
+    if st == "set" and is_live and spec.verify_value and after_v is not None and after_v != spec.value:
+        return SetValueOutcome(
+            ok=False,
+            status="value_mismatch",
+            matched_name=matched_name,
+            control_type=ct_name,
+            automation_id=aid,
+            bbox_norm=bbox,
+            before_value=before_v,
+            after_value=after_v,
+            changed=True,
+            cursor_moved=False,
+            clipboard_touched=False,
+            error_code="value_mismatch",
+            reason=f"ValuePattern.SetValue() readback mismatch on {matched_name or aid!r}: expected {spec.value!r}, got {after_v!r}.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    ok_native = bool(native_res.get("ok"))
+    if ok_native and is_live and spec.post_delay_ms > 0:
+        await asyncio.sleep(spec.post_delay_ms / 1000.0)
+
+    return SetValueOutcome(
+        ok=ok_native,
+        status=st or ("set" if ok_native else "set_failed"),
+        matched_name=matched_name,
+        control_type=ct_name,
+        automation_id=aid,
+        bbox_norm=bbox,
+        before_value=before_v,
+        after_value=after_v,
+        changed=changed,
+        cursor_moved=False,
+        clipboard_touched=False,
+        error_code="" if ok_native else (st or "set_failed"),
         reason=str(native_res.get("reason") or ""),
         elapsed_ms=_ms(),
         last_uia=uia,

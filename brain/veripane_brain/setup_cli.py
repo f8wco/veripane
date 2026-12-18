@@ -661,7 +661,7 @@ def main(argv: list[str] | None = None) -> int:
 
     p_val = sub.add_parser(
         "validate",
-        help="Offline static preflight linter for VeriPane JSON playbooks (validates all 28 primitives, {{var}} placeholders, hardcoded secrets, and Tier-2/3 safety risks)",
+        help="Offline static preflight linter for VeriPane JSON playbooks (validates all 29 primitives, {{var}} placeholders, hardcoded secrets, and Tier-2/3 safety risks)",
     )
     p_val.add_argument("playbook", help="Path to JSON playbook file")
     p_val.add_argument(
