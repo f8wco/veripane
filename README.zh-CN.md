@@ -178,8 +178,8 @@ args = ["C:\\path\\to\\VeriPane\\dist\\veripane-portable.pyz", "mcp", "--transpo
 
 | 产物形态 | 体积 | 冷启动（`--help`） | Windows 智能应用控制（强制模式） |
 |---|---:|---:|---|
-| **`dist/veripane-portable.pyz`**（单文件 zipapp） | **138.0 KB** | **~96 ms p50** | **直接放行（0 未签名二进制，全走微软签名系统 DLL）** |
-| **`dist/veripane-portable-win64.zip`** | **138.7 KB** | **~96 ms p50** | **解压即用，内置 `veripane.cmd` 与 `SKILL.md`** |
+| **`dist/veripane-portable.pyz`**（单文件 zipapp） | **155.1 KB** | **~92 ms p50** | **直接放行（0 未签名二进制，全走微软签名系统 DLL）** |
+| **`dist/veripane-portable-win64.zip`** | **155.6 KB** | **~92 ms p50** | **解压即用，内置 `veripane.cmd` 与 `SKILL.md`** |
 | **`core/` 原生 Rust `.exe`**（CI 构建产物） | **~1.2 MB** | `< 20 ms` | 未签名版本会被强制 SAC 拦截；公开发布需接入 **Azure Trusted Signing** 或 EV 代码签名 |
 
 本地一键构建免安装包：
