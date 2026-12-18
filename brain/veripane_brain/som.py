@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import base64
 import time
-from dataclasses import asdict, dataclass
+from dataclasses import dataclass
 from typing import Any
 
 import numpy as np
@@ -231,10 +231,42 @@ def _prebake_complete_badges_bgra_u32(max_id: int = 120) -> tuple[np.ndarray, ..
     return tuple(badges)
 
 
+_PALETTE_RGB_ARR: tuple[np.ndarray, ...] = tuple(np.array(c, dtype=np.uint8) for c in _PALETTE)
+_PALETTE_BGRA_ARR: tuple[np.ndarray, ...] = tuple(np.array(c, dtype=np.uint8) for c in _PALETTE_BGRA)
+
+
+def _prebake_complete_badges_rgb(max_id: int = 120) -> tuple[np.ndarray, ...]:
+    """Pre-renders complete (18, box_w, 3) uint8 RGB badge pills for element IDs 1..max_id."""
+    scale = 2
+    glyph_w = 5 * scale
+    glyph_h = 7 * scale
+    gap = scale
+    pad_x = 3
+    pad_y = 2
+    box_h = glyph_h + pad_y * 2
+    plen = len(_PALETTE)
+    badges: list[np.ndarray] = [np.empty((0, 0, 3), dtype=np.uint8)]  # 0 unused (1-based IDs)
+    for num in range(1, max_id + 1):
+        pidx = (num - 1) % plen
+        text = str(num)
+        box_w = len(text) * glyph_w + max(0, len(text) - 1) * gap + pad_x * 2
+        badge = np.empty((box_h, box_w, 3), dtype=np.uint8)
+        badge[:, :] = _BORDER_RGB
+        badge[1 : box_h - 1, 1 : box_w - 1] = _PALETTE[pidx]
+        tiles = _DIGIT_TILES_RGB_2X[pidx]
+        cur_x = pad_x
+        for ch in text:
+            badge[pad_y : pad_y + glyph_h, cur_x : cur_x + glyph_w] = tiles[ch]
+            cur_x += glyph_w + gap
+        badges.append(np.ascontiguousarray(badge))
+    return tuple(badges)
+
+
 _BADGES_BGRA_U32_2X: tuple[np.ndarray, ...] = _prebake_complete_badges_bgra_u32(120)
+_BADGES_RGB_2X: tuple[np.ndarray, ...] = _prebake_complete_badges_rgb(120)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SomElement:
     element_id: int
     name: str
@@ -248,7 +280,18 @@ class SomElement:
     source: str = "com_uia"
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {
+            "element_id": self.element_id,
+            "name": self.name,
+            "control_type": self.control_type,
+            "automation_id": self.automation_id,
+            "bbox_norm": self.bbox_norm,
+            "center_norm": self.center_norm,
+            "is_enabled": self.is_enabled,
+            "interactive": self.interactive,
+            "foreground_hwnd": self.foreground_hwnd,
+            "source": self.source,
+        }
 
 
 def build_som_elements(
@@ -260,30 +303,41 @@ def build_som_elements(
     interactive_only: bool = False,
 ) -> list[SomElement]:
     """Selects, prioritizes, deduplicates, and assigns 1-based Set-of-Mark IDs to UIA + OCR elements."""
-    ranked: list[tuple[int, UiaElementInfo]] = []
-    for el in elements:
+    inter_types = _INTERACTIVE_TYPES
+    ranked: list[tuple[int, int, int, int, int, int, bool, UiaElementInfo]] = []
+    for idx, el in enumerate(elements):
         x1, y1, x2, y2 = el.bbox_norm
         if (x2 - x1) < 2 or (y2 - y1) < 2:
             continue
-        is_inter = el.is_enabled and el.control_type in _INTERACTIVE_TYPES
+        is_inter = el.is_enabled and (el.control_type in inter_types)
         if interactive_only and not is_inter:
             continue
-        has_label = bool((el.name or "").strip() or (el.automation_id or "").strip())
+        ename = el.name
+        aid = el.automation_id
+        has_label = bool(
+            (ename and (ename[0] > " " or ename.strip()))
+            or (aid and (aid[0] > " " or aid.strip()))
+        )
         if not is_inter and not has_label:
             continue
         # Priority: interactive+named (0) > interactive (1) > named non-interactive (2)
         prio = 0 if (is_inter and has_label) else (1 if is_inter else 2)
-        ranked.append((prio, el))
+        ranked.append((prio, y1, x1, idx, x2, y2, is_inter, el))
 
-    ranked.sort(key=lambda item: (item[0], item[1].bbox_norm[1], item[1].bbox_norm[0]))
+    # Pure-C tuple comparison (unique `idx` breaks ties stably with zero Python lambda calls)
+    ranked.sort()
 
     marks: list[SomElement] = []
-    # O(1) spatial hash bucket (cell size = 5 norm units) keyed by name for fast duplicate suppression
-    seen_buckets: dict[tuple[str, int, int], list[tuple[int, int]]] = {}
-    for _prio, el in ranked:
+    fg_h = int(foreground_hwnd)
+    # Adaptive per-name duplicate suppression: 1 O(1) lookup for unique/low-multiplicity labels,
+    # auto-promoting high-multiplicity labels (>16) into a 5x5 spatial hash grid!
+    seen_list_by_name: dict[str, list[tuple[int, int]]] = {}
+    seen_grid_by_name: dict[str, dict[tuple[int, int], list[tuple[int, int]]]] = {}
+    marks_append = marks.append
+
+    for _prio, y1, x1, _idx, x2, y2, is_inter, el in ranked:
         if len(marks) >= max_marks:
             break
-        x1, y1, x2, y2 = el.bbox_norm
         cx = (x1 + x2) >> 1
         if cx < 0:
             cx = 0
@@ -295,72 +349,139 @@ def build_som_elements(
         elif cy > 1000:
             cy = 1000
         ename = el.name or ""
-        bx = cx // 5
-        by = cy // 5
-        dup = False
-        for dx in (-1, 0, 1):
-            for dy in (-1, 0, 1):
-                pts = seen_buckets.get((ename, bx + dx, by + dy))
-                if pts is not None:
-                    for sx, sy in pts:
-                        if abs(cx - sx) <= 4 and abs(cy - sy) <= 4:
-                            dup = True
-                            break
-                if dup:
-                    break
+
+        pts = seen_list_by_name.get(ename)
+        if pts is not None:
+            dup = False
+            for sx, sy in pts:
+                dx = cx - sx
+                if -4 <= dx <= 4:
+                    dy = cy - sy
+                    if -4 <= dy <= 4:
+                        dup = True
+                        break
             if dup:
-                break
-        if dup:
-            continue
-        seen_buckets.setdefault((ename, bx, by), []).append((cx, cy))
-        marks.append(
+                continue
+            pts.append((cx, cy))
+            if len(pts) > 16:
+                grid: dict[tuple[int, int], list[tuple[int, int]]] = {}
+                for px, py in pts:
+                    grid.setdefault((px // 5, py // 5), []).append((px, py))
+                seen_grid_by_name[ename] = grid
+                del seen_list_by_name[ename]
+        else:
+            grid = seen_grid_by_name.get(ename)
+            if grid is None:
+                seen_list_by_name[ename] = [(cx, cy)]
+            else:
+                bx = cx // 5
+                by = cy // 5
+                dup = False
+                for ox in (-1, 0, 1):
+                    gx = bx + ox
+                    for oy in (-1, 0, 1):
+                        cell = grid.get((gx, by + oy))
+                        if cell is not None:
+                            for sx, sy in cell:
+                                dx = cx - sx
+                                if -4 <= dx <= 4:
+                                    dy = cy - sy
+                                    if -4 <= dy <= 4:
+                                        dup = True
+                                        break
+                        if dup:
+                            break
+                    if dup:
+                        break
+                if dup:
+                    continue
+                grid.setdefault((bx, by), []).append((cx, cy))
+
+        marks_append(
             SomElement(
-                element_id=len(marks) + 1,
-                name=el.name,
-                control_type=el.control_type,
-                automation_id=el.automation_id,
-                bbox_norm=(int(x1), int(y1), int(x2), int(y2)),
-                center_norm=(cx, cy),
-                is_enabled=el.is_enabled,
-                interactive=(el.is_enabled and el.control_type in _INTERACTIVE_TYPES),
-                foreground_hwnd=int(foreground_hwnd),
-                source="com_uia",
+                len(marks) + 1,
+                el.name,
+                el.control_type,
+                el.automation_id,
+                (x1, y1, x2, y2) if type(x1) is int else (int(x1), int(y1), int(x2), int(y2)),
+                (cx, cy),
+                el.is_enabled,
+                is_inter,
+                fg_h,
+                "com_uia",
             )
         )
 
-    # Fuse non-overlapping Windows OCR elements (crucial for zero-UIA Canvas/Games/Store/PDFs)
+    # Fuse non-overlapping Windows OCR elements using a 32-band vertical spatial index
     if ocr_elements and len(marks) < max_marks:
-        uia_boxes = [m for m in marks if (m.name or "").strip()]
-        ocr_sorted = sorted(ocr_elements, key=lambda e: (e.bbox_norm[1], e.bbox_norm[0]))
-        for el in ocr_sorted:
+        band_boxes: list[list[tuple[int, int, int, int]]] = [[] for _ in range(32)]
+        has_uia_boxes = False
+        for m in marks:
+            mn = m.name
+            if mn and (mn[0] > " " or mn.strip()):
+                mx1, my1, mx2, my2 = m.bbox_norm
+                b_lo = my1 >> 5
+                if b_lo < 0:
+                    b_lo = 0
+                elif b_lo > 31:
+                    b_lo = 31
+                b_hi = my2 >> 5
+                if b_hi < 0:
+                    b_hi = 0
+                elif b_hi > 31:
+                    b_hi = 31
+                box_t = (mx1, my1, mx2, my2)
+                for bi in range(b_lo, b_hi + 1):
+                    band_boxes[bi].append(box_t)
+                has_uia_boxes = True
+
+        ocr_ranked: list[tuple[int, int, int, int, int, UiaElementInfo]] = []
+        for idx, el in enumerate(ocr_elements):
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
+            onm = el.name
+            if not (onm and (onm[0] > " " or onm.strip())):
+                continue
+            ocr_ranked.append((y1, x1, idx, x2, y2, el))
+        ocr_ranked.sort()
+
+        for y1, x1, _idx, x2, y2, el in ocr_ranked:
             if len(marks) >= max_marks:
                 break
-            x1, y1, x2, y2 = el.bbox_norm
-            if (x2 - x1) < 2 or (y2 - y1) < 2 or not (el.name or "").strip():
-                continue
-            cx = max(0, min(1000, (x1 + x2) // 2))
-            cy = max(0, min(1000, (y1 + y2) // 2))
-            # Skip OCR boxes already covered by an existing named UIA element at the same spot
-            covered = False
-            for m in uia_boxes:
-                mx1, my1, mx2, my2 = m.bbox_norm
-                if mx1 <= cx <= mx2 and my1 <= cy <= my2:
-                    covered = True
-                    break
-            if covered:
-                continue
-            marks.append(
+            cx = (x1 + x2) >> 1
+            if cx < 0:
+                cx = 0
+            elif cx > 1000:
+                cx = 1000
+            cy = (y1 + y2) >> 1
+            if cy < 0:
+                cy = 0
+            elif cy > 1000:
+                cy = 1000
+            if has_uia_boxes:
+                b_idx = cy >> 5
+                if b_idx > 31:
+                    b_idx = 31
+                covered = False
+                for mx1, my1, mx2, my2 in band_boxes[b_idx]:
+                    if mx1 <= cx <= mx2 and my1 <= cy <= my2:
+                        covered = True
+                        break
+                if covered:
+                    continue
+            marks_append(
                 SomElement(
-                    element_id=len(marks) + 1,
-                    name=el.name,
-                    control_type=el.control_type or "OcrText",
-                    automation_id=el.automation_id or "win_ocr",
-                    bbox_norm=(int(x1), int(y1), int(x2), int(y2)),
-                    center_norm=(cx, cy),
-                    is_enabled=True,
-                    interactive=True,
-                    foreground_hwnd=int(foreground_hwnd),
-                    source="win_ocr",
+                    len(marks) + 1,
+                    el.name,
+                    el.control_type or "OcrText",
+                    el.automation_id or "win_ocr",
+                    (x1, y1, x2, y2) if type(x1) is int else (int(x1), int(y1), int(x2), int(y2)),
+                    (cx, cy),
+                    True,
+                    True,
+                    fg_h,
+                    "win_ocr",
                 )
             )
     return marks
@@ -539,6 +660,65 @@ def _render_som_inplace(arr: np.ndarray, marks: list[SomElement], *, is_bgra: bo
                 )
         return arr
 
+    # Fast RGB path using pre-cached uint8 palette arrays + pre-baked complete badge pills (1..120)!
+    if not is_bgra and arr.shape[2] == 3:
+        pal_arr = _PALETTE_RGB_ARR
+        plen = len(pal_arr)
+        badges_rgb = _BADGES_RGB_2X
+        max_prebaked = len(badges_rgb) - 1
+        w_m1 = w - 1
+        h_m1 = h - 1
+        for m in marks:
+            eid = m.element_id
+            pidx = (eid - 1) % plen
+            col_arr = pal_arr[pidx]
+            bx1, by1, bx2, by2 = m.bbox_norm
+            x1 = int(round(bx1 * sx))
+            y1 = int(round(by1 * sy))
+            x2 = int(round(bx2 * sx))
+            y2 = int(round(by2 * sy))
+
+            lx = 0 if x1 < 0 else (w_m1 if x1 > w_m1 else x1)
+            rx = lx + 1 if x2 <= lx else (w if x2 > w else x2)
+            ty = 0 if y1 < 0 else (h_m1 if y1 > h_m1 else y1)
+            by = ty + 1 if y2 <= ty else (h if y2 > h else y2)
+            t_by = ty + 2 if ty + 2 < by else by
+            b_ty = by - 2 if by - 2 > ty else ty
+            l_rx = lx + 2 if lx + 2 < rx else rx
+            r_lx = rx - 2 if rx - 2 > lx else lx
+            arr[ty:t_by, lx:rx] = col_arr
+            arr[b_ty:by, lx:rx] = col_arr
+            arr[ty:by, lx:l_rx] = col_arr
+            arr[ty:by, r_lx:rx] = col_arr
+
+            badge_y = y1 - 18 if y1 >= 18 else y1
+            if 1 <= eid <= max_prebaked:
+                badge = badges_rgb[eid]
+                bh, bw, _ = badge.shape
+                blx = 0 if x1 < 0 else (w - bw if x1 > w - bw else x1)
+                if blx < 0:
+                    blx = 0
+                bty = 0 if badge_y < 0 else (h - bh if badge_y > h - bh else badge_y)
+                if bty < 0:
+                    bty = 0
+                brx = blx + bw if blx + bw <= w else w
+                bby = bty + bh if bty + bh <= h else h
+                if brx > blx and bby > bty:
+                    arr[bty:bby, blx:brx] = badge[: bby - bty, : brx - blx]
+            else:
+                _draw_number_badge(
+                    arr,
+                    x1,
+                    badge_y,
+                    eid,
+                    bg_color=_PALETTE[pidx],
+                    fg_color=_PALETTE_FG_RGB[pidx],
+                    border_color=_BORDER_RGB,
+                    digit_tiles=_DIGIT_TILES_RGB_2X[pidx],
+                    scale=2,
+                )
+        return arr
+
     palette = _PALETTE_BGRA if is_bgra else _PALETTE
     fg_palette = _PALETTE_FG_BGRA if is_bgra else _PALETTE_FG_RGB
     tile_palette = _DIGIT_TILES_BGRA_2X if is_bgra else _DIGIT_TILES_RGB_2X
@@ -570,7 +750,7 @@ def _render_som_inplace(arr: np.ndarray, marks: list[SomElement], *, is_bgra: bo
 
 def render_som_on_rgb(rgb: np.ndarray, marks: list[SomElement]) -> np.ndarray:
     """Returns a copy of `rgb` annotated with numbered Set-of-Mark bounding boxes & corner badges."""
-    out = np.array(rgb, dtype=np.uint8, copy=True)
+    out = rgb.copy() if rgb.dtype == np.uint8 else np.array(rgb, dtype=np.uint8, copy=True)
     return _render_som_inplace(out, marks, is_bgra=False)
 
 

@@ -82,6 +82,11 @@ from veripane_brain.tree_control import (
     execute_expand_tree,
     parse_expand_tree_spec,
 )
+from veripane_brain.menu_bar import (
+    MenuBarSpec,
+    execute_invoke_menu_bar,
+    parse_menu_bar_spec,
+)
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.table_reader import (
     ReadTableSpec,
@@ -624,6 +629,23 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
                 "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
                 "step_delay_ms": {"type": "integer", "minimum": 0, "maximum": 1000, "default": 80},
+            },
+        },
+        {
+            "title": "InvokeMenuBarAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "invoke_menu_bar"},
+                "menu_path": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5, "description": "Top-level MenuBar label followed by nested submenu/command labels (auto-normalizes mnemonics like '文件(F)' -> '文件', '&File' -> 'File')."},
+                "path": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5, "description": "Alias for menu_path (mutually exclusive with menu_path)."},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "open_only": {"type": "boolean", "default": False, "description": "Open menu levels without clicking the final item."},
+                "include_system_menu": {"type": "boolean", "default": False, "description": "Include title-bar SystemMenuBar (skipped by default)."},
+                "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 10000, "default": 2000},
+                "submenu_delay_ms": {"type": "integer", "minimum": 50, "maximum": 1500, "default": 220},
+                "dismiss_on_miss": {"type": "boolean", "default": True},
             },
         },
     ]
@@ -2264,6 +2286,7 @@ class VeriPanePluginRuntime:
                 "set_slider",
                 "select_tab",
                 "expand_tree",
+                "invoke_menu_bar",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2299,6 +2322,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_select_tab_spec(raw, index=idx))
                     elif kind_s == "expand_tree":
                         parsed_actions.append(parse_expand_tree_spec(raw, index=idx))
+                    elif kind_s == "invoke_menu_bar":
+                        parsed_actions.append(parse_menu_bar_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -3499,6 +3524,71 @@ class VeriPanePluginRuntime:
                     top_error_code = tr_out.error_code
                     top_reason = tr_out.reason
                     if tr_out.blocked_by_emergency_stop or tr_out.status in (
+                        "denied",
+                        "confirmation_required",
+                    ):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                uia = None
+                continue
+
+            if isinstance(act, MenuBarSpec):
+                dispatched_count += 1
+
+                def _mb_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                mb_out = await execute_invoke_menu_bar(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_mb_ocr,
+                )
+                if mb_out.last_uia is not None:
+                    uia = mb_out.last_uia
+                step_rec_mb: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": mb_out.ok,
+                    "executed": mb_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": mb_out.blocked_by_emergency_stop,
+                    "tier": mb_out.tier,
+                    "rule_id": mb_out.rule_id,
+                    "message": mb_out.reason,
+                    "menu_bar_result": mb_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"invoke_menu_bar_{mb_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_mb)
+                if not mb_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if mb_out.status in ("denied", "confirmation_required")
+                        else "invoke_menu_bar"
+                    )
+                    failed_tier = mb_out.tier
+                    failed_rule_id = mb_out.rule_id
+                    top_status = mb_out.status
+                    top_error_code = mb_out.error_code
+                    top_reason = mb_out.reason
+                    if mb_out.blocked_by_emergency_stop or mb_out.status in (
                         "denied",
                         "confirmation_required",
                     ):
@@ -5152,8 +5242,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 21 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 22 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

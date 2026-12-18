@@ -27,6 +27,7 @@ from veripane_brain.protocol import ACTION_ADAPTER, ClickAction, ForegroundWindo
 from veripane_brain.slider_control import parse_set_slider_spec
 from veripane_brain.tab_control import parse_select_tab_spec
 from veripane_brain.table_reader import parse_read_table_spec
+from veripane_brain.menu_bar import parse_menu_bar_spec
 from veripane_brain.tree_control import parse_expand_tree_spec
 from veripane_brain.text_grounding import (
     parse_click_text_spec,
@@ -61,6 +62,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "set_slider": parse_set_slider_spec,
     "select_tab": parse_select_tab_spec,
     "expand_tree": parse_expand_tree_spec,
+    "invoke_menu_bar": parse_menu_bar_spec,
     "scroll_until": parse_scroll_until_spec,
     "click_text": parse_click_text_spec,
     "hover_text": parse_hover_text_spec,
@@ -251,7 +253,7 @@ def validate_playbook_payload(
                         "message": f"Step {step_no} has overwrite=True on '{parsed.path}' (triggers local confirmation if file exists)",
                     }
                 )
-        elif kind == "context_menu":
+        elif kind in ("context_menu", "invoke_menu_bar"):
             leaf = parsed.menu_path[-1]
             dec = gk.evaluate(
                 action=ClickAction(x=500, y=500),
@@ -264,7 +266,7 @@ def validate_playbook_payload(
                         "step": step_no,
                         "kind": kind,
                         "code": "tier2_dangerous_menu_item",
-                        "message": f"Step {step_no} selects dangerous context-menu item {leaf!r}: {dec.reason}",
+                        "message": f"Step {step_no} selects dangerous menu item {leaf!r}: {dec.reason}",
                     }
                 )
         elif kind == "hotkey":

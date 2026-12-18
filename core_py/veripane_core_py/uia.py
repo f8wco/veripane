@@ -1715,6 +1715,199 @@ def set_com_uia_slider_value(
                 _com_release(p)
 
 
+def query_com_uia_menu_bar_items(
+    hwnd: int,
+    monitor: MonitorInfo,
+    *,
+    include_system_menu: bool = False,
+    max_items: int = 40,
+) -> list[UiaElementInfo]:
+    """Extracts top-level application MenuBar items from `hwnd` via pure-ctypes COM UIA.
+
+    Finds `UIA_MenuBarControlTypeId` (`50010`) containers (skipping the Win32 title-bar
+    `SystemMenuBar` unless `include_system_menu=True`), fetches their cached child `MenuItem`s
+    (`50011`, plus `Button` `50000` for WinUI 3 / Ribbon hybrid menu bars) in a single COM IPC,
+    and returns them ordered left-to-right with normalized `[0, 1000]` coordinates.
+    """
+    if not IS_WINDOWS or int(hwnd) <= 0 or oleaut32 is None or monitor is None:
+        return []
+    ctx = _get_thread_uia()
+    if not ctx.ready or ctx._fn_elem_from_hwnd_cache is None or not ctx.cache_ch_none.value:
+        return []
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:140]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    try:
+        root = ctypes.c_void_p()
+        if (
+            ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(root)) < 0
+            or not root.value
+        ):
+            return []
+        ctx._bind_elem_fns(root)
+        to_release.append(root)
+
+        fn_find_all = _bind_vfn(
+            root, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        )
+        fn_cpc = _bind_vfn(ctx.uia, 23, ctypes.c_long, [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)])
+
+        var = _COM_VARIANT()
+        var.vt = 3  # VT_I4
+        var.lVal = 50010  # UIA_MenuBarControlTypeId
+        cond = ctypes.c_void_p()
+        if fn_cpc(ctx.uia, _UIA_PROP_CONTROL_TYPE, var, ctypes.byref(cond)) < 0 or not cond.value:
+            return []
+        to_release.append(cond)
+
+        arr = ctypes.c_void_p()
+        if fn_find_all(root, _TREE_SCOPE_DESCENDANTS, cond, ctypes.byref(arr)) < 0 or not arr.value:
+            return []
+        to_release.append(arr)
+
+        fn_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+        fn_get = _bind_vfn(arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+        ln = ctypes.c_int(0)
+        if fn_len(arr, ctypes.byref(ln)) < 0 or ln.value <= 0:
+            return []
+
+        fn_upd = ctx._fn_elem_build_updated_cache
+        fn_gch = ctx._fn_elem_cached_children
+        fn_ctrl = ctx._fn_cached_ctrl
+        fn_off = ctx._fn_cached_off
+        fn_rect = ctx._fn_cached_rect
+        fn_name = ctx._fn_cached_name
+        fn_aid = ctx._fn_cached_aid
+        fn_en = ctx._fn_cached_en
+        assert (
+            fn_upd is not None
+            and fn_gch is not None
+            and fn_ctrl is not None
+            and fn_off is not None
+            and fn_rect is not None
+            and fn_name is not None
+            and fn_aid is not None
+            and fn_en is not None
+        )
+
+        mon_right = monitor.left + monitor.width
+        mon_bottom = monitor.top + monitor.height
+        items: list[UiaElementInfo] = []
+        seen: set[tuple[str, tuple[int, int, int, int]]] = set()
+
+        ctrl_id = ctypes.c_int(0)
+        offscreen = wintypes.BOOL(0)
+        enabled = wintypes.BOOL(1)
+        rc = RECT()
+        b_name = ctypes.c_void_p()
+        b_aid = ctypes.c_void_p()
+
+        for i in range(min(int(ln.value), 12)):
+            mb = ctypes.c_void_p()
+            if fn_get(arr, i, ctypes.byref(mb)) < 0 or not mb.value:
+                continue
+            to_release.append(mb)
+            fn_cur_name = _bind_vfn(mb, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            fn_cur_aid = _bind_vfn(mb, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            mb_name = _read_cur_bstr(fn_cur_name, mb).strip()
+            mb_aid = _read_cur_bstr(fn_cur_aid, mb).strip()
+            if not include_system_menu:
+                if mb_aid.lower() == "systemmenubar" or mb_name.lower() in ("system", "系统"):
+                    continue
+
+            mb_cached = ctypes.c_void_p()
+            if fn_upd(mb, ctx.cache_ch_none, ctypes.byref(mb_cached)) < 0 or not mb_cached.value:
+                continue
+            to_release.append(mb_cached)
+
+            ch_arr = ctypes.c_void_p()
+            if fn_gch(mb_cached, ctypes.byref(ch_arr)) < 0 or not ch_arr.value:
+                continue
+            to_release.append(ch_arr)
+
+            ch_len = ctypes.c_int(0)
+            if fn_len(ch_arr, ctypes.byref(ch_len)) < 0 or ch_len.value <= 0:
+                continue
+
+            for j in range(min(int(ch_len.value), max_items)):
+                ch = ctypes.c_void_p()
+                if fn_get(ch_arr, j, ctypes.byref(ch)) < 0 or not ch.value:
+                    continue
+                to_release.append(ch)
+                ctrl_id.value = 0
+                fn_ctrl(ch, ctypes.byref(ctrl_id))
+                if ctrl_id.value not in (50011, 50000):  # MenuItem or hybrid Button
+                    continue
+                offscreen.value = 0
+                fn_off(ch, ctypes.byref(offscreen))
+                if offscreen.value:
+                    continue
+                if fn_rect(ch, ctypes.byref(rc)) < 0:
+                    continue
+                if (
+                    (rc.right - rc.left) < 4
+                    or (rc.bottom - rc.top) < 4
+                    or rc.right <= monitor.left
+                    or rc.left >= mon_right
+                    or rc.bottom <= monitor.top
+                    or rc.top >= mon_bottom
+                ):
+                    continue
+                b_name.value = None
+                fn_name(ch, ctypes.byref(b_name))
+                nm = ctypes.wstring_at(b_name) if b_name.value else ""
+                if b_name.value:
+                    oleaut32.SysFreeString(b_name)
+                if not nm.strip():
+                    continue
+                b_aid.value = None
+                fn_aid(ch, ctypes.byref(b_aid))
+                aid = ctypes.wstring_at(b_aid) if b_aid.value else ""
+                if b_aid.value:
+                    oleaut32.SysFreeString(b_aid)
+                enabled.value = 1
+                fn_en(ch, ctypes.byref(enabled))
+                x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
+                x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
+                sig = (nm[:140], (x1n, y1n, x2n, y2n))
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                items.append(
+                    UiaElementInfo(
+                        name=nm[:140],
+                        control_type=_UIA_CONTROL_TYPES.get(ctrl_id.value, "MenuItem"),
+                        automation_id=aid[:80],
+                        bbox_norm=(x1n, y1n, x2n, y2n),
+                        bbox_px=(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
+                        is_enabled=bool(enabled.value),
+                    )
+                )
+                if len(items) >= max_items:
+                    break
+            if len(items) >= max_items:
+                break
+
+        items.sort(key=lambda e: (e.bbox_norm[1] // 25, e.bbox_norm[0]))
+        return items
+    except Exception as exc:
+        logger.debug("query_com_uia_menu_bar_items failed cleanly: %s", exc)
+        return []
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
 def query_popup_menu_elements(
     monitor: MonitorInfo,
     *,
