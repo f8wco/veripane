@@ -5237,3 +5237,416 @@ async def execute_read_window_state(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 47th Zero-Coordinate Primitive: `read_clipboard_meta` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_VALID_CLIPBOARD_FORMAT_EXPECT = frozenset({"", "text", "image", "files", "html", "rtf"})
+
+_READ_CLIPBOARD_META_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_non_empty",
+        "expect_has_format",
+        "expect_min_sequence",
+        "expect_sequence_changed_from",
+        "expect_owner_process",
+        "max_files",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadClipboardMetaSpec:
+    expect_non_empty: bool = False
+    expect_has_format: str = ""  # "" | "text" | "image" | "files" | "html" | "rtf"
+    expect_min_sequence: int | None = None
+    expect_sequence_changed_from: int | None = None
+    expect_owner_process: str = ""
+    max_files: int = 20
+
+
+@dataclass
+class ReadClipboardMetaOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    sequence_number: int = 0
+    is_empty: bool = True
+    format_count: int = 0
+    format_names: list[str] = field(default_factory=list)
+    has_text: bool = False
+    has_image: bool = False
+    has_files: bool = False
+    has_html: bool = False
+    has_rtf: bool = False
+    text_char_count: int | None = None
+    image_width: int | None = None
+    image_height: int | None = None
+    image_bit_count: int | None = None
+    file_count: int = 0
+    file_basenames: list[str] = field(default_factory=list)
+    redacted_files: int = 0
+    owner_hwnd: int = 0
+    owner_pid: int = 0
+    owner_process_name: str = ""
+    clipboard_open_ok: bool = True
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "sequence_number": self.sequence_number,
+            "is_empty": self.is_empty,
+            "format_count": self.format_count,
+            "format_names": list(self.format_names),
+            "has_text": self.has_text,
+            "has_image": self.has_image,
+            "has_files": self.has_files,
+            "has_html": self.has_html,
+            "has_rtf": self.has_rtf,
+            "text_char_count": self.text_char_count,
+            "image_width": self.image_width,
+            "image_height": self.image_height,
+            "image_bit_count": self.image_bit_count,
+            "file_count": self.file_count,
+            "file_basenames": list(self.file_basenames),
+            "redacted_files": self.redacted_files,
+            "owner_hwnd": self.owner_hwnd,
+            "owner_pid": self.owner_pid,
+            "owner_process_name": self.owner_process_name,
+            "clipboard_open_ok": self.clipboard_open_ok,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_clipboard_meta_spec(raw: dict[str, Any], *, index: int = 0) -> ReadClipboardMetaSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_clipboard_meta":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_clipboard_meta'")
+    extra = sorted(set(raw.keys()) - _READ_CLIPBOARD_META_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    exp_ne = raw.get("expect_non_empty", False)
+    if not isinstance(exp_ne, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_non_empty': boolean required")
+
+    fmt_raw = raw.get("expect_has_format", "")
+    if fmt_raw is None:
+        fmt_raw = ""
+    if not isinstance(fmt_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_has_format': string required")
+    fmt_s = fmt_raw.strip().lower()
+    if fmt_s not in _VALID_CLIPBOARD_FORMAT_EXPECT:
+        raise ValueError(
+            f"Validation failed at '{prefix}.expect_has_format': must be one of {sorted(_VALID_CLIPBOARD_FORMAT_EXPECT)}"
+        )
+
+    min_seq_raw = raw.get("expect_min_sequence")
+    min_seq: int | None = None
+    if min_seq_raw is not None:
+        if isinstance(min_seq_raw, bool) or not isinstance(min_seq_raw, int) or min_seq_raw < 0:
+            raise ValueError(f"Validation failed at '{prefix}.expect_min_sequence': non-negative integer required")
+        min_seq = int(min_seq_raw)
+
+    chg_seq_raw = raw.get("expect_sequence_changed_from")
+    chg_seq: int | None = None
+    if chg_seq_raw is not None:
+        if isinstance(chg_seq_raw, bool) or not isinstance(chg_seq_raw, int) or chg_seq_raw < 0:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_sequence_changed_from': non-negative integer required"
+            )
+        chg_seq = int(chg_seq_raw)
+
+    own_raw = raw.get("expect_owner_process", "")
+    if own_raw is None:
+        own_raw = ""
+    if not isinstance(own_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_owner_process': string required")
+    own_s = own_raw.strip()
+
+    max_f = raw.get("max_files", 20)
+    if isinstance(max_f, bool) or not isinstance(max_f, int) or max_f < 0 or max_f > 100:
+        raise ValueError(f"Validation failed at '{prefix}.max_files': integer in [0, 100] required")
+
+    return ReadClipboardMetaSpec(
+        expect_non_empty=exp_ne,
+        expect_has_format=fmt_s,
+        expect_min_sequence=min_seq,
+        expect_sequence_changed_from=chg_seq,
+        expect_owner_process=own_s,
+        max_files=int(max_f),
+    )
+
+
+def _default_native_clipboard_meta(max_files: int) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_clipboard_meta
+
+        return read_win32_clipboard_meta(max_files=max_files)
+    except Exception:
+        return None
+
+
+def _sanitize_clipboard_file_basenames(file_paths: list[str]) -> tuple[list[str], int]:
+    """Converts clipboard file drop paths to basenames while redacting Tier-3 sensitive files."""
+    from pathlib import Path
+    from veripane_brain.file_dialog import is_sensitive_file_path
+
+    safe_names: list[str] = []
+    redacted_cnt = 0
+    for fp in file_paths:
+        s = str(fp or "").strip()
+        if not s:
+            continue
+        base = s.replace("/", "\\").rsplit("\\", 1)[-1]
+        if is_sensitive_file_path(Path(s)) or contains_sensitive_secret(s):
+            safe_names.append("[REDACTED]")
+            redacted_cnt += 1
+        else:
+            safe_names.append(base[:160])
+    return safe_names, redacted_cnt
+
+
+async def execute_read_clipboard_meta(
+    spec: ReadClipboardMetaSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_clipboard_meta_fn: Callable[[int], dict[str, Any] | None] | None = None,
+) -> ReadClipboardMetaOutcome:
+    """Zero-screenshot, zero-raw-text Windows clipboard metadata & sequence inspector."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadClipboardMetaOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_clipboard_meta: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    # 1. Hard-block Tier-3 foreground windows BEFORE touching the Windows clipboard!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadClipboardMetaOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_clipboard_meta blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_clipboard_meta_fn if native_clipboard_meta_fn is not None else _default_native_clipboard_meta
+    raw = await asyncio.to_thread(reader, spec.max_files)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadClipboardMetaOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="clipboard_meta_unavailable",
+            reason=f"read_clipboard_meta: clipboard metadata unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    owner_proc = str(raw.get("owner_process_name") or "")
+    owner_title = str(raw.get("owner_window_title") or "")
+    owner_hwnd = int(raw.get("owner_hwnd") or 0)
+    owner_pid = int(raw.get("owner_pid") or 0)
+
+    # 2. Defense-in-depth: hard-block if the clipboard OWNER itself is a Tier-3 app (e.g. KeePass / 1Password)!
+    if owner_proc or owner_title:
+        from veripane_brain.protocol import ForegroundWindowInfo
+
+        owner_fg = ForegroundWindowInfo(
+            hwnd=owner_hwnd,
+            pid=owner_pid,
+            process_name=owner_proc,
+            window_title=owner_title,
+        )
+        owner_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=owner_fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if owner_dec is not None and owner_dec.verdict == GateVerdict.DENY:
+            return ReadClipboardMetaOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=owner_dec.rule_id or "tier3_redacted",
+                tier=owner_dec.tier.value,
+                rule_id=owner_dec.rule_id,
+                reason=f"read_clipboard_meta blocked: clipboard owner is Tier-3 sensitive ({owner_dec.reason})",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    raw_paths = [str(p) for p in (raw.get("file_paths") or [])]
+    safe_basenames, redacted_files = _sanitize_clipboard_file_basenames(raw_paths)
+
+    seq = int(raw.get("sequence_number") or 0)
+    is_empty = bool(raw.get("is_empty", True))
+    fmt_cnt = int(raw.get("format_count") or 0)
+    fmt_names = [str(n)[:80] for n in (raw.get("format_names") or [])[:64]]
+    has_text = bool(raw.get("has_text", False))
+    has_image = bool(raw.get("has_image", False))
+    has_files = bool(raw.get("has_files", False))
+    has_html = bool(raw.get("has_html", False))
+    has_rtf = bool(raw.get("has_rtf", False))
+
+    txt_cnt_raw = raw.get("text_char_count")
+    txt_cnt = int(txt_cnt_raw) if isinstance(txt_cnt_raw, int) and not isinstance(txt_cnt_raw, bool) else None
+    img_w_raw = raw.get("image_width")
+    img_w = int(img_w_raw) if isinstance(img_w_raw, int) and not isinstance(img_w_raw, bool) else None
+    img_h_raw = raw.get("image_height")
+    img_h = int(img_h_raw) if isinstance(img_h_raw, int) and not isinstance(img_h_raw, bool) else None
+    img_bpp_raw = raw.get("image_bit_count")
+    img_bpp = int(img_bpp_raw) if isinstance(img_bpp_raw, int) and not isinstance(img_bpp_raw, bool) else None
+    file_cnt = int(raw.get("file_count") or 0)
+    open_ok = bool(raw.get("clipboard_open_ok", True))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "sequence_number": seq,
+        "is_empty": is_empty,
+        "format_count": fmt_cnt,
+        "format_names": fmt_names,
+        "has_text": has_text,
+        "has_image": has_image,
+        "has_files": has_files,
+        "has_html": has_html,
+        "has_rtf": has_rtf,
+        "text_char_count": txt_cnt,
+        "image_width": img_w,
+        "image_height": img_h,
+        "image_bit_count": img_bpp,
+        "file_count": file_cnt,
+        "file_basenames": safe_basenames,
+        "redacted_files": redacted_files,
+        "owner_hwnd": owner_hwnd,
+        "owner_pid": owner_pid,
+        "owner_process_name": owner_proc,
+        "clipboard_open_ok": open_ok,
+        "redacted": redacted_files > 0,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_non_empty and is_empty:
+        return ReadClipboardMetaOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="clipboard_empty",
+            reason=f"read_clipboard_meta expected non-empty clipboard, but clipboard is empty ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_has_format:
+        fmt_map = {
+            "text": has_text,
+            "image": has_image,
+            "files": has_files,
+            "html": has_html,
+            "rtf": has_rtf,
+        }
+        if not fmt_map.get(spec.expect_has_format, False):
+            return ReadClipboardMetaOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="clipboard_format_missing",
+                reason=(
+                    f"read_clipboard_meta expected format={spec.expect_has_format!r}, "
+                    f"available={fmt_names} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_min_sequence is not None and seq < spec.expect_min_sequence:
+        return ReadClipboardMetaOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="clipboard_sequence_too_low",
+            reason=(
+                f"read_clipboard_meta expected sequence_number >= {spec.expect_min_sequence}, "
+                f"got {seq} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_sequence_changed_from is not None and seq == spec.expect_sequence_changed_from:
+        return ReadClipboardMetaOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="clipboard_sequence_unchanged",
+            reason=(
+                f"read_clipboard_meta expected sequence_number != {spec.expect_sequence_changed_from}, "
+                f"still {seq} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_owner_process:
+        want_p = spec.expect_owner_process.lower().removesuffix(".exe")
+        got_p = owner_proc.lower().removesuffix(".exe")
+        if want_p != got_p:
+            return ReadClipboardMetaOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="clipboard_owner_mismatch",
+                reason=(
+                    f"read_clipboard_meta expected owner_process={spec.expect_owner_process!r}, "
+                    f"got {owner_proc!r} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadClipboardMetaOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_clipboard_meta: seq={seq}, formats={fmt_cnt} "
+            f"(text={has_text}, image={has_image}, files={has_files}, chars={txt_cnt}) in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

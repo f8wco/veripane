@@ -6139,6 +6139,237 @@ def read_win32_window_state(
         return None
 
 
+_STD_CLIPBOARD_FORMATS: dict[int, str] = {
+    1: "CF_TEXT",
+    2: "CF_BITMAP",
+    3: "CF_METAFILEPICT",
+    4: "CF_SYLK",
+    5: "CF_DIF",
+    6: "CF_TIFF",
+    7: "CF_OEMTEXT",
+    8: "CF_DIB",
+    9: "CF_PALETTE",
+    10: "CF_PENDATA",
+    11: "CF_RIFF",
+    12: "CF_WAVE",
+    13: "CF_UNICODETEXT",
+    14: "CF_ENHMETAFILE",
+    15: "CF_HDROP",
+    16: "CF_LOCALE",
+    17: "CF_DIBV5",
+}
+
+
+def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
+    """Sub-millisecond zero-raw-text Windows clipboard metadata reader (pure `ctypes`).
+
+    Uses Microsoft-signed `user32.dll`, `kernel32.dll`, and `shell32.dll` (Smart App Control safe).
+    Never reads or returns raw clipboard text into Python strings: text length is computed in C
+    via `kernel32.lstrlenW`, DIB image dimensions come only from the 16-byte `BITMAPINFOHEADER`
+    prefix, and file drops report `DragQueryFileW` count/paths (sanitized downstream by `brain`).
+    """
+    if not IS_WINDOWS or user32 is None or kernel32 is None:
+        return None
+    try:
+        import struct
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+
+        u32.GetClipboardSequenceNumber.argtypes = []
+        u32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+        u32.GetClipboardOwner.argtypes = []
+        u32.GetClipboardOwner.restype = wintypes.HWND
+        u32.CountClipboardFormats.argtypes = []
+        u32.CountClipboardFormats.restype = ctypes.c_int
+        u32.EnumClipboardFormats.argtypes = [wintypes.UINT]
+        u32.EnumClipboardFormats.restype = wintypes.UINT
+        u32.GetClipboardFormatNameW.argtypes = [wintypes.UINT, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetClipboardFormatNameW.restype = ctypes.c_int
+        u32.IsClipboardFormatAvailable.argtypes = [wintypes.UINT]
+        u32.IsClipboardFormatAvailable.restype = wintypes.BOOL
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k32.GlobalSize.argtypes = [wintypes.HGLOBAL]
+        k32.GlobalSize.restype = ctypes.c_size_t
+        k32.lstrlenW.argtypes = [ctypes.c_void_p]
+        k32.lstrlenW.restype = ctypes.c_int
+
+        seq = int(u32.GetClipboardSequenceNumber())
+        owner_hwnd = int(u32.GetClipboardOwner() or 0)
+        owner_pid = 0
+        owner_process_name = ""
+        owner_window_title = ""
+        if owner_hwnd:
+            pid_dw = wintypes.DWORD(0)
+            u32.GetWindowThreadProcessId(wintypes.HWND(owner_hwnd), ctypes.byref(pid_dw))
+            owner_pid = int(pid_dw.value)
+            owner_window_title = _get_window_text(owner_hwnd)
+            if owner_pid:
+                hproc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, owner_pid)
+                if hproc:
+                    try:
+                        pbuf = ctypes.create_unicode_buffer(520)
+                        plen = wintypes.DWORD(520)
+                        if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(plen)):
+                            exe_full = pbuf.value
+                            if exe_full:
+                                owner_process_name = exe_full.rsplit("\\", 1)[-1]
+                    finally:
+                        k32.CloseHandle(hproc)
+
+        format_count = max(0, int(u32.CountClipboardFormats()))
+        is_empty = format_count == 0
+        format_ids: list[int] = []
+        format_names: list[str] = []
+        has_text = False
+        has_image = False
+        has_files = False
+        has_html = False
+        has_rtf = False
+        text_char_count: int | None = None
+        image_width: int | None = None
+        image_height: int | None = None
+        image_bit_count: int | None = None
+        file_count = 0
+        file_paths: list[str] = []
+        clipboard_open_ok = True
+
+        if not is_empty:
+            if _open_clipboard_retry():
+                try:
+                    fmt = 0
+                    name_buf = ctypes.create_unicode_buffer(128)
+                    for _ in range(64):
+                        fmt = int(u32.EnumClipboardFormats(fmt))
+                        if fmt == 0:
+                            break
+                        format_ids.append(fmt)
+                        std_name = _STD_CLIPBOARD_FORMATS.get(fmt)
+                        if std_name is not None:
+                            format_names.append(std_name)
+                        else:
+                            nlen = int(u32.GetClipboardFormatNameW(fmt, name_buf, 128))
+                            format_names.append(name_buf.value if nlen > 0 else f"CF_{fmt}")
+
+                    fmt_set = set(format_ids)
+                    has_text = (13 in fmt_set) or (1 in fmt_set) or (7 in fmt_set)
+                    has_image = (
+                        (8 in fmt_set)
+                        or (17 in fmt_set)
+                        or (2 in fmt_set)
+                        or any(n.upper() in ("PNG", "IMAGE/PNG", "JPEG", "JFIF") for n in format_names)
+                    )
+                    has_files = 15 in fmt_set
+                    has_html = any("html" in n.lower() for n in format_names)
+                    has_rtf = any("rich text" in n.lower() or n.upper() == "RTF" for n in format_names)
+
+                    # Safe C-level character length only (raw text NEVER enters Python memory!)
+                    if 13 in fmt_set:
+                        h_txt = user32.GetClipboardData(13)
+                        if h_txt:
+                            byte_sz = int(k32.GlobalSize(h_txt) or 0)
+                            ptr = kernel32.GlobalLock(h_txt)
+                            if ptr:
+                                try:
+                                    c_len = int(k32.lstrlenW(ptr))
+                                    max_chars = byte_sz // 2 if byte_sz > 0 else c_len
+                                    text_char_count = max(0, min(c_len, max_chars))
+                                finally:
+                                    kernel32.GlobalUnlock(h_txt)
+
+                    # Safe 16-byte BITMAPINFOHEADER probe for clipboard DIB dimensions
+                    if 17 in fmt_set or 8 in fmt_set:
+                        dib_fmt = 17 if 17 in fmt_set else 8
+                        h_dib = user32.GetClipboardData(dib_fmt)
+                        if h_dib:
+                            dib_sz = int(k32.GlobalSize(h_dib) or 0)
+                            if dib_sz >= 16:
+                                ptr = kernel32.GlobalLock(h_dib)
+                                if ptr:
+                                    try:
+                                        hdr = bytes((ctypes.c_ubyte * 16).from_address(ptr))
+                                        bi_size, bi_w, bi_h, _planes, bi_bpp = struct.unpack_from("<IiiHH", hdr, 0)
+                                        if bi_size >= 40 and bi_w > 0 and bi_h != 0:
+                                            image_width = int(bi_w)
+                                            image_height = abs(int(bi_h))
+                                            image_bit_count = int(bi_bpp)
+                                    finally:
+                                        kernel32.GlobalUnlock(h_dib)
+
+                    # Safe CF_HDROP file drop count + bounded path list (redacted downstream by brain)
+                    if 15 in fmt_set:
+                        h_drop = user32.GetClipboardData(15)
+                        if h_drop:
+                            s32 = ctypes.WinDLL("shell32", use_last_error=True)
+                            s32.DragQueryFileW.argtypes = [
+                                wintypes.HANDLE,
+                                wintypes.UINT,
+                                wintypes.LPWSTR,
+                                wintypes.UINT,
+                            ]
+                            s32.DragQueryFileW.restype = wintypes.UINT
+                            total_f = int(s32.DragQueryFileW(h_drop, 0xFFFFFFFF, None, 0))
+                            file_count = max(0, total_f)
+                            cap = max(0, min(int(max_files), 100))
+                            fbuf = ctypes.create_unicode_buffer(520)
+                            for i in range(min(file_count, cap)):
+                                flen = int(s32.DragQueryFileW(h_drop, i, fbuf, 520))
+                                if flen > 0:
+                                    file_paths.append(fbuf.value)
+                finally:
+                    user32.CloseClipboard()
+            else:
+                clipboard_open_ok = False
+                # Lock-free format probing works even when another app temporarily owns the clipboard lock
+                has_text = bool(u32.IsClipboardFormatAvailable(13) or u32.IsClipboardFormatAvailable(1))
+                has_image = bool(
+                    u32.IsClipboardFormatAvailable(17)
+                    or u32.IsClipboardFormatAvailable(8)
+                    or u32.IsClipboardFormatAvailable(2)
+                )
+                has_files = bool(u32.IsClipboardFormatAvailable(15))
+
+        return {
+            "sequence_number": seq,
+            "is_empty": is_empty,
+            "format_count": format_count,
+            "format_ids": format_ids,
+            "format_names": format_names,
+            "has_text": has_text,
+            "has_image": has_image,
+            "has_files": has_files,
+            "has_html": has_html,
+            "has_rtf": has_rtf,
+            "text_char_count": text_char_count,
+            "image_width": image_width,
+            "image_height": image_height,
+            "image_bit_count": image_bit_count,
+            "file_count": file_count,
+            "file_paths": file_paths,
+            "owner_hwnd": owner_hwnd,
+            "owner_pid": owner_pid,
+            "owner_process_name": owner_process_name,
+            "owner_window_title": owner_window_title,
+            "clipboard_open_ok": clipboard_open_ok,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_clipboard_meta failed cleanly: %s", exc)
+        return None
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,
