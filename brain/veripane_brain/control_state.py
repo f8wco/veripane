@@ -8044,3 +8044,421 @@ async def execute_read_input_devices(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 56th Zero-Coordinate Semantic Primitive: `read_screen_orientation`
+# ---------------------------------------------------------------------------
+
+_VALID_SCREEN_ORIENTATIONS = frozenset({"landscape", "portrait", "landscape_flipped", "portrait_flipped"})
+_VALID_ORIENTATION_DEGREES = frozenset({0, 90, 180, 270})
+
+
+@dataclass(frozen=True)
+class ReadScreenOrientationSpec:
+    expect_orientation: str = ""
+    expect_orientation_degrees: int | None = None
+    expect_min_refresh_hz: int | None = None
+    expect_max_refresh_hz: int | None = None
+    expect_min_monitors: int | None = None
+    expect_has_rotated_monitor: bool | None = None
+    expect_has_portrait_monitor: bool | None = None
+    expect_has_high_refresh_monitor: bool | None = None
+    expect_is_remote_session: bool | None = None
+    max_monitors: int = 16
+
+
+@dataclass
+class ReadScreenOrientationOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    monitor_count: int = 0
+    primary_orientation: str = ""
+    primary_orientation_degrees: int = 0
+    primary_width_px: int = 0
+    primary_height_px: int = 0
+    primary_refresh_hz: int = 0
+    primary_bits_per_pixel: int = 0
+    max_refresh_hz: int = 0
+    has_rotated_monitor: bool = False
+    has_portrait_monitor: bool = False
+    has_high_refresh_monitor: bool = False
+    is_remote_session: bool = False
+    is_remote_controlled: bool = False
+    virtual_width_px: int = 0
+    virtual_height_px: int = 0
+    monitors: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "monitor_count": self.monitor_count,
+            "primary_orientation": self.primary_orientation,
+            "primary_orientation_degrees": self.primary_orientation_degrees,
+            "primary_width_px": self.primary_width_px,
+            "primary_height_px": self.primary_height_px,
+            "primary_refresh_hz": self.primary_refresh_hz,
+            "primary_bits_per_pixel": self.primary_bits_per_pixel,
+            "max_refresh_hz": self.max_refresh_hz,
+            "has_rotated_monitor": self.has_rotated_monitor,
+            "has_portrait_monitor": self.has_portrait_monitor,
+            "has_high_refresh_monitor": self.has_high_refresh_monitor,
+            "is_remote_session": self.is_remote_session,
+            "is_remote_controlled": self.is_remote_controlled,
+            "virtual_width_px": self.virtual_width_px,
+            "virtual_height_px": self.virtual_height_px,
+            "monitors": self.monitors,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_screen_orientation_spec(
+    raw: dict[str, Any], *, index: int = 0
+) -> ReadScreenOrientationSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "expect_orientation",
+        "expect_orientation_degrees",
+        "expect_min_refresh_hz",
+        "expect_max_refresh_hz",
+        "expect_min_monitors",
+        "expect_has_rotated_monitor",
+        "expect_has_portrait_monitor",
+        "expect_has_high_refresh_monitor",
+        "expect_is_remote_session",
+        "max_monitors",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    exp_orient_raw = raw.get("expect_orientation", "")
+    if exp_orient_raw is None:
+        exp_orient = ""
+    elif not isinstance(exp_orient_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_orientation': string required")
+    else:
+        exp_orient = exp_orient_raw.strip().lower()
+        if exp_orient and exp_orient not in _VALID_SCREEN_ORIENTATIONS:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_orientation': must be one of {sorted(_VALID_SCREEN_ORIENTATIONS)}"
+            )
+
+    exp_deg_raw = raw.get("expect_orientation_degrees")
+    exp_deg: int | None = None
+    if exp_deg_raw is not None:
+        if (
+            not isinstance(exp_deg_raw, int)
+            or isinstance(exp_deg_raw, bool)
+            or exp_deg_raw not in _VALID_ORIENTATION_DEGREES
+        ):
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_orientation_degrees': must be one of [0, 90, 180, 270]"
+            )
+        exp_deg = int(exp_deg_raw)
+
+    def _opt_int(key: str, lo: int, hi: int) -> int | None:
+        v = raw.get(key)
+        if v is None:
+            return None
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
+        return int(v)
+
+    min_hz = _opt_int("expect_min_refresh_hz", 1, 1000)
+    max_hz = _opt_int("expect_max_refresh_hz", 1, 1000)
+    if min_hz is not None and max_hz is not None and min_hz > max_hz:
+        raise ValueError(
+            f"Validation failed at '{prefix}.expect_min_refresh_hz': cannot exceed expect_max_refresh_hz"
+        )
+    min_mons = _opt_int("expect_min_monitors", 1, 32)
+
+    max_mons_raw = raw.get("max_monitors", 16)
+    if not isinstance(max_mons_raw, int) or isinstance(max_mons_raw, bool) or max_mons_raw < 1 or max_mons_raw > 32:
+        raise ValueError(f"Validation failed at '{prefix}.max_monitors': integer in [1, 32] required")
+
+    opt_bools: dict[str, bool | None] = {}
+    for bkey in (
+        "expect_has_rotated_monitor",
+        "expect_has_portrait_monitor",
+        "expect_has_high_refresh_monitor",
+        "expect_is_remote_session",
+    ):
+        bv = raw.get(bkey)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bkey}': boolean required")
+        opt_bools[bkey] = bv
+
+    return ReadScreenOrientationSpec(
+        expect_orientation=exp_orient,
+        expect_orientation_degrees=exp_deg,
+        expect_min_refresh_hz=min_hz,
+        expect_max_refresh_hz=max_hz,
+        expect_min_monitors=min_mons,
+        expect_has_rotated_monitor=opt_bools["expect_has_rotated_monitor"],
+        expect_has_portrait_monitor=opt_bools["expect_has_portrait_monitor"],
+        expect_has_high_refresh_monitor=opt_bools["expect_has_high_refresh_monitor"],
+        expect_is_remote_session=opt_bools["expect_is_remote_session"],
+        max_monitors=int(max_mons_raw),
+    )
+
+
+def _default_native_screen_orientation(max_monitors: int = 16) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_screen_orientation
+
+        return read_win32_screen_orientation(max_monitors=max_monitors)
+    except Exception:
+        return None
+
+
+async def execute_read_screen_orientation(
+    spec: ReadScreenOrientationSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_screen_orientation_fn: Callable[[int], dict[str, Any] | None] | None = None,
+) -> ReadScreenOrientationOutcome:
+    """Zero-screenshot, zero-EDID/serial Windows display refresh-rate, orientation & RDP sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_screen_orientation: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE inspecting OS display settings!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadScreenOrientationOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_screen_orientation blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_screen_orientation_fn
+        if native_screen_orientation_fn is not None
+        else _default_native_screen_orientation
+    )
+    raw = await asyncio.to_thread(reader, spec.max_monitors)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="screen_orientation_unavailable",
+            reason=f"read_screen_orientation: Windows display settings unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    raw_mons = raw.get("monitors") or []
+    clean_mons: list[dict[str, Any]] = []
+    for idx_m, m in enumerate(raw_mons[: spec.max_monitors]):
+        if not isinstance(m, dict):
+            continue
+        mw = max(0, int(m.get("width_px") or 0))
+        mh = max(0, int(m.get("height_px") or 0))
+        o_name = str(m.get("orientation") or ("portrait" if mh > mw else "landscape")).strip().lower()
+        if o_name not in _VALID_SCREEN_ORIENTATIONS:
+            o_name = "portrait" if mh > mw else "landscape"
+        o_deg = int(m.get("orientation_degrees") or 0)
+        if o_deg not in _VALID_ORIENTATION_DEGREES:
+            o_deg = 90 if o_name == "portrait" else (180 if o_name == "landscape_flipped" else (270 if o_name == "portrait_flipped" else 0))
+        clean_mons.append(
+            {
+                "index": idx_m,
+                "is_primary": bool(m.get("is_primary", idx_m == 0)),
+                "left_px": int(m.get("left_px") or 0),
+                "top_px": int(m.get("top_px") or 0),
+                "width_px": mw,
+                "height_px": mh,
+                "refresh_hz": max(0, int(m.get("refresh_hz") or 0)),
+                "bits_per_pixel": max(0, int(m.get("bits_per_pixel") or 0)),
+                "orientation": o_name,
+                "orientation_degrees": o_deg,
+            }
+        )
+
+    mon_cnt = max(len(clean_mons), max(0, int(raw.get("monitor_count") or 0)))
+    pri = clean_mons[0] if clean_mons else None
+    pri_orient = str(raw.get("primary_orientation") or (pri["orientation"] if pri else "landscape")).strip().lower()
+    pri_deg = int(raw.get("primary_orientation_degrees") if raw.get("primary_orientation_degrees") is not None else (pri["orientation_degrees"] if pri else 0))
+    pri_w = max(0, int(raw.get("primary_width_px") or (pri["width_px"] if pri else 0)))
+    pri_h = max(0, int(raw.get("primary_height_px") or (pri["height_px"] if pri else 0)))
+    pri_hz = max(0, int(raw.get("primary_refresh_hz") or (pri["refresh_hz"] if pri else 0)))
+    pri_bpp = max(0, int(raw.get("primary_bits_per_pixel") or (pri["bits_per_pixel"] if pri else 0)))
+    max_hz = max(
+        pri_hz,
+        max((int(m["refresh_hz"]) for m in clean_mons), default=0),
+        max(0, int(raw.get("max_refresh_hz") or 0)),
+    )
+    has_rot = bool(raw.get("has_rotated_monitor", any(m["orientation_degrees"] != 0 for m in clean_mons)))
+    has_port = bool(
+        raw.get(
+            "has_portrait_monitor",
+            any(m["height_px"] > m["width_px"] or m["orientation_degrees"] in (90, 270) for m in clean_mons),
+        )
+    )
+    has_high_hz = bool(raw.get("has_high_refresh_monitor", max_hz >= 100))
+    is_remote = bool(raw.get("is_remote_session", False))
+    is_remote_ctrl = bool(raw.get("is_remote_controlled", False))
+    virt_w = max(0, int(raw.get("virtual_width_px") or pri_w))
+    virt_h = max(0, int(raw.get("virtual_height_px") or pri_h))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "monitor_count": mon_cnt,
+        "primary_orientation": pri_orient,
+        "primary_orientation_degrees": pri_deg,
+        "primary_width_px": pri_w,
+        "primary_height_px": pri_h,
+        "primary_refresh_hz": pri_hz,
+        "primary_bits_per_pixel": pri_bpp,
+        "max_refresh_hz": max_hz,
+        "has_rotated_monitor": has_rot,
+        "has_portrait_monitor": has_port,
+        "has_high_refresh_monitor": has_high_hz,
+        "is_remote_session": is_remote,
+        "is_remote_controlled": is_remote_ctrl,
+        "virtual_width_px": virt_w,
+        "virtual_height_px": virt_h,
+        "monitors": clean_mons,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_orientation and pri_orient != spec.expect_orientation:
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screen_orientation_mismatch",
+            reason=f"read_screen_orientation expected primary_orientation={spec.expect_orientation!r}, got {pri_orient!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_orientation_degrees is not None and pri_deg != spec.expect_orientation_degrees:
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screen_orientation_degrees_mismatch",
+            reason=f"read_screen_orientation expected primary_orientation_degrees={spec.expect_orientation_degrees}, got {pri_deg} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_refresh_hz is not None and pri_hz < spec.expect_min_refresh_hz:
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screen_refresh_hz_below_min",
+            reason=f"read_screen_orientation expected primary_refresh_hz >= {spec.expect_min_refresh_hz}, got {pri_hz} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_max_refresh_hz is not None and pri_hz > spec.expect_max_refresh_hz:
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screen_refresh_hz_above_max",
+            reason=f"read_screen_orientation expected primary_refresh_hz <= {spec.expect_max_refresh_hz}, got {pri_hz} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_monitors is not None and mon_cnt < spec.expect_min_monitors:
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screen_monitors_below_min",
+            reason=f"read_screen_orientation expected monitor_count >= {spec.expect_min_monitors}, got {mon_cnt} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_has_rotated_monitor is not None and has_rot != spec.expect_has_rotated_monitor:
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screen_rotated_mismatch",
+            reason=f"read_screen_orientation expected has_rotated_monitor={spec.expect_has_rotated_monitor}, got {has_rot} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_has_portrait_monitor is not None and has_port != spec.expect_has_portrait_monitor:
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screen_portrait_mismatch",
+            reason=f"read_screen_orientation expected has_portrait_monitor={spec.expect_has_portrait_monitor}, got {has_port} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_has_high_refresh_monitor is not None and has_high_hz != spec.expect_has_high_refresh_monitor:
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screen_high_refresh_mismatch",
+            reason=f"read_screen_orientation expected has_high_refresh_monitor={spec.expect_has_high_refresh_monitor}, got {has_high_hz} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_is_remote_session is not None and is_remote != spec.expect_is_remote_session:
+        return ReadScreenOrientationOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screen_remote_session_mismatch",
+            reason=f"read_screen_orientation expected is_remote_session={spec.expect_is_remote_session}, got {is_remote} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadScreenOrientationOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_screen_orientation: {mon_cnt} monitor(s), primary={pri_w}x{pri_h}@{pri_hz}Hz "
+            f"{pri_orient}({pri_deg}deg, {pri_bpp}bpp), remote={is_remote} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

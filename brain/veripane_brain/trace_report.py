@@ -59,6 +59,7 @@ _STEP_DURATION_KEYS = (
     "display_theme_result",
     "system_locale_result",
     "input_devices_result",
+    "screen_orientation_result",
     "form_result",
     "window_list_result",
     "monitors_result",

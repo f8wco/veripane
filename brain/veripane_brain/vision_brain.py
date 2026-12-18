@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import io
 import re
+import threading
 from typing import Literal
 
 import numpy as np
@@ -46,6 +47,57 @@ _RO_DIM_RX = re.compile(r"\d{2,5}\s*[×xX\*]\s*\d{2,5}")
 _RO_PCT_RX = re.compile(r"\b\d{2,3}\s*%")
 _RO_ITEMS_RX = re.compile(r"\d+\s*(?:个项目|items?)", re.IGNORECASE)
 _RO_TIME_RX = re.compile(r"\d{1,2}:\d{2}(?:[:\.]\d{1,2})?")
+_GENERIC_CLICK_RX = re.compile(
+    r"(?:click|press|toggle|check|select|点击|按下|点一下|勾选|选中|切换|展开)\s*['\"「『]?([^'\"」』,，。]+?)['\"」』]?(?:按钮|控件|复选框|选项)?$",
+    re.IGNORECASE,
+)
+
+# Exact lowercase/CJK-split fast-path tables & flags=0 regexes (zero Unicode IGNORECASE overhead on CJK!)
+_DRAW_CN_LIT: tuple[str, ...] = (
+    "画一个", "画一条", "画个", "画出", "绘制", "涂画", "描画",
+    "画直线", "画横线", "画菱形", "画方框", "画正方形", "画矩形", "画三角形",
+)
+_DRAW_EN_LOW_RX = re.compile(r"\bdraw\b|\bsketch\b|\bpaint\s+a\b")
+_MUTATE_CN_LIT: tuple[str, ...] = (
+    "点击", "按下", "点一下", "勾选", "选中", "切换", "展开",
+    "输入", "写入", "填入", "删除", "拖动", "填充",
+)
+_MUTATE_EN_LOW_RX = re.compile(r"\bclick\b|\bpress\b|\btoggle\b|\bcheck\b|\bselect\b|\btype\b|\bfill\b|\bdrag\b")
+_RO_CN_LIT: tuple[str, ...] = (
+    "查看", "读取", "读出", "读回", "查询", "获取", "检查", "观察",
+    "看下", "看一下", "看当前", "不保存", "不更改", "不修改",
+    *_RO_METRIC_HINTS,
+)
+_RO_EN_LOW_RX = re.compile(
+    r"\bread\b|\bcheck\b|\binspect\b|\bview\b|\bget\b|\bmeasure\b|\bobserve\b|do not save|don't modify"
+)
+
+_VB_TILE_PX = 32768  # 128 KB BGRA strip fits cleanly inside CPU L1/L2 cache
+_VB_RGB_MASK = np.uint32(0x00FFFFFF)
+_VB_TLS = threading.local()
+
+
+def _get_vb_scratch() -> tuple[np.ndarray, np.ndarray]:
+    bufs = getattr(_VB_TLS, "bufs", None)
+    if bufs is None:
+        bufs = (
+            np.empty(_VB_TILE_PX, dtype=np.uint32),
+            np.empty(_VB_TILE_PX * 4, dtype=np.bool_),
+        )
+        _VB_TLS.bufs = bufs
+    return bufs
+
+
+def _has_draw_verb(text: str, low: str | None = None) -> bool:
+    if ("画" in text or "绘" in text):
+        for k in _DRAW_CN_LIT:
+            if k in text:
+                return True
+    s_low = text.lower() if low is None else low
+    return (
+        ("draw" in s_low or "sketch" in s_low or "paint" in s_low)
+        and _DRAW_EN_LOW_RX.search(s_low) is not None
+    )
 
 
 def is_readonly_intent(goal: str) -> bool:
@@ -58,16 +110,28 @@ def is_readonly_intent(goal: str) -> bool:
         unquoted = _UNQUOTE_RX.sub(" ", goal)
     else:
         unquoted = goal
-    if _DRAW_ACTION_VERB_RX.search(unquoted) is not None:
+    has_non_ascii = not unquoted.isascii()
+    if has_non_ascii:
+        if "画" in unquoted or "绘" in unquoted:
+            for k in _DRAW_CN_LIT:
+                if k in unquoted:
+                    return False
+        for k in _MUTATE_CN_LIT:
+            if k in unquoted:
+                return False
+    low = unquoted.lower()
+    if (
+        ("draw" in low or "sketch" in low or "paint" in low)
+        and _DRAW_EN_LOW_RX.search(low) is not None
+    ):
         return False
-    if _CLICK_OR_MUTATE_VERB_RX.search(unquoted) is not None:
+    if _MUTATE_EN_LOW_RX.search(low) is not None:
         return False
-    if _READONLY_VERB_RX.search(unquoted) is not None:
-        return True
-    for k in _RO_METRIC_HINTS:
-        if k in unquoted:
-            return True
-    return False
+    if has_non_ascii:
+        for k in _RO_CN_LIT:
+            if k in unquoted:
+                return True
+    return _RO_EN_LOW_RX.search(low) is not None
 
 
 def detect_bright_canvas_box_norm_from_array(
@@ -128,23 +192,31 @@ def detect_bright_canvas_box_norm_from_array(
     )
 
 
+def _decode_native_image_b64(image_base64: str) -> np.ndarray:
+    """Zero-swizzle native BGRA decode on Windows GDI+ (falls back to RGB elsewhere)."""
+    raw = base64.b64decode(image_base64, validate=True)
+    bgra = decode_image_bgra(raw)
+    return bgra if bgra is not None else decode_image_rgb(raw)
+
+
 def detect_bright_canvas_box_norm(
     image_base64: str,
     window_box_norm: tuple[int, int, int, int] | None = None,
 ) -> tuple[int, int, int, int] | None:
     """Visually locates the largest bright drawing canvas region inside a live screenshot."""
-    raw = base64.b64decode(image_base64, validate=True)
-    bgra = decode_image_bgra(raw)
-    arr = bgra if bgra is not None else decode_image_rgb(raw)
+    arr = _decode_native_image_b64(image_base64)
     return detect_bright_canvas_box_norm_from_array(arr, window_box_norm=window_box_norm)
 
 
-def measure_roi_ink_ratio(image_base64: str, box_norm: tuple[int, int, int, int]) -> float:
-    """Measures fraction of non-white (drawn ink) pixels inside a normalized ROI box."""
-    raw = base64.b64decode(image_base64, validate=True)
-    arr = decode_image_bgra(raw)
-    if arr is None:
-        arr = decode_image_rgb(raw)
+def measure_roi_ink_ratio_from_array(
+    arr: np.ndarray,
+    box_norm: tuple[int, int, int, int],
+) -> float:
+    """Measures fraction of non-white (drawn ink, `min(R,G,B) < 210`) pixels inside `box_norm`.
+
+    Uses L1/L2-cache-resident TLS-tiled AVX2 uint8-to-uint32 scanning on aligned BGRA frames
+    (bit-exact across all 16.7M RGB triplets with zero full-ROI temporary allocations).
+    """
     h, w, ch = arr.shape
     x1 = max(0, min(w - 1, int(box_norm[0] / 1000.0 * w)))
     y1 = max(0, min(h - 1, int(box_norm[1] / 1000.0 * h)))
@@ -153,9 +225,41 @@ def measure_roi_ink_ratio(image_base64: str, box_norm: tuple[int, int, int, int]
     if x2 <= x1 or y2 <= y1:
         return 0.0
     roi = arr[y1:y2, x1:x2]
+    if (
+        ch == 4
+        and roi.strides[2] == 1
+        and roi.strides[1] == 4
+        and (roi.ctypes.data & 3) == 0
+    ):
+        u32 = roi.view(np.uint32)[:, :, 0]
+        rh, rw = u32.shape
+        buf_u32, buf_b4 = _get_vb_scratch()
+        step_r = max(1, _VB_TILE_PX // max(1, rw))
+        if step_r * rw > _VB_TILE_PX:
+            step_r = 1
+        rgb_mask = _VB_RGB_MASK
+        cnt = 0
+        if rw <= _VB_TILE_PX:
+            for y0 in range(0, rh, step_r):
+                y1_t = min(rh, y0 + step_r)
+                m = (y1_t - y0) * rw
+                bu = buf_u32[:m].reshape(y1_t - y0, rw)
+                np.copyto(bu, u32[y0:y1_t])
+                lt = buf_b4[: m * 4]
+                np.less(bu.view(np.uint8).ravel(), 210, out=lt)
+                lt32 = lt.view(np.uint32)
+                lt32 &= rgb_mask
+                cnt += int(np.count_nonzero(lt32))
+            return float(cnt / (rh * rw))
     mn = np.minimum(roi[:, :, 0], roi[:, :, 1])
     np.minimum(mn, roi[:, :, 2], out=mn)
     return float(int(np.count_nonzero(mn < 210)) / mn.size)
+
+
+def measure_roi_ink_ratio(image_base64: str, box_norm: tuple[int, int, int, int]) -> float:
+    """Measures fraction of non-white (drawn ink) pixels inside a normalized ROI box."""
+    arr = _decode_native_image_b64(image_base64)
+    return measure_roi_ink_ratio_from_array(arr, box_norm)
 
 
 def _find_uia_button(uia_elements: list[UiaElementInfo], keywords: tuple[str, ...]) -> list[UiaElementInfo]:
@@ -401,16 +505,45 @@ class LocalVisualGroundingAdapter(VisionModelAdapter):
             )
 
         # 2. Explicit visual drawing goals (only when explicit draw verb present!)
-        if _DRAW_ACTION_VERB_RX.search(goal):
+        if _has_draw_verb(goal, goal_low):
             if not self._drew_strokes:
                 win_box = None
                 if uia_elements:
-                    xs = [e.bbox_norm[0] for e in uia_elements] + [e.bbox_norm[2] for e in uia_elements]
-                    ys = [e.bbox_norm[1] for e in uia_elements] + [e.bbox_norm[3] for e in uia_elements]
-                    win_box = (min(xs), min(ys), max(xs), max(ys))
+                    bx0, by0, bx1, by1 = uia_elements[0].bbox_norm
+                    min_x, min_y, max_x, max_y = bx0, by0, bx1, by1
+                    if bx1 < min_x:
+                        min_x = bx1
+                    if bx0 > max_x:
+                        max_x = bx0
+                    if by1 < min_y:
+                        min_y = by1
+                    if by0 > max_y:
+                        max_y = by0
+                    for e in uia_elements[1:]:
+                        ex0, ey0, ex1, ey1 = e.bbox_norm
+                        if ex0 < min_x:
+                            min_x = ex0
+                        if ex1 < min_x:
+                            min_x = ex1
+                        if ex0 > max_x:
+                            max_x = ex0
+                        if ex1 > max_x:
+                            max_x = ex1
+                        if ey0 < min_y:
+                            min_y = ey0
+                        if ey1 < min_y:
+                            min_y = ey1
+                        if ey0 > max_y:
+                            max_y = ey0
+                        if ey1 > max_y:
+                            max_y = ey1
+                    win_box = (min_x, min_y, max_x, max_y)
 
+                decoded_arr: np.ndarray | None = None
                 try:
-                    canvas = detect_bright_canvas_box_norm(image_base64, window_box_norm=win_box)
+                    # Single native BGRA decode reused by both canvas detection AND baseline ink ratio!
+                    decoded_arr = _decode_native_image_b64(image_base64)
+                    canvas = detect_bright_canvas_box_norm_from_array(decoded_arr, window_box_norm=win_box)
                 except Exception:
                     canvas = None
 
@@ -442,7 +575,11 @@ class LocalVisualGroundingAdapter(VisionModelAdapter):
                 shape_name, stroke_actions = shape_plan
                 self._canvas_box = canvas
                 self._shape_name = shape_name
-                self._baseline_ink = measure_roi_ink_ratio(image_base64, canvas)
+                self._baseline_ink = (
+                    measure_roi_ink_ratio_from_array(decoded_arr, canvas)
+                    if decoded_arr is not None
+                    else measure_roi_ink_ratio(image_base64, canvas)
+                )
                 self._drew_strokes = True
                 self.last_visual_evidence["shape"] = shape_name
                 self.last_visual_evidence["detected_canvas_norm"] = list(canvas)
@@ -545,11 +682,7 @@ class LocalVisualGroundingAdapter(VisionModelAdapter):
             )
 
         # 4. Generic UIA button/control click (Chinese optional whitespace & quotes supported!)
-        m = re.search(
-            r"(?:click|press|toggle|check|select|点击|按下|点一下|勾选|选中|切换|展开)\s*['\"「『]?([^'\"」』,，。]+?)['\"」』]?(?:按钮|控件|复选框|选项)?$",
-            goal.strip(),
-            flags=re.IGNORECASE,
-        )
+        m = _GENERIC_CLICK_RX.search(goal.strip())
         if m:
             target = m.group(1).strip()
             if self._clicked_target == target and history:

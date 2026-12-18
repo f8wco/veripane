@@ -10143,3 +10143,218 @@ def read_win32_input_devices() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_input_devices failed: %s", exc)
         return None
+
+
+class _MONITORINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", wintypes.RECT),
+        ("rcWork", wintypes.RECT),
+        ("dwFlags", wintypes.DWORD),
+        ("szDevice", ctypes.c_wchar * 32),
+    ]
+
+
+class _DEVMODEW_DISPLAY(ctypes.Structure):
+    _fields_ = [
+        ("dmDeviceName", ctypes.c_wchar * 32),
+        ("dmSpecVersion", wintypes.WORD),
+        ("dmDriverVersion", wintypes.WORD),
+        ("dmSize", wintypes.WORD),
+        ("dmDriverExtra", wintypes.WORD),
+        ("dmFields", wintypes.DWORD),
+        ("dmPositionX", wintypes.LONG),
+        ("dmPositionY", wintypes.LONG),
+        ("dmDisplayOrientation", wintypes.DWORD),
+        ("dmDisplayFixedOutput", wintypes.DWORD),
+        ("dmColor", ctypes.c_short),
+        ("dmDuplex", ctypes.c_short),
+        ("dmYResolution", ctypes.c_short),
+        ("dmTTOption", ctypes.c_short),
+        ("dmCollate", ctypes.c_short),
+        ("dmFormName", ctypes.c_wchar * 32),
+        ("dmLogPixels", wintypes.WORD),
+        ("dmBitsPerPel", wintypes.DWORD),
+        ("dmPelsWidth", wintypes.DWORD),
+        ("dmPelsHeight", wintypes.DWORD),
+        ("dmDisplayFlags", wintypes.DWORD),
+        ("dmDisplayFrequency", wintypes.DWORD),
+        ("dmICMMethod", wintypes.DWORD),
+        ("dmICMIntent", wintypes.DWORD),
+        ("dmMediaType", wintypes.DWORD),
+        ("dmDitherType", wintypes.DWORD),
+        ("dmReserved1", wintypes.DWORD),
+        ("dmReserved2", wintypes.DWORD),
+        ("dmPanningWidth", wintypes.DWORD),
+        ("dmPanningHeight", wintypes.DWORD),
+    ]
+
+
+_ORIENTATION_CODE_MAP: dict[int, tuple[str, int]] = {
+    0: ("landscape", 0),
+    1: ("portrait", 90),
+    2: ("landscape_flipped", 180),
+    3: ("portrait_flipped", 270),
+}
+
+
+def read_win32_screen_orientation(*, max_monitors: int = 16) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-EDID/serial Windows display refresh-rate, orientation & RDP sentinel.
+
+    Uses only Microsoft-signed `user32.dll` (`EnumDisplayMonitors` + `GetMonitorInfoW` +
+    `EnumDisplaySettingsExW` + `GetSystemMetrics`). Never queries `EnumDisplayDevicesW`
+    device IDs, EDID blocks, GPU PCI IDs, or monitor hardware serial numbers, and strips
+    raw `szDevice` names in favor of clean sequential monitor indices.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+        u32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFOEXW)]
+        u32.GetMonitorInfoW.restype = wintypes.BOOL
+        u32.EnumDisplaySettingsExW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(_DEVMODEW_DISPLAY),
+            wintypes.DWORD,
+        ]
+        u32.EnumDisplaySettingsExW.restype = wintypes.BOOL
+
+        mon_enum_proc = ctypes.WINFUNCTYPE(
+            wintypes.BOOL,
+            wintypes.HMONITOR,
+            wintypes.HDC,
+            ctypes.POINTER(wintypes.RECT),
+            wintypes.LPARAM,
+        )
+        u32.EnumDisplayMonitors.argtypes = [
+            wintypes.HDC,
+            ctypes.POINTER(wintypes.RECT),
+            mon_enum_proc,
+            wintypes.LPARAM,
+        ]
+        u32.EnumDisplayMonitors.restype = wintypes.BOOL
+
+        limit = max(1, min(32, int(max_monitors)))
+        raw_monitors: list[dict[str, Any]] = []
+        enum_current_settings = wintypes.DWORD(0xFFFFFFFF)  # ENUM_CURRENT_SETTINGS = -1
+
+        @mon_enum_proc
+        def _on_monitor(hmon: Any, _hdc: Any, _rc: Any, _lp: int) -> bool:
+            if len(raw_monitors) >= limit:
+                return False
+            mi = _MONITORINFOEXW()
+            mi.cbSize = ctypes.sizeof(_MONITORINFOEXW)
+            if not u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                return True
+            is_primary = bool(mi.dwFlags & 0x00000001)  # MONITORINFOF_PRIMARY
+            left_px = int(mi.rcMonitor.left)
+            top_px = int(mi.rcMonitor.top)
+            width_px = max(0, int(mi.rcMonitor.right) - left_px)
+            height_px = max(0, int(mi.rcMonitor.bottom) - top_px)
+            refresh_hz = 0
+            bpp = 0
+            orient_name = "portrait" if height_px > width_px else "landscape"
+            orient_deg = 90 if height_px > width_px else 0
+
+            dm = _DEVMODEW_DISPLAY()
+            dm.dmSize = ctypes.sizeof(_DEVMODEW_DISPLAY)
+            dev_name = mi.szDevice if mi.szDevice else None
+            if u32.EnumDisplaySettingsExW(dev_name, enum_current_settings, ctypes.byref(dm), 0):
+                if dm.dmPelsWidth > 0:
+                    width_px = int(dm.dmPelsWidth)
+                if dm.dmPelsHeight > 0:
+                    height_px = int(dm.dmPelsHeight)
+                refresh_hz = max(0, int(dm.dmDisplayFrequency))
+                bpp = max(0, int(dm.dmBitsPerPel))
+                orient_name, orient_deg = _ORIENTATION_CODE_MAP.get(
+                    int(dm.dmDisplayOrientation), (orient_name, orient_deg)
+                )
+
+            raw_monitors.append(
+                {
+                    "index": len(raw_monitors),
+                    "is_primary": is_primary,
+                    "left_px": left_px,
+                    "top_px": top_px,
+                    "width_px": width_px,
+                    "height_px": height_px,
+                    "refresh_hz": refresh_hz,
+                    "bits_per_pixel": bpp,
+                    "orientation": orient_name,
+                    "orientation_degrees": orient_deg,
+                }
+            )
+            return True
+
+        u32.EnumDisplayMonitors(None, None, _on_monitor, 0)
+
+        # Fallback to primary EnumDisplaySettingsExW(None, ...) if EnumDisplayMonitors returned empty
+        if not raw_monitors:
+            dm = _DEVMODEW_DISPLAY()
+            dm.dmSize = ctypes.sizeof(_DEVMODEW_DISPLAY)
+            if u32.EnumDisplaySettingsExW(None, enum_current_settings, ctypes.byref(dm), 0):
+                w0 = int(dm.dmPelsWidth)
+                h0 = int(dm.dmPelsHeight)
+                oname, odeg = _ORIENTATION_CODE_MAP.get(
+                    int(dm.dmDisplayOrientation),
+                    ("portrait" if h0 > w0 else "landscape", 90 if h0 > w0 else 0),
+                )
+                raw_monitors.append(
+                    {
+                        "index": 0,
+                        "is_primary": True,
+                        "left_px": 0,
+                        "top_px": 0,
+                        "width_px": w0,
+                        "height_px": h0,
+                        "refresh_hz": max(0, int(dm.dmDisplayFrequency)),
+                        "bits_per_pixel": max(0, int(dm.dmBitsPerPel)),
+                        "orientation": oname,
+                        "orientation_degrees": odeg,
+                    }
+                )
+
+        if not raw_monitors:
+            return None
+
+        # Put primary monitor first for deterministic index 0
+        raw_monitors.sort(key=lambda m: (0 if m["is_primary"] else 1, m["left_px"], m["top_px"]))
+        for idx, m in enumerate(raw_monitors):
+            m["index"] = idx
+
+        pri = raw_monitors[0]
+        max_hz = max(int(m["refresh_hz"]) for m in raw_monitors)
+        has_rotated = any(int(m["orientation_degrees"]) != 0 for m in raw_monitors)
+        has_portrait = any(
+            int(m["height_px"]) > int(m["width_px"]) or int(m["orientation_degrees"]) in (90, 270)
+            for m in raw_monitors
+        )
+        is_remote = bool(u32.GetSystemMetrics(0x1000))  # SM_REMOTESESSION
+        is_remote_ctrl = bool(u32.GetSystemMetrics(0x2001))  # SM_REMOTECONTROL
+        virt_w = max(0, int(u32.GetSystemMetrics(78)))  # SM_CXVIRTUALSCREEN
+        virt_h = max(0, int(u32.GetSystemMetrics(79)))  # SM_CYVIRTUALSCREEN
+
+        return {
+            "monitor_count": len(raw_monitors),
+            "primary_orientation": pri["orientation"],
+            "primary_orientation_degrees": int(pri["orientation_degrees"]),
+            "primary_width_px": int(pri["width_px"]),
+            "primary_height_px": int(pri["height_px"]),
+            "primary_refresh_hz": int(pri["refresh_hz"]),
+            "primary_bits_per_pixel": int(pri["bits_per_pixel"]),
+            "max_refresh_hz": max_hz,
+            "has_rotated_monitor": has_rotated,
+            "has_portrait_monitor": has_portrait,
+            "has_high_refresh_monitor": max_hz >= 100,
+            "is_remote_session": is_remote,
+            "is_remote_controlled": is_remote_ctrl,
+            "virtual_width_px": virt_w if virt_w > 0 else int(pri["width_px"]),
+            "virtual_height_px": virt_h if virt_h > 0 else int(pri["height_px"]),
+            "monitors": raw_monitors,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_screen_orientation failed: %s", exc)
+        return None
