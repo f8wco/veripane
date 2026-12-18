@@ -161,6 +161,16 @@ if _CLIP_U32 is not None and _CLIP_K32 is not None:
     _CLIP_U32.SetClipboardData.argtypes = [ctypes.c_uint, ctypes.c_void_p]
     _CLIP_U32.SetClipboardData.restype = ctypes.c_void_p
     _CLIP_U32.GetForegroundWindow.restype = ctypes.c_void_p
+    _CLIP_U32.SendMessageTimeoutW.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint,
+        ctypes.c_size_t,
+        ctypes.c_ssize_t,
+        ctypes.c_uint,
+        ctypes.c_uint,
+        ctypes.POINTER(ctypes.c_size_t),
+    ]
+    _CLIP_U32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
     _CLIP_U32.GetWindowThreadProcessId.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_uint32)]
     _CLIP_U32.GetWindowThreadProcessId.restype = ctypes.c_uint32
     _CLIP_K32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
@@ -555,8 +565,17 @@ class InputExecutor:
                         _send_key_vk(0x56, key_up=True)
                         _sleep_ms(3.0)
                         _send_key_vk(0xA2, key_up=True)
-                        # Brief settle so target app finishes consuming clipboard before restore
-                        _sleep_ms(25.0)
+                        # Synchronize with target window's UI thread via WM_NULL barrier so even busy
+                        # Win32 apps (e.g. msinfo32 during WMI scan) consume WM_PASTE BEFORE clipboard restore!
+                        _sleep_ms(18.0)
+                        if prev_clip is not None and prev_clip != action.text and _CLIP_U32 is not None:
+                            fg_h = _CLIP_U32.GetForegroundWindow()
+                            if fg_h:
+                                _sm_res = ctypes.c_size_t(0)
+                                _CLIP_U32.SendMessageTimeoutW(
+                                    fg_h, 0, 0, 0, 0x0002, 1500, ctypes.byref(_sm_res)
+                                )
+                                _sleep_ms(10.0)
                     finally:
                         if prev_clip is not None:
                             _clip_write_unicode(prev_clip)

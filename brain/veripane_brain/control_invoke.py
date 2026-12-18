@@ -457,3 +457,477 @@ async def execute_invoke_control(
         elapsed_ms=_ms(),
         last_uia=uia,
     )
+
+
+# ---------------------------------------------------------------------------
+# 28th Zero-Coordinate Primitive: `focus_control` (Zero-Cursor COM UIA SetFocus)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class FocusControlSpec:
+    target: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    index: int = 0
+    verify_focus: bool = True
+    fallback_click: bool = False
+    post_delay_ms: int = 0
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class FocusControlOutcome:
+    ok: bool
+    status: str  # "focused" | "already_focused" | "focused_via_click" | "dry_run" | "not_found" | "control_disabled" | "not_focusable" | "focus_not_verified" | "focus_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
+    method: str = ""
+    matched_name: str = ""
+    control_type: str = ""
+    automation_id: str = ""
+    bbox_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    before_focused: bool = False
+    after_focused: bool = False
+    changed: bool = False
+    cursor_moved: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    danger_category: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "method": self.method,
+            "matched_name": self.matched_name,
+            "control_type": self.control_type,
+            "automation_id": self.automation_id,
+            "bbox_norm": self.bbox_norm,
+            "before_focused": self.before_focused,
+            "after_focused": self.after_focused,
+            "changed": self.changed,
+            "cursor_moved": self.cursor_moved,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_focus_control_spec(raw: dict[str, Any], *, index: int = 0) -> FocusControlSpec:
+    """Strictly validates a `focus_control` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "target",
+        "control_type",
+        "automation_id",
+        "match_mode",
+        "index",
+        "verify_focus",
+        "fallback_click",
+        "post_delay_ms",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _str_field(name: str) -> str:
+        v = raw.get(name, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
+        return v.strip()
+
+    target = _str_field("target")
+    control_type = _str_field("control_type")
+    automation_id = _str_field("automation_id")
+    if not target and not control_type and not automation_id:
+        raise ValueError(
+            f"Validation failed at '{prefix}': specify at least one of 'target', 'control_type', or 'automation_id'"
+        )
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+        )
+
+    idx_val = raw.get("index", 0)
+    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
+        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
+
+    ver_f = raw.get("verify_focus", True)
+    if not isinstance(ver_f, bool):
+        raise ValueError(f"Validation failed at '{prefix}.verify_focus': boolean required")
+
+    fb_click = raw.get("fallback_click", False)
+    if not isinstance(fb_click, bool):
+        raise ValueError(f"Validation failed at '{prefix}.fallback_click': boolean required")
+
+    post_delay = raw.get("post_delay_ms", 0)
+    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
+        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
+
+    compiled_rx: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        pattern_src = target or automation_id
+        if pattern_src:
+            try:
+                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+
+    return FocusControlSpec(
+        target=target,
+        control_type=control_type,
+        automation_id=automation_id,
+        match_mode=match_mode,
+        index=int(idx_val),
+        verify_focus=ver_f,
+        fallback_click=fb_click,
+        post_delay_ms=int(post_delay),
+        compiled_regex=compiled_rx,
+    )
+
+
+def _default_native_focus(
+    hwnd: int,
+    monitor: Any,
+    spec: FocusControlSpec,
+    *,
+    dry_run: bool,
+    pre_focus_check: Callable[[dict[str, Any]], tuple[bool, str]],
+) -> dict[str, Any] | None:
+    if hwnd <= 0:
+        return None
+    try:
+        from veripane_core_py.uia import focus_com_uia_control
+
+        return focus_com_uia_control(
+            hwnd,
+            monitor,
+            target=spec.target,
+            control_type=spec.control_type,
+            automation_id=spec.automation_id,
+            match_mode=spec.match_mode,
+            compiled_regex=spec.compiled_regex,
+            index=spec.index,
+            dry_run=dry_run,
+            pre_focus_check=pre_focus_check,
+        )
+    except Exception:
+        return None
+
+
+def _focus_decision_to_outcome(
+    dec: GateDecision,
+    *,
+    elapsed_ms: float,
+    last_uia: Any = None,
+    meta: dict[str, Any] | None = None,
+) -> FocusControlOutcome:
+    is_confirm = dec.verdict == GateVerdict.REQUIRE_CONFIRMATION
+    m = meta or {}
+    return FocusControlOutcome(
+        ok=False,
+        status="confirmation_required" if is_confirm else "denied",
+        method="com_uia_set_focus",
+        matched_name=str(m.get("matched_name") or ""),
+        control_type=str(m.get("control_type") or ""),
+        automation_id=str(m.get("automation_id") or ""),
+        bbox_norm=list(m.get("bbox_norm") or [0, 0, 0, 0]),
+        cursor_moved=False,
+        error_code="confirmation_required" if is_confirm else "denied",
+        tier=dec.tier.value,
+        rule_id=dec.rule_id,
+        danger_category=dec.danger_category,
+        reason=dec.reason,
+        elapsed_ms=elapsed_ms,
+        last_uia=last_uia,
+    )
+
+
+async def execute_focus_control(
+    spec: FocusControlSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    native_focus_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> FocusControlOutcome:
+    """Moves keyboard focus to a UIA control via `SetFocus()` with zero cursor movement and full Gatekeeper audit."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return FocusControlOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP before focus_control.",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    # Hard Tier-3 block on explicitly targeting PasswordBox!
+    if spec.control_type.lower() == "passwordbox":
+        return FocusControlOutcome(
+            ok=False,
+            status="denied",
+            method="com_uia_set_focus",
+            control_type="PasswordBox",
+            error_code="tier3_password_control_blocked",
+            tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+            rule_id="tier3_password_box",
+            reason="Tier-3 hard deny: focus_control never focuses PasswordBox controls.",
+            elapsed_ms=_ms(),
+        )
+
+    uia = await ipc.request_uia(max_elements=80)
+    fg = uia.foreground if uia is not None else None
+    mon = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    pre_label = " ".join(p for p in (spec.target, spec.automation_id) if p).strip()
+    pre_dec = gatekeeper.evaluate(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        screen_uia=uia.elements if uia is not None else None,
+        target_text=pre_label,
+        session_id=session_id,
+    )
+    if pre_dec.verdict != GateVerdict.ALLOW:
+        return _focus_decision_to_outcome(pre_dec, elapsed_ms=_ms(), last_uia=uia)
+
+    blocked_decision: dict[str, Any] = {}
+
+    def _post_match_audit(meta: dict[str, Any]) -> tuple[bool, str]:
+        if is_emergency_stopped():
+            blocked_decision["estop"] = True
+            return (False, "Blocked by EMERGENCY_STOP right before COM UIA SetFocus().")
+        matched_name = str(meta.get("matched_name") or "")
+        matched_aid = str(meta.get("automation_id") or "")
+        matched_ct = str(meta.get("control_type") or "")
+        if matched_ct.lower() == "passwordbox":
+            blocked_decision["pwd"] = meta
+            return (False, "Tier-3 hard deny: matched control is a PasswordBox.")
+        bbox = list(meta.get("bbox_norm") or [0, 0, 0, 0])
+        cx, cy = (500, 500)
+        if len(bbox) == 4 and bbox[2] > bbox[0] and bbox[3] > bbox[1]:
+            cx = max(0, min(1000, (int(bbox[0]) + int(bbox[2])) // 2))
+            cy = max(0, min(1000, (int(bbox[1]) + int(bbox[3])) // 2))
+        real_label = " ".join(p for p in (matched_name, matched_aid) if p).strip()
+        synth_el = UiaElementInfo(
+            name=matched_name,
+            control_type=matched_ct or "Edit",
+            automation_id=matched_aid,
+            bbox_norm=(bbox[0], bbox[1], bbox[2], bbox[3]) if len(bbox) == 4 else (0, 0, 0, 0),
+            bbox_px=(0, 0, 0, 0),
+            is_enabled=bool(meta.get("is_enabled", True)),
+        )
+        post_dec = gatekeeper.evaluate(
+            action=ClickAction(x=cx, y=cy),
+            foreground=fg,
+            matched_uia=synth_el,
+            screen_uia=uia.elements if uia is not None else None,
+            target_text=real_label,
+            session_id=session_id,
+        )
+        if post_dec.verdict != GateVerdict.ALLOW:
+            blocked_decision["decision"] = post_dec
+            blocked_decision["meta"] = meta
+            return (False, post_dec.reason)
+        return (True, "")
+
+    hwnd = int(fg.hwnd) if fg is not None and int(fg.hwnd) > 0 else 0
+    focuser = native_focus_fn or _default_native_focus
+    native_res = await asyncio.to_thread(
+        focuser,
+        hwnd,
+        mon,
+        spec,
+        dry_run=not is_live,
+        pre_focus_check=_post_match_audit,
+    )
+
+    if blocked_decision.get("estop"):
+        return FocusControlOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked by EMERGENCY_STOP right before COM UIA SetFocus().",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+            last_uia=uia,
+        )
+    if "pwd" in blocked_decision:
+        pm = blocked_decision["pwd"]
+        return FocusControlOutcome(
+            ok=False,
+            status="denied",
+            method="com_uia_set_focus",
+            matched_name=str(pm.get("matched_name") or ""),
+            control_type="PasswordBox",
+            automation_id=str(pm.get("automation_id") or ""),
+            error_code="tier3_password_control_blocked",
+            tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+            rule_id="tier3_password_box",
+            reason="Tier-3 hard deny: matched control is a PasswordBox.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+    if "decision" in blocked_decision:
+        return _focus_decision_to_outcome(
+            blocked_decision["decision"],
+            elapsed_ms=_ms(),
+            last_uia=uia,
+            meta=blocked_decision.get("meta"),
+        )
+
+    if native_res is None:
+        return FocusControlOutcome(
+            ok=False,
+            status="not_found",
+            method="com_uia_set_focus",
+            error_code="control_not_found",
+            reason=f"No UIA control matched target={spec.target!r}, control_type={spec.control_type!r}, automation_id={spec.automation_id!r}.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    st = str(native_res.get("status") or "")
+    matched_name = str(native_res.get("matched_name") or "")
+    ct_name = str(native_res.get("control_type") or "")
+    aid = str(native_res.get("automation_id") or "")
+    bbox = list(native_res.get("bbox_norm") or [0, 0, 0, 0])
+    before_f = bool(native_res.get("before_focused", False))
+    after_f = bool(native_res.get("after_focused", False))
+    changed = bool(native_res.get("changed", False))
+
+    need_fallback = (
+        spec.fallback_click
+        and (st in ("not_focusable", "focus_failed") or (st == "focused" and spec.verify_focus and not after_f))
+        and len(bbox) == 4
+        and bbox[2] > bbox[0]
+        and bbox[3] > bbox[1]
+    )
+    if need_fallback:
+        cx = max(0, min(1000, (int(bbox[0]) + int(bbox[2])) // 2))
+        cy = max(0, min(1000, (int(bbox[1]) + int(bbox[3])) // 2))
+        if not is_live:
+            return FocusControlOutcome(
+                ok=True,
+                status="dry_run",
+                method="fallback_click",
+                matched_name=matched_name,
+                control_type=ct_name,
+                automation_id=aid,
+                bbox_norm=bbox,
+                before_focused=before_f,
+                after_focused=after_f,
+                changed=False,
+                cursor_moved=False,
+                reason=f"[DRY-RUN] Would fallback-click to focus {matched_name or aid!r} at ({cx}, {cy}).",
+                elapsed_ms=_ms(),
+                last_uia=uia,
+            )
+        click_res = await ipc.execute_action(ClickAction(x=cx, y=cy, button="left", clicks=1))
+        if getattr(click_res, "blocked_by_emergency_stop", False):
+            return FocusControlOutcome(
+                ok=False,
+                status="blocked_by_emergency_stop",
+                method="fallback_click",
+                matched_name=matched_name,
+                control_type=ct_name,
+                automation_id=aid,
+                bbox_norm=bbox,
+                cursor_moved=True,
+                error_code="emergency_stop_active",
+                reason="Blocked by EMERGENCY_STOP during focus_control fallback_click.",
+                elapsed_ms=_ms(),
+                blocked_by_emergency_stop=True,
+                last_uia=uia,
+            )
+        if not getattr(click_res, "ok", False):
+            return FocusControlOutcome(
+                ok=False,
+                status="focus_failed",
+                method="fallback_click",
+                matched_name=matched_name,
+                control_type=ct_name,
+                automation_id=aid,
+                bbox_norm=bbox,
+                cursor_moved=True,
+                error_code="fallback_click_failed",
+                reason=str(getattr(click_res, "message", "Fallback click failed")),
+                elapsed_ms=_ms(),
+                last_uia=uia,
+            )
+        if spec.post_delay_ms > 0:
+            await asyncio.sleep(spec.post_delay_ms / 1000.0)
+        return FocusControlOutcome(
+            ok=True,
+            status="focused_via_click",
+            method="fallback_click",
+            matched_name=matched_name,
+            control_type=ct_name,
+            automation_id=aid,
+            bbox_norm=bbox,
+            before_focused=before_f,
+            after_focused=True,
+            changed=True,
+            cursor_moved=True,
+            reason=f"Focused {matched_name or aid!r} ({ct_name}) via fallback_click at ({cx}, {cy}).",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    if st == "focused" and is_live and spec.verify_focus and not after_f:
+        return FocusControlOutcome(
+            ok=False,
+            status="focus_not_verified",
+            method="com_uia_set_focus",
+            matched_name=matched_name,
+            control_type=ct_name,
+            automation_id=aid,
+            bbox_norm=bbox,
+            before_focused=before_f,
+            after_focused=False,
+            changed=False,
+            cursor_moved=False,
+            error_code="focus_not_verified",
+            reason=f"SetFocus() returned S_OK on {matched_name or aid!r} ({ct_name}) but CurrentHasKeyboardFocus remained False.",
+            elapsed_ms=_ms(),
+            last_uia=uia,
+        )
+
+    ok_native = bool(native_res.get("ok"))
+    if ok_native and is_live and spec.post_delay_ms > 0:
+        await asyncio.sleep(spec.post_delay_ms / 1000.0)
+
+    return FocusControlOutcome(
+        ok=ok_native,
+        status=st or ("focused" if ok_native else "focus_failed"),
+        method=str(native_res.get("method") or "com_uia_set_focus"),
+        matched_name=matched_name,
+        control_type=ct_name,
+        automation_id=aid,
+        bbox_norm=bbox,
+        before_focused=before_f,
+        after_focused=after_f,
+        changed=changed,
+        cursor_moved=bool(native_res.get("cursor_moved", False)),
+        error_code="" if ok_native else (st or "focus_failed"),
+        reason=str(native_res.get("reason") or ""),
+        elapsed_ms=_ms(),
+        last_uia=uia,
+    )

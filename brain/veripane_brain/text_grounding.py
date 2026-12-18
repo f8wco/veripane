@@ -48,6 +48,9 @@ _INTERACTIVE_UIA = frozenset(
 
 
 _INPUT_UIA_TYPES = frozenset({"Edit", "ComboBox", "Document", "Spinner"})
+_DIRECT_FALLBACK_UIA_TYPES = _INTERACTIVE_UIA | frozenset({"Custom", "Group", "Pane"})
+_TOGGLE_UIA_TYPES = frozenset({"CheckBox", "RadioButton"})
+_TOGGLE_STATES_KNOWN = frozenset({"on", "off", "indeterminate"})
 
 
 @dataclass(frozen=True)
@@ -434,19 +437,22 @@ def _matches_text(
     if match_mode == "exact":
         if low_c == low_t:
             return (True, True)
-        cc = "".join(low_c.split())
-        ct = "".join(low_t.split())
-        if len(ct) >= 2 and cc == ct:
-            return (True, False)
+        if " " in low_c or " " in low_t or "\t" in low_c or "\t" in low_t:
+            ct = low_t.replace(" ", "") if ("\t" not in low_t and "\n" not in low_t) else "".join(low_t.split())
+            if len(ct) >= 2 and len(low_c) >= len(ct):
+                cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                if cc == ct:
+                    return (True, False)
         return (False, False)
     if low_t in low_c:
         return (True, low_c == low_t)
     # Real-world OCR kerning resilience (e.g. zh-Hans-CN WinRT OCR reading 'DRAG ITEM' as 'D RAG ITEM')
-    ct = "".join(low_t.split())
-    if len(ct) >= 4:
-        cc = "".join(low_c.split())
-        if ct in cc:
-            return (True, False)
+    if " " in low_c or " " in low_t or "\t" in low_c or "\t" in low_t:
+        ct = low_t.replace(" ", "") if ("\t" not in low_t and "\n" not in low_t) else "".join(low_t.split())
+        if len(ct) >= 4 and len(low_c) >= len(ct):
+            cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+            if ct in cc:
+                return (True, False)
     return (False, False)
 
 
@@ -764,50 +770,125 @@ def select_best_input_uia_match(
       2. Enabled input adjacent (right-of or below) to a matching `Text`/`Custom` label.
       3. Direct fallback matching enabled interactive control (e.g. custom search box).
     """
+    if not elements:
+        return (None, "", "", 0)
+
+    mode = spec.match_mode
+    rx = spec.compiled_regex
+    low_t = spec.target.lower()
+    ct = low_t.replace(" ", "") if ("\t" not in low_t and "\n" not in low_t and "\r" not in low_t) else "".join(low_t.split())
+    ct_len = len(ct)
+    has_space_t = ct != low_t
+    do_compact = ct_len >= 4
+    input_types = _INPUT_UIA_TYPES
+    fallback_types = _DIRECT_FALLBACK_UIA_TYPES
+
     # Map box_key -> best (prio, y, x, target_elem, strategy, label_text) so direct_input
     # always wins over adjacent_input when both resolve to the exact same Edit control!
     best_by_box: dict[tuple[int, int, int, int], tuple[int, int, int, UiaElementInfo, str, str]] = {}
 
-    def _offer(
-        box_key: tuple[int, int, int, int],
-        entry: tuple[int, int, int, UiaElementInfo, str, str],
-    ) -> None:
-        prev = best_by_box.get(box_key)
-        if prev is None or entry[0] < prev[0]:
-            best_by_box[box_key] = entry
+    if mode == "contains":
+        for el in elements:
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
+            ok = False
+            is_exact = False
+            nm = el.name
+            matched_label = nm or ""
+            if nm:
+                low_c = nm.strip().lower()
+                if low_c:
+                    if low_t in low_c:
+                        ok = True
+                        is_exact = low_c == low_t
+                    elif do_compact and len(low_c) >= ct_len and (has_space_t or " " in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                        if ct in cc:
+                            ok = True
+            if not ok:
+                aid = el.automation_id
+                if aid:
+                    low_a = aid.strip().lower()
+                    if low_a:
+                        if low_t in low_a:
+                            ok = True
+                            is_exact = low_a == low_t
+                            matched_label = nm or aid
+                        elif do_compact and len(low_a) >= ct_len and (has_space_t or " " in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                ok = True
+                                matched_label = nm or aid
+            if not ok:
+                continue
 
-    for el in elements:
-        x1, y1, x2, y2 = el.bbox_norm
-        if (x2 - x1) < 2 or (y2 - y1) < 2:
-            continue
-        ok, is_exact = _matches_text(el.name or "", spec.target, spec.match_mode, spec.compiled_regex)
-        matched_label = el.name or ""
-        if not ok and el.automation_id:
-            ok, is_exact = _matches_text(el.automation_id, spec.target, spec.match_mode, spec.compiled_regex)
-            matched_label = el.name or el.automation_id
-        if not ok:
-            continue
-
-        if el.is_enabled and el.control_type in _INPUT_UIA_TYPES:
-            prio = 0 if is_exact else 1
-            box_key = (int(x1), int(y1), int(x2), int(y2))
-            _offer(box_key, (prio, int(y1), int(x1), el, "direct_input", matched_label))
-        else:
-            adj = _find_adjacent_input_control((int(x1), int(y1), int(x2), int(y2)), elements, exclude_elem=el)
-            if adj is not None:
-                prio = 2 if is_exact else 3
-                ax1, ay1, ax2, ay2 = adj.bbox_norm
-                box_key = (int(ax1), int(ay1), int(ax2), int(ay2))
-                _offer(box_key, (prio, int(ay1), int(ax1), adj, "adjacent_input", matched_label))
-            elif el.is_enabled and el.control_type in (_INTERACTIVE_UIA | {"Custom", "Group", "Pane"}):
-                prio = 4 if is_exact else 5
+            if el.is_enabled and el.control_type in input_types:
+                prio = 0 if is_exact else 1
                 box_key = (int(x1), int(y1), int(x2), int(y2))
-                _offer(box_key, (prio, int(y1), int(x1), el, "direct_fallback", matched_label))
+                prev = best_by_box.get(box_key)
+                if prev is None or prio < prev[0]:
+                    best_by_box[box_key] = (prio, int(y1), int(x1), el, "direct_input", matched_label)
+            else:
+                adj = _find_adjacent_input_control((int(x1), int(y1), int(x2), int(y2)), elements, exclude_elem=el)
+                if adj is not None:
+                    prio = 2 if is_exact else 3
+                    ax1, ay1, ax2, ay2 = adj.bbox_norm
+                    box_key = (int(ax1), int(ay1), int(ax2), int(ay2))
+                    prev = best_by_box.get(box_key)
+                    if prev is None or prio < prev[0]:
+                        best_by_box[box_key] = (prio, int(ay1), int(ax1), adj, "adjacent_input", matched_label)
+                elif el.is_enabled and el.control_type in fallback_types:
+                    prio = 4 if is_exact else 5
+                    box_key = (int(x1), int(y1), int(x2), int(y2))
+                    prev = best_by_box.get(box_key)
+                    if prev is None or prio < prev[0]:
+                        best_by_box[box_key] = (prio, int(y1), int(x1), el, "direct_fallback", matched_label)
+    else:
+        for el in elements:
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
+            ok = False
+            is_exact = False
+            nm = el.name
+            matched_label = nm or ""
+            if nm:
+                ok, is_exact = _matches_precomputed(nm, mode, low_t, ct, ct_len, has_space_t, rx)
+            if not ok and el.automation_id:
+                ok, is_exact = _matches_precomputed(el.automation_id, mode, low_t, ct, ct_len, has_space_t, rx)
+                if ok:
+                    matched_label = nm or el.automation_id
+            if not ok:
+                continue
 
-    candidates = list(best_by_box.values())
-    if not candidates:
+            if el.is_enabled and el.control_type in input_types:
+                prio = 0 if is_exact else 1
+                box_key = (int(x1), int(y1), int(x2), int(y2))
+                prev = best_by_box.get(box_key)
+                if prev is None or prio < prev[0]:
+                    best_by_box[box_key] = (prio, int(y1), int(x1), el, "direct_input", matched_label)
+            else:
+                adj = _find_adjacent_input_control((int(x1), int(y1), int(x2), int(y2)), elements, exclude_elem=el)
+                if adj is not None:
+                    prio = 2 if is_exact else 3
+                    ax1, ay1, ax2, ay2 = adj.bbox_norm
+                    box_key = (int(ax1), int(ay1), int(ax2), int(ay2))
+                    prev = best_by_box.get(box_key)
+                    if prev is None or prio < prev[0]:
+                        best_by_box[box_key] = (prio, int(ay1), int(ax1), adj, "adjacent_input", matched_label)
+                elif el.is_enabled and el.control_type in fallback_types:
+                    prio = 4 if is_exact else 5
+                    box_key = (int(x1), int(y1), int(x2), int(y2))
+                    prev = best_by_box.get(box_key)
+                    if prev is None or prio < prev[0]:
+                        best_by_box[box_key] = (prio, int(y1), int(x1), el, "direct_fallback", matched_label)
+
+    if not best_by_box:
         return (None, "", "", 0)
-    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    candidates = list(best_by_box.values())
+    if len(candidates) > 1:
+        candidates.sort(key=lambda item: (item[0], item[1], item[2]))
     if spec.index >= len(candidates):
         return (None, "", "", len(candidates))
     _, _, _, chosen, strategy, label_text = candidates[spec.index]
@@ -1831,33 +1912,91 @@ def select_best_toggle_uia_match(
     elements: list[UiaElementInfo], spec: SetToggleSpec
 ) -> tuple[UiaElementInfo | None, int]:
     """Ranks toggleable UIA controls (`CheckBox`, `RadioButton`, toggle `Button`) matching `spec`."""
+    if not elements:
+        return (None, 0)
+    mode = spec.match_mode
+    rx = spec.compiled_regex
+    low_t = spec.target.lower()
+    ct = low_t.replace(" ", "") if ("\t" not in low_t and "\n" not in low_t and "\r" not in low_t) else "".join(low_t.split())
+    ct_len = len(ct)
+    has_space_t = ct != low_t
+    do_compact = ct_len >= 4
+    toggle_types = _TOGGLE_UIA_TYPES
+    known_states = _TOGGLE_STATES_KNOWN
+
     matches: list[tuple[int, int, int, UiaElementInfo]] = []
-    for el in elements:
-        x1, y1, x2, y2 = el.bbox_norm
-        if (x2 - x1) < 2 or (y2 - y1) < 2:
-            continue
-        ok, is_exact = _matches_text(el.name or "", spec.target, spec.match_mode, spec.compiled_regex)
-        if not ok and el.automation_id:
-            ok, is_exact = _matches_text(el.automation_id, spec.target, spec.match_mode, spec.compiled_regex)
-        if not ok:
-            continue
-        has_state = getattr(el, "toggle_state", None) in ("on", "off", "indeterminate")
-        is_toggle_type = el.control_type in ("CheckBox", "RadioButton")
-        if has_state and is_toggle_type and is_exact:
-            prio = 0
-        elif has_state and is_toggle_type:
-            prio = 1
-        elif has_state:
-            prio = 2
-        elif is_toggle_type:
-            prio = 3
-        else:
-            prio = 4
-        matches.append((prio, int(y1), int(x1), el))
+    if mode == "contains":
+        for el in elements:
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
+            ok = False
+            is_exact = False
+            nm = el.name
+            if nm:
+                low_c = nm.strip().lower()
+                if low_c:
+                    if low_t in low_c:
+                        ok = True
+                        is_exact = low_c == low_t
+                    elif do_compact and len(low_c) >= ct_len and (has_space_t or " " in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                        if ct in cc:
+                            ok = True
+            if not ok:
+                aid = el.automation_id
+                if aid:
+                    low_a = aid.strip().lower()
+                    if low_a:
+                        if low_t in low_a:
+                            ok = True
+                            is_exact = low_a == low_t
+                        elif do_compact and len(low_a) >= ct_len and (has_space_t or " " in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                ok = True
+            if not ok:
+                continue
+            has_state = el.toggle_state in known_states
+            is_toggle_type = el.control_type in toggle_types
+            if has_state and is_toggle_type:
+                prio = 0 if is_exact else 1
+            elif has_state:
+                prio = 2
+            elif is_toggle_type:
+                prio = 3
+            else:
+                prio = 4
+            matches.append((prio, int(y1), int(x1), el))
+    else:
+        for el in elements:
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
+            ok = False
+            is_exact = False
+            if el.name:
+                ok, is_exact = _matches_precomputed(el.name, mode, low_t, ct, ct_len, has_space_t, rx)
+            if not ok and el.automation_id:
+                ok, is_exact = _matches_precomputed(el.automation_id, mode, low_t, ct, ct_len, has_space_t, rx)
+            if not ok:
+                continue
+            has_state = el.toggle_state in known_states
+            is_toggle_type = el.control_type in toggle_types
+            if has_state and is_toggle_type:
+                prio = 0 if is_exact else 1
+            elif has_state:
+                prio = 2
+            elif is_toggle_type:
+                prio = 3
+            else:
+                prio = 4
+            matches.append((prio, int(y1), int(x1), el))
 
     if not matches:
         return (None, 0)
-    matches.sort(key=lambda item: (item[0], item[1], item[2]))
+    if len(matches) > 1:
+        matches.sort(key=lambda item: (item[0], item[1], item[2]))
     if spec.index >= len(matches):
         return (None, len(matches))
     return (matches[spec.index][3], len(matches))
@@ -2205,48 +2344,124 @@ def select_best_combobox_uia_match(
     elements: list[UiaElementInfo], spec: SelectOptionSpec
 ) -> tuple[UiaElementInfo | None, int]:
     """Finds the best enabled ComboBox (direct name/aid match OR ComboBox immediately right of a matching label)."""
+    if not elements:
+        return (None, 0)
+
+    mode = spec.match_mode
+    rx = spec.compiled_target_regex
+    low_t = spec.target.lower()
+    ct = low_t.replace(" ", "") if ("\t" not in low_t and "\n" not in low_t and "\r" not in low_t) else "".join(low_t.split())
+    ct_len = len(ct)
+    has_space_t = ct != low_t
+    do_compact = ct_len >= 4
+
     direct: list[tuple[int, int, int, UiaElementInfo]] = []
-    for el in elements:
-        x1, y1, x2, y2 = el.bbox_norm
-        if (x2 - x1) < 2 or (y2 - y1) < 2:
-            continue
-        is_combo = el.control_type == "ComboBox"
-        if not is_combo:
-            continue
-        cand_name = (el.name or "").strip()
-        cand_aid = (el.automation_id or "").strip()
-        matched_name = _matches_text(cand_name, spec.target, spec.match_mode, spec.compiled_target_regex)[0]
-        matched_aid = _matches_text(cand_aid, spec.target, spec.match_mode, spec.compiled_target_regex)[0]
-        if not (matched_name or matched_aid):
-            continue
-        exact_rank = 0 if (cand_name.lower() == spec.target.lower()) else 1
-        en_rank = 0 if el.is_enabled else 1
-        direct.append((en_rank, exact_rank, y1 * 1000 + x1, el))
+    combos: list[UiaElementInfo] = []
+
+    if mode == "contains":
+        for el in elements:
+            if el.control_type != "ComboBox":
+                continue
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
+            combos.append(el)
+            ok = False
+            exact_name = False
+            nm = el.name
+            if nm:
+                low_c = nm.strip().lower()
+                if low_c:
+                    if low_t in low_c:
+                        ok = True
+                        exact_name = low_c == low_t
+                    elif do_compact and len(low_c) >= ct_len and (has_space_t or " " in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                        if ct in cc:
+                            ok = True
+            if not ok:
+                aid = el.automation_id
+                if aid:
+                    low_a = aid.strip().lower()
+                    if low_a:
+                        if low_t in low_a:
+                            ok = True
+                        elif do_compact and len(low_a) >= ct_len and (has_space_t or " " in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                ok = True
+            if not ok:
+                continue
+            direct.append((0 if el.is_enabled else 1, 0 if exact_name else 1, y1 * 1000 + x1, el))
+    else:
+        for el in elements:
+            if el.control_type != "ComboBox":
+                continue
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
+            combos.append(el)
+            nm = el.name
+            ok = False
+            if nm:
+                ok = _matches_precomputed(nm, mode, low_t, ct, ct_len, has_space_t, rx)[0]
+            if not ok and el.automation_id:
+                ok = _matches_precomputed(el.automation_id, mode, low_t, ct, ct_len, has_space_t, rx)[0]
+            if not ok:
+                continue
+            exact_rank = 0 if ((nm or "").strip().lower() == low_t) else 1
+            direct.append((0 if el.is_enabled else 1, exact_rank, y1 * 1000 + x1, el))
 
     if direct:
-        direct.sort(key=lambda item: (item[0], item[1], item[2]))
+        if len(direct) > 1:
+            direct.sort(key=lambda item: (item[0], item[1], item[2]))
         chosen = direct[min(spec.index, len(direct) - 1)][3]
         return (chosen, len(direct))
 
-    # Fallback: ComboBox adjacent to a matching Text label
-    combos = [e for e in elements if e.control_type == "ComboBox" and (e.bbox_norm[2] - e.bbox_norm[0]) >= 2]
+    # Fallback: ComboBox adjacent to a matching Text label (reuses `combos` collected above!)
     if combos:
         adjacent: list[tuple[int, int, UiaElementInfo]] = []
-        for lbl in elements:
-            if lbl.control_type == "ComboBox":
-                continue
-            if not _matches_text((lbl.name or "").strip(), spec.target, spec.match_mode, spec.compiled_target_regex)[0]:
-                continue
-            lx1, ly1, lx2, ly2 = lbl.bbox_norm
-            lcy = (ly1 + ly2) // 2
-            for cb in combos:
-                cx1, cy1, cx2, cy2 = cb.bbox_norm
-                ccy = (cy1 + cy2) // 2
-                if abs(ccy - lcy) <= 45 and cx1 >= lx1 - 10:
-                    dist = max(0, cx1 - lx2) + abs(ccy - lcy) * 2
-                    adjacent.append((0 if cb.is_enabled else 1, dist, cb))
+        if mode == "contains":
+            for lbl in elements:
+                if lbl.control_type == "ComboBox":
+                    continue
+                nm = lbl.name
+                if not nm:
+                    continue
+                low_c = nm.strip().lower()
+                if not low_c:
+                    continue
+                if low_t not in low_c:
+                    if not (do_compact and len(low_c) >= ct_len and (has_space_t or " " in low_c)):
+                        continue
+                    cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                    if ct not in cc:
+                        continue
+                lx1, ly1, lx2, ly2 = lbl.bbox_norm
+                lcy = (ly1 + ly2) // 2
+                for cb in combos:
+                    cx1, cy1, cx2, cy2 = cb.bbox_norm
+                    ccy = (cy1 + cy2) // 2
+                    if abs(ccy - lcy) <= 45 and cx1 >= lx1 - 10:
+                        dist = max(0, cx1 - lx2) + abs(ccy - lcy) * 2
+                        adjacent.append((0 if cb.is_enabled else 1, dist, cb))
+        else:
+            for lbl in elements:
+                if lbl.control_type == "ComboBox" or not lbl.name:
+                    continue
+                if not _matches_precomputed(lbl.name, mode, low_t, ct, ct_len, has_space_t, rx)[0]:
+                    continue
+                lx1, ly1, lx2, ly2 = lbl.bbox_norm
+                lcy = (ly1 + ly2) // 2
+                for cb in combos:
+                    cx1, cy1, cx2, cy2 = cb.bbox_norm
+                    ccy = (cy1 + cy2) // 2
+                    if abs(ccy - lcy) <= 45 and cx1 >= lx1 - 10:
+                        dist = max(0, cx1 - lx2) + abs(ccy - lcy) * 2
+                        adjacent.append((0 if cb.is_enabled else 1, dist, cb))
         if adjacent:
-            adjacent.sort(key=lambda item: (item[0], item[1]))
+            if len(adjacent) > 1:
+                adjacent.sort(key=lambda item: (item[0], item[1]))
             chosen = adjacent[min(spec.index, len(adjacent) - 1)][2]
             return (chosen, len(adjacent))
 

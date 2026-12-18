@@ -115,11 +115,14 @@ _VT_WALKER_FIRST_CHILD = 4
 _VT_WALKER_NEXT_SIBLING = 6
 _VT_WALKER_FIRST_CHILD_BUILD_CACHE = 10
 _VT_WALKER_NEXT_SIBLING_BUILD_CACHE = 12
+_VT_ELEM_SET_FOCUS = 3
 _VT_ELEM_FIND_ALL_BUILD_CACHE = 8
 _VT_ELEM_BUILD_UPDATED_CACHE = 9
 _VT_ELEM_GET_CACHED_CHILDREN = 19
 _VT_ELEM_CURRENT_CONTROL_TYPE = 21
 _VT_ELEM_CURRENT_NAME = 23
+_VT_ELEM_CURRENT_HAS_KEYBOARD_FOCUS = 26
+_VT_ELEM_CURRENT_IS_KEYBOARD_FOCUSABLE = 27
 _VT_ELEM_CURRENT_IS_ENABLED = 28
 _VT_ELEM_CURRENT_AUTOMATION_ID = 29
 _VT_ELEM_CURRENT_IS_OFFSCREEN = 38
@@ -2296,6 +2299,286 @@ def invoke_com_uia_control(
         }
     except Exception as exc:
         logger.debug("invoke_com_uia_control failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
+def focus_com_uia_control(
+    hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    target: str = "",
+    control_type: str = "",
+    automation_id: str = "",
+    match_mode: str = "contains",
+    compiled_regex: Any = None,
+    index: int = 0,
+    dry_run: bool = False,
+    max_scan: int = 260,
+    pre_focus_check: Any = None,
+) -> dict[str, Any] | None:
+    """Moves keyboard focus directly to a Windows UIA control via `IUIAutomationElement::SetFocus()` (slot 3).
+
+    Zero screenshots and ZERO physical mouse movement (`cursor_moved == False`).
+    Idempotently checks `CurrentHasKeyboardFocus` (slot 26) before and after `SetFocus()`, and
+    always calls `pre_focus_check(meta)` on the REAL matched control BEFORE mutating keyboard focus.
+    """
+    if not IS_WINDOWS or int(hwnd) <= 0 or oleaut32 is None:
+        return None
+    ctx = _get_thread_uia()
+    if not ctx.ready or ctx._fn_elem_from_hwnd_cache is None:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p, limit: int = 240) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:limit]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    def _match_str(cand: str, needle: str) -> tuple[bool, bool]:
+        if not needle:
+            return (True, False)
+        c = cand.strip()
+        if not c:
+            return (False, False)
+        if match_mode == "regex":
+            ok = bool(compiled_regex is not None and compiled_regex.search(c))
+            return (ok, ok and c.lower() == needle.lower())
+        cl = c.lower()
+        nl = needle.lower()
+        if match_mode == "exact":
+            return (cl == nl, cl == nl)
+        return (nl in cl, cl == nl)
+
+    try:
+        root = ctypes.c_void_p()
+        if (
+            ctx._fn_elem_from_hwnd_cache(ctx.uia, int(hwnd), ctx.cache_root_ch, ctypes.byref(root)) < 0
+            or not root.value
+        ):
+            return None
+        ctx._bind_elem_fns(root)
+        to_release.append(root)
+
+        fn_find_all = _bind_vfn(
+            root, 6, ctypes.c_long, [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        )
+
+        cond_use = ctx.cond
+        ct_filter = control_type.strip().lower()
+        if ct_filter:
+            ct_id = _CONTROL_TYPE_ID_BY_LOWER.get(ct_filter)
+            if ct_id is None:
+                return None
+            fn_cpc = _bind_vfn(ctx.uia, 23, ctypes.c_long, [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)])
+            var = _COM_VARIANT()
+            var.vt = 3  # VT_I4
+            var.lVal = ct_id
+            cond_ct = ctypes.c_void_p()
+            if fn_cpc(ctx.uia, _UIA_PROP_CONTROL_TYPE, var, ctypes.byref(cond_ct)) < 0 or not cond_ct.value:
+                return None
+            to_release.append(cond_ct)
+            cond_use = cond_ct
+
+        arr = ctypes.c_void_p()
+        if fn_find_all(root, _TREE_SCOPE_DESCENDANTS, cond_use, ctypes.byref(arr)) < 0 or not arr.value:
+            return None
+        to_release.append(arr)
+
+        fn_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+        fn_get = _bind_vfn(arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)])
+        ln = ctypes.c_int(0)
+        if fn_len(arr, ctypes.byref(ln)) < 0 or ln.value <= 0:
+            return None
+
+        # (rank_tuple, el, nm, aid, ct_name, is_focusable)
+        ranked: list[tuple[tuple[int, int, int, int], ctypes.c_void_p, str, str, str, bool]] = []
+        scan_lim = min(int(ln.value), max_scan)
+        aid_filter = automation_id.strip()
+        tgt_filter = target.strip()
+
+        for i in range(scan_lim):
+            el = ctypes.c_void_p()
+            if fn_get(arr, i, ctypes.byref(el)) < 0 or not el.value:
+                continue
+            to_release.append(el)
+            fn_ct = _bind_vfn(el, _VT_ELEM_CURRENT_CONTROL_TYPE, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+            fn_nm = _bind_vfn(el, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            fn_aid = _bind_vfn(el, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+            ct_v = ctypes.c_int(0)
+            fn_ct(el, ctypes.byref(ct_v))
+            ct_name = _UIA_CONTROL_TYPES.get(int(ct_v.value), "Unknown")
+            nm = _read_cur_bstr(fn_nm, el, 200)
+            aid = _read_cur_bstr(fn_aid, el, 120)
+
+            exact_hit = False
+            if aid_filter:
+                ok_a, ex_a = _match_str(aid, aid_filter)
+                if not ok_a:
+                    continue
+                exact_hit = exact_hit or ex_a
+            if tgt_filter:
+                ok_n, ex_n = _match_str(nm, tgt_filter)
+                ok_a2, ex_a2 = _match_str(aid, tgt_filter)
+                if not (ok_n or ok_a2):
+                    continue
+                exact_hit = exact_hit or ex_n or ex_a2
+
+            fn_fk = _bind_vfn(el, _VT_ELEM_CURRENT_IS_KEYBOARD_FOCUSABLE, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+            fn_off = _bind_vfn(el, _VT_ELEM_CURRENT_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+            fk_v = wintypes.BOOL(0)
+            off_v = wintypes.BOOL(0)
+            fn_fk(el, ctypes.byref(fk_v))
+            fn_off(el, ctypes.byref(off_v))
+            is_fk = bool(fk_v.value)
+            rank = (
+                0 if exact_hit else 1,
+                0 if is_fk else 1,
+                0 if not off_v.value else 1,
+                i,
+            )
+            ranked.append((rank, el, nm, aid, ct_name, is_fk))
+
+        if not ranked or index >= len(ranked):
+            return None
+
+        ranked.sort(key=lambda item: item[0])
+        _, el, nm, aid, ct_name, is_fk = ranked[index]
+
+        fn_en = _bind_vfn(el, _VT_ELEM_CURRENT_IS_ENABLED, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_has_f = _bind_vfn(el, _VT_ELEM_CURRENT_HAS_KEYBOARD_FOCUS, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_rc = _bind_vfn(el, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)])
+
+        en_v = wintypes.BOOL(1)
+        hf0 = wintypes.BOOL(0)
+        rc = RECT()
+        fn_en(el, ctypes.byref(en_v))
+        fn_has_f(el, ctypes.byref(hf0))
+        is_enabled = bool(en_v.value)
+        before_focused = bool(hf0.value)
+
+        has_rc = (
+            monitor is not None
+            and fn_rc(el, ctypes.byref(rc)) >= 0
+            and (rc.right > rc.left)
+            and (rc.bottom > rc.top)
+        )
+        if has_rc and monitor is not None:
+            x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
+            x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
+            bbox_norm = [x1n, y1n, x2n, y2n]
+            center_norm = [(x1n + x2n) // 2, (y1n + y2n) // 2]
+        else:
+            bbox_norm = [0, 0, 0, 0]
+            center_norm = [0, 0]
+
+        meta: dict[str, Any] = {
+            "matched_name": nm,
+            "control_type": ct_name,
+            "automation_id": aid,
+            "is_enabled": is_enabled,
+            "is_keyboard_focusable": is_fk,
+            "before_focused": before_focused,
+            "after_focused": before_focused,
+            "bbox_norm": bbox_norm,
+            "center_norm": center_norm,
+            "matched_count": len(ranked),
+        }
+
+        if pre_focus_check is not None:
+            allowed, deny_reason = pre_focus_check(meta)
+            if not allowed:
+                return {
+                    **meta,
+                    "ok": False,
+                    "status": "blocked_by_pre_check",
+                    "method": "com_uia_set_focus",
+                    "cursor_moved": False,
+                    "changed": False,
+                    "reason": deny_reason or "Blocked by pre-focus safety audit.",
+                }
+
+        if not is_enabled:
+            return {
+                **meta,
+                "ok": False,
+                "status": "control_disabled",
+                "method": "com_uia_set_focus",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"Matched control {nm or aid!r} ({ct_name}) is disabled.",
+            }
+
+        if not is_fk:
+            return {
+                **meta,
+                "ok": False,
+                "status": "not_focusable",
+                "method": "com_uia_set_focus",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"Matched control {nm or aid!r} ({ct_name}) is not keyboard-focusable.",
+            }
+
+        if before_focused:
+            return {
+                **meta,
+                "ok": True,
+                "status": "already_focused",
+                "method": "com_uia_set_focus",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"Control {nm or aid!r} ({ct_name}) already has keyboard focus (zero action needed).",
+            }
+
+        if dry_run:
+            return {
+                **meta,
+                "ok": True,
+                "status": "dry_run",
+                "method": "com_uia_set_focus",
+                "cursor_moved": False,
+                "changed": False,
+                "reason": f"[DRY-RUN] Would call SetFocus() on {nm or aid!r} ({ct_name}) with zero mouse cursor movement.",
+            }
+
+        fn_set_focus = _bind_vfn(el, _VT_ELEM_SET_FOCUS, ctypes.c_long, [])
+        hr = fn_set_focus(el)
+        if hr < 0:
+            return {
+                **meta,
+                "ok": False,
+                "status": "focus_failed",
+                "method": "com_uia_set_focus",
+                "cursor_moved": False,
+                "changed": False,
+                "hresult": int(hr),
+                "reason": f"IUIAutomationElement::SetFocus() returned HRESULT 0x{hr & 0xFFFFFFFF:08X}.",
+            }
+
+        hf1 = wintypes.BOOL(0)
+        fn_has_f(el, ctypes.byref(hf1))
+        after_focused = bool(hf1.value)
+        meta["after_focused"] = after_focused
+        return {
+            **meta,
+            "ok": True,
+            "status": "focused",
+            "method": "com_uia_set_focus",
+            "cursor_moved": False,
+            "changed": True,
+            "reason": f"Focused {nm or aid!r} ({ct_name}) via COM UIA SetFocus() (after_focused={after_focused}, zero cursor movement).",
+        }
+    except Exception as exc:
+        logger.debug("focus_com_uia_control failed cleanly: %s", exc)
         return None
     finally:
         for p in reversed(to_release):

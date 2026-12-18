@@ -98,8 +98,11 @@ from veripane_brain.form_filler import (
     parse_fill_form_spec,
 )
 from veripane_brain.control_invoke import (
+    FocusControlSpec,
     InvokeControlSpec,
+    execute_focus_control,
     execute_invoke_control,
+    parse_focus_control_spec,
     parse_invoke_control_spec,
 )
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
@@ -758,6 +761,22 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
                 "allow_pattern_fallback": {"type": "boolean", "default": True, "description": "Allow TogglePattern / SelectionItemPattern / ExpandCollapsePattern when InvokePattern is absent."},
                 "fallback_click": {"type": "boolean", "default": False, "description": "Optionally fall back to physical SendInput click if no COM UIA pattern is exposed."},
+                "post_delay_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 0},
+            },
+        },
+        {
+            "title": "FocusControlAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "focus_control"},
+                "target": {"type": "string", "default": "", "description": "Visible control label or AutomationId to focus (e.g. '查找什么', 'Search', 'Address')."},
+                "control_type": {"type": "string", "default": "", "description": "Optional UIA control type filter (e.g. Edit, ComboBox, Button, Document; PasswordBox hard-denied)."},
+                "automation_id": {"type": "string", "default": "", "description": "Optional UIA AutomationId filter."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "verify_focus": {"type": "boolean", "default": True, "description": "Verify CurrentHasKeyboardFocus == True after SetFocus()."},
+                "fallback_click": {"type": "boolean", "default": False, "description": "Optionally fall back to physical click if control is not natively focusable."},
                 "post_delay_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 0},
             },
         },
@@ -2405,6 +2424,7 @@ class VeriPanePluginRuntime:
                 "read_window_list",
                 "read_monitors",
                 "invoke_control",
+                "focus_control",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2452,6 +2472,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_monitors_spec(raw, index=idx))
                     elif kind_s == "invoke_control":
                         parsed_actions.append(parse_invoke_control_spec(raw, index=idx))
+                    elif kind_s == "focus_control":
+                        parsed_actions.append(parse_focus_control_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -3998,6 +4020,64 @@ class VeriPanePluginRuntime:
                     break
                 executed_count += 1
                 uia = None
+                continue
+
+            if isinstance(act, FocusControlSpec):
+                dispatched_count += 1
+                fc_out = await execute_focus_control(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                if fc_out.last_uia is not None:
+                    uia = fc_out.last_uia
+                step_rec_fc: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": fc_out.ok,
+                    "executed": fc_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": fc_out.blocked_by_emergency_stop,
+                    "tier": fc_out.tier,
+                    "rule_id": fc_out.rule_id,
+                    "danger_category": fc_out.danger_category,
+                    "message": fc_out.reason,
+                    "focus_control_result": fc_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"focus_control_{fc_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_fc)
+                if not fc_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if fc_out.status in ("denied", "confirmation_required")
+                        else "focus_control"
+                    )
+                    failed_tier = fc_out.tier
+                    failed_rule_id = fc_out.rule_id
+                    top_status = fc_out.status
+                    top_error_code = fc_out.error_code
+                    top_reason = fc_out.reason
+                    if fc_out.blocked_by_emergency_stop or fc_out.status in (
+                        "denied",
+                        "confirmation_required",
+                    ):
+                        blocked_count += 1
+                    break
+                executed_count += 1
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -5644,8 +5724,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/read_monitors/invoke_control/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 27 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 28 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

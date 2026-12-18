@@ -28,7 +28,7 @@ from veripane_brain.protocol import ACTION_ADAPTER, ClickAction, ForegroundWindo
 from veripane_brain.slider_control import parse_set_slider_spec
 from veripane_brain.tab_control import parse_select_tab_spec
 from veripane_brain.table_reader import parse_read_table_spec
-from veripane_brain.control_invoke import parse_invoke_control_spec
+from veripane_brain.control_invoke import parse_focus_control_spec, parse_invoke_control_spec
 from veripane_brain.control_state import parse_read_control_state_spec
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -94,6 +94,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
     "invoke_control": parse_invoke_control_spec,
+    "focus_control": parse_focus_control_spec,
     "scroll_until": parse_scroll_until_spec,
     "click_text": parse_click_text_spec,
     "hover_text": parse_hover_text_spec,
@@ -412,6 +413,16 @@ def validate_playbook_payload(
                             "message": f"Step {step_no} invoke_control target {lbl!r} requires local confirmation: {dec.reason}",
                         }
                     )
+        elif kind == "focus_control":
+            if parsed.control_type.lower() == "passwordbox":
+                errors.append(
+                    {
+                        "step": step_no,
+                        "kind": kind,
+                        "code": "tier3_password_control",
+                        "message": f"Step {step_no} focus_control targets Tier-3 forbidden PasswordBox control",
+                    }
+                )
         elif kind == "hotkey":
             ks = {k.lower() for k in parsed.keys}
             if {"shift", "delete"}.issubset(ks) or {"shift", "del"}.issubset(ks):

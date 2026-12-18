@@ -71,7 +71,7 @@ Apply **ONLY** the `veripane` server entry to your target host:
 
 ## 4. Recommended Agent Workflow — Zero-Coordinate First (Zero Image Tokens!)
 
-Prefer single-batch **`desktop_perform_actions`** with VeriPane's **27 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
+Prefer single-batch **`desktop_perform_actions`** with VeriPane's **28 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
 
 | Action `kind` | What it does | Grounding / Safety |
 |---|---|---|
@@ -92,6 +92,7 @@ Prefer single-batch **`desktop_perform_actions`** with VeriPane's **27 zero-coor
 | `read_window_list` | Zero-screenshot structured multi-monitor desktop window inventory (`process_name`, `title_contains`, `include_minimized`, `monitor_index`, `max_windows`, `require_match`) returning `hwnd`, `pid`, `bbox_norm`, `is_foreground`, `is_minimized`, `monitor_index` | Read-only (works in `read_only_mode`!); automatic Tier-3 window title `[REDACTED Tier-3 Window]` masking (zero title-oracle leakage) + E-Stop |
 | `read_monitors` | Zero-screenshot multi-monitor physical geometry & DPI inventory (`include_cursor`, `primary_only`) returning physical `left/top/width/height`, taskbar-free `work_area`, `dpi_x/dpi_y`, `scale_percent`, `is_primary`, `virtual_screen`, and live `cursor_px` / `cursor_monitor_index` | Read-only (works in `read_only_mode`!) + immediate `EMERGENCY_STOP` abort |
 | `invoke_control` | Zero-cursor-hijack native COM UIA control invocation (`target`, `control_type`, `automation_id`, `match_mode`, `index`) via `IUIAutomationInvokePattern` (with optional `TogglePattern`/`SelectionItemPattern`/`ExpandCollapsePattern` or `fallback_click`) — triggers buttons/menus/tabs WITHOUT moving the mouse cursor (`cursor_moved == false`) | Pre-audits requested selector AND mandatory post-match re-audit on the REAL matched control label BEFORE `Invoke()` fires (blocks dangerous buttons even via `automation_id`-only) + disabled-control check + One-Time Auth + E-Stop |
+| `focus_control` | Zero-cursor-hijack native COM UIA keyboard focus (`target`, `control_type`, `automation_id`, `verify_focus`, `fallback_click`) via `IUIAutomationElement::SetFocus()` + idempotent `CurrentHasKeyboardFocus` verification — moves keyboard focus directly to any `Edit`/`ComboBox`/`Button`/`Document` WITHOUT moving the mouse cursor (`cursor_moved == false`) | Hard-denies `PasswordBox` (Tier-3), pre-audits AND post-match re-audits matched control BEFORE `SetFocus()`, refuses disabled/unfocusable controls, One-Time Auth + E-Stop |
 | `scroll_until` | Scroll `down`/`up` until target text appears; auto-stops at page bottom (`reached_scroll_end`) | Hybrid COM UIA + Dual-Polarity OCR + Gatekeeper |
 | `click_text` | Locate & click any visible button/menu/Canvas label by text (`contains`/`exact`/`regex`) | COM UIA first (`~28 ms`), OCR fallback (`~65 ms`), full Tier-2/3 checks |
 | `hover_text` | Move cursor over any visible control/menu/tooltip label without clicking (optional `dwell_ms` for hover menus/tooltips) | Hybrid COM UIA + OCR + full 4-tier gatekeeper + E-Stop |
