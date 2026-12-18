@@ -52,6 +52,7 @@ _STEP_DURATION_KEYS = (
     "clipboard_meta_result",
     "audio_state_result",
     "tray_icons_result",
+    "network_state_result",
     "form_result",
     "window_list_result",
     "monitors_result",

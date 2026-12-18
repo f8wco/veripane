@@ -6287,3 +6287,275 @@ async def execute_read_tray_icons(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 50th Zero-Coordinate Primitive (MILESTONE!): `read_network_state` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_VALID_NETWORK_INTERFACE_TYPES = frozenset({"", "ethernet", "wifi", "vpn", "virtual", "other"})
+
+_READ_NETWORK_STATE_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_online",
+        "expect_interface_type",
+        "expect_proxy_enabled",
+        "expect_min_interfaces",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadNetworkStateSpec:
+    expect_online: bool | None = None
+    expect_interface_type: str = ""  # "" | "ethernet" | "wifi" | "vpn" | "virtual" | "other"
+    expect_proxy_enabled: bool | None = None
+    expect_min_interfaces: int | None = None
+
+
+@dataclass
+class ReadNetworkStateOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    is_online: bool = False
+    via_lan: bool = False
+    via_modem: bool = False
+    is_offline_mode: bool = False
+    proxy_enabled: bool = False
+    active_interface_count: int = 0
+    interface_types: list[str] = field(default_factory=list)
+    has_ethernet: bool = False
+    has_wifi: bool = False
+    has_vpn: bool = False
+    max_link_speed_mbps: float = 0.0
+    has_active_traffic: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "is_online": self.is_online,
+            "via_lan": self.via_lan,
+            "via_modem": self.via_modem,
+            "is_offline_mode": self.is_offline_mode,
+            "proxy_enabled": self.proxy_enabled,
+            "active_interface_count": self.active_interface_count,
+            "interface_types": list(self.interface_types),
+            "has_ethernet": self.has_ethernet,
+            "has_wifi": self.has_wifi,
+            "has_vpn": self.has_vpn,
+            "max_link_speed_mbps": self.max_link_speed_mbps,
+            "has_active_traffic": self.has_active_traffic,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_network_state_spec(raw: dict[str, Any], *, index: int = 0) -> ReadNetworkStateSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_network_state":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_network_state'")
+    extra = sorted(set(raw.keys()) - _READ_NETWORK_STATE_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    for obname in ("expect_online", "expect_proxy_enabled"):
+        obv = raw.get(obname)
+        if obv is not None and not isinstance(obv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{obname}': boolean required")
+
+    it_raw = raw.get("expect_interface_type", "")
+    if it_raw is None:
+        it_raw = ""
+    if not isinstance(it_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_interface_type': string required")
+    it_s = it_raw.strip().lower()
+    if it_s not in _VALID_NETWORK_INTERFACE_TYPES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.expect_interface_type': must be one of {sorted(_VALID_NETWORK_INTERFACE_TYPES)}"
+        )
+
+    min_if_raw = raw.get("expect_min_interfaces")
+    min_if: int | None = None
+    if min_if_raw is not None:
+        if isinstance(min_if_raw, bool) or not isinstance(min_if_raw, int) or min_if_raw < 0 or min_if_raw > 100:
+            raise ValueError(f"Validation failed at '{prefix}.expect_min_interfaces': integer in [0, 100] required")
+        min_if = int(min_if_raw)
+
+    return ReadNetworkStateSpec(
+        expect_online=raw.get("expect_online"),
+        expect_interface_type=it_s,
+        expect_proxy_enabled=raw.get("expect_proxy_enabled"),
+        expect_min_interfaces=min_if,
+    )
+
+
+def _default_native_network_state() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_network_state
+
+        return read_win32_network_state()
+    except Exception:
+        return None
+
+
+async def execute_read_network_state(
+    spec: ReadNetworkStateSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_network_state_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadNetworkStateOutcome:
+    """Zero-screenshot, zero-packet privacy-safe Windows network & interface status inspector."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadNetworkStateOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_network_state: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    # Hard-block Tier-3 foreground windows BEFORE touching Win32 network telemetry!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadNetworkStateOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_network_state blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_network_state_fn if native_network_state_fn is not None else _default_native_network_state
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadNetworkStateOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="network_state_unavailable",
+            reason=f"read_network_state: Windows network telemetry unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    is_on = bool(raw.get("is_online", False))
+    via_lan = bool(raw.get("via_lan", False))
+    via_mod = bool(raw.get("via_modem", False))
+    off_mode = bool(raw.get("is_offline_mode", False))
+    prox = bool(raw.get("proxy_enabled", False))
+    act_cnt = int(raw.get("active_interface_count") or 0)
+    itypes = sorted({str(t).lower() for t in (raw.get("interface_types") or []) if t})
+    has_eth = bool(raw.get("has_ethernet", "ethernet" in itypes))
+    has_wf = bool(raw.get("has_wifi", "wifi" in itypes))
+    has_vpn = bool(raw.get("has_vpn", "vpn" in itypes))
+    spd_raw = raw.get("max_link_speed_mbps", 0.0)
+    spd_f = float(spd_raw) if isinstance(spd_raw, (int, float)) and not isinstance(spd_raw, bool) else 0.0
+    has_tr = bool(raw.get("has_active_traffic", False))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "is_online": is_on,
+        "via_lan": via_lan,
+        "via_modem": via_mod,
+        "is_offline_mode": off_mode,
+        "proxy_enabled": prox,
+        "active_interface_count": act_cnt,
+        "interface_types": itypes,
+        "has_ethernet": has_eth,
+        "has_wifi": has_wf,
+        "has_vpn": has_vpn,
+        "max_link_speed_mbps": spd_f,
+        "has_active_traffic": has_tr,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_online is not None and is_on != spec.expect_online:
+        return ReadNetworkStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="network_online_mismatch",
+            reason=f"read_network_state expected is_online={spec.expect_online}, got {is_on} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_interface_type and spec.expect_interface_type not in itypes:
+        return ReadNetworkStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="network_interface_missing",
+            reason=(
+                f"read_network_state expected interface type {spec.expect_interface_type!r}, "
+                f"active={itypes} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_proxy_enabled is not None and prox != spec.expect_proxy_enabled:
+        return ReadNetworkStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="network_proxy_mismatch",
+            reason=f"read_network_state expected proxy_enabled={spec.expect_proxy_enabled}, got {prox} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_min_interfaces is not None and act_cnt < spec.expect_min_interfaces:
+        return ReadNetworkStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="network_interfaces_below_min",
+            reason=(
+                f"read_network_state expected active_interface_count >= {spec.expect_min_interfaces}, "
+                f"got {act_cnt} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadNetworkStateOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_network_state: online={is_on}, interfaces={act_cnt} ({itypes}), "
+            f"proxy_enabled={prox}, max_speed={spd_f} Mbps in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

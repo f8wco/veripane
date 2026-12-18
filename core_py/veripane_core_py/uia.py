@@ -6757,6 +6757,134 @@ def read_win32_tray_icons(
         return None
 
 
+class _MIB_IFROW(ctypes.Structure):
+    _fields_ = [
+        ("wszName", ctypes.c_wchar * 256),
+        ("dwIndex", wintypes.DWORD),
+        ("dwType", wintypes.DWORD),
+        ("dwMtu", wintypes.DWORD),
+        ("dwSpeed", wintypes.DWORD),
+        ("dwPhysAddrLen", wintypes.DWORD),
+        ("bPhysAddr", ctypes.c_ubyte * 8),
+        ("dwAdminStatus", wintypes.DWORD),
+        ("dwOperStatus", wintypes.DWORD),
+        ("dwLastChange", wintypes.DWORD),
+        ("dwInOctets", wintypes.DWORD),
+        ("dwInUcastPkts", wintypes.DWORD),
+        ("dwInNUcastPkts", wintypes.DWORD),
+        ("dwInDiscards", wintypes.DWORD),
+        ("dwInErrors", wintypes.DWORD),
+        ("dwInUnknownProtos", wintypes.DWORD),
+        ("dwOutOctets", wintypes.DWORD),
+        ("dwOutUcastPkts", wintypes.DWORD),
+        ("dwOutNUcastPkts", wintypes.DWORD),
+        ("dwOutDiscards", wintypes.DWORD),
+        ("dwOutErrors", wintypes.DWORD),
+        ("dwOutQLen", wintypes.DWORD),
+        ("dwDescrLen", wintypes.DWORD),
+        ("bDescr", ctypes.c_ubyte * 256),
+    ]
+
+
+_VPN_DESCR_HINTS = ("wintun", "wireguard", "tailscale", "openvpn", "tap-windows", "vpn", "tun", "zerotier", "clash", "mihomo")
+
+
+def read_win32_network_state() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-outbound-packet Windows network connectivity & interface telemetry reader.
+
+    Uses only Microsoft-signed `iphlpapi.dll` (`GetIfTable`), `wininet.dll` (`InternetGetConnectedState`),
+    and `winreg` (`ProxyEnable` boolean only). Strictly privacy-safe: never transmits packets and never
+    returns IP addresses, MAC addresses, Wi-Fi SSIDs, proxy server URLs, or credentials.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        wininet = ctypes.WinDLL("wininet", use_last_error=True)
+        wininet.InternetGetConnectedState.argtypes = [ctypes.POINTER(wintypes.DWORD), wintypes.DWORD]
+        wininet.InternetGetConnectedState.restype = wintypes.BOOL
+
+        flags = wintypes.DWORD(0)
+        is_online = bool(wininet.InternetGetConnectedState(ctypes.byref(flags), 0))
+        fval = int(flags.value)
+        via_modem = bool(fval & 0x01)
+        via_lan = bool(fval & 0x02)
+        via_proxy_flag = bool(fval & 0x04)
+        is_offline_mode = bool(fval & 0x20)
+
+        iphlp = ctypes.WinDLL("iphlpapi", use_last_error=True)
+        iphlp.GetIfTable.argtypes = [ctypes.c_void_p, ctypes.POINTER(wintypes.DWORD), wintypes.BOOL]
+        iphlp.GetIfTable.restype = wintypes.DWORD
+
+        active_count = 0
+        types_seen: set[str] = set()
+        max_speed_bps = 0
+        has_traffic = False
+
+        sz = wintypes.DWORD(0)
+        iphlp.GetIfTable(None, ctypes.byref(sz), False)
+        if sz.value >= 4:
+            buf = ctypes.create_string_buffer(sz.value)
+            if int(iphlp.GetIfTable(buf, ctypes.byref(sz), False)) == 0:
+                num = int(ctypes.c_uint32.from_buffer(buf, 0).value)
+                row_sz = ctypes.sizeof(_MIB_IFROW)
+                max_rows = min(num, max(0, (sz.value - 4) // row_sz))
+                for i in range(max_rows):
+                    row = _MIB_IFROW.from_buffer(buf, 4 + i * row_sz)
+                    # IF_OPER_STATUS_CONNECTED (4) or IF_OPER_STATUS_OPERATIONAL (5); exclude loopback (24)
+                    if row.dwOperStatus not in (4, 5) or row.dwType == 24:
+                        continue
+                    active_count += 1
+                    dlen = min(256, int(row.dwDescrLen))
+                    descr_low = bytes(row.bDescr[:dlen]).split(b"\x00", 1)[0].decode("utf-8", errors="ignore").lower()
+                    if any(h in descr_low for h in _VPN_DESCR_HINTS):
+                        itype = "vpn"
+                    elif row.dwType == 71:
+                        itype = "wifi"
+                    elif row.dwType == 6:
+                        itype = "ethernet"
+                    elif row.dwType in (53, 131):
+                        itype = "virtual"
+                    else:
+                        itype = "other"
+                    types_seen.add(itype)
+                    spd = int(row.dwSpeed)
+                    if 0 < spd < 0xFFFFFFFF and spd > max_speed_bps:
+                        max_speed_bps = spd
+                    if (int(row.dwInOctets) + int(row.dwOutOctets)) > 0:
+                        has_traffic = True
+
+        proxy_enabled = False
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+            ) as reg_key:
+                val, _ = winreg.QueryValueEx(reg_key, "ProxyEnable")
+                proxy_enabled = bool(val)
+        except Exception:
+            proxy_enabled = via_proxy_flag
+
+        return {
+            "is_online": is_online,
+            "via_lan": via_lan,
+            "via_modem": via_modem,
+            "is_offline_mode": is_offline_mode,
+            "proxy_enabled": proxy_enabled,
+            "active_interface_count": active_count,
+            "interface_types": sorted(types_seen),
+            "has_ethernet": "ethernet" in types_seen,
+            "has_wifi": "wifi" in types_seen,
+            "has_vpn": "vpn" in types_seen,
+            "max_link_speed_mbps": round(max_speed_bps / 1_000_000.0, 1) if max_speed_bps > 0 else 0.0,
+            "has_active_traffic": has_traffic,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_network_state failed cleanly: %s", exc)
+        return None
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,
