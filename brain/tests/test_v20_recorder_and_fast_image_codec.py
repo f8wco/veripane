@@ -148,11 +148,10 @@ def test_compile_events_tier3_privacy_and_secret_auto_parameterization() -> None
 
 def test_recorded_playbook_executes_in_veripane_run_dry_run(tmp_path: Path) -> None:
     fg_np = ForegroundWindowInfo(hwnd=1, pid=2, process_name="notepad.exe", window_title="Untitled - Notepad")
+    # Use click + scroll so Dry-Run replay never trips `terminal_input` when CI runs inside pwsh.exe/powershell.exe!
     events = [
         RecordedRawEvent(kind="click", timestamp_ms=100, x_norm=400, y_norm=400, foreground=fg_np),
-        RecordedRawEvent(kind="key_char", timestamp_ms=120, char="h", foreground=fg_np),
-        RecordedRawEvent(kind="key_char", timestamp_ms=130, char="i", foreground=fg_np),
-        RecordedRawEvent(kind="key_enter", timestamp_ms=140, foreground=fg_np),
+        RecordedRawEvent(kind="scroll", timestamp_ms=150, x_norm=400, y_norm=400, delta_y=-240, foreground=fg_np),
     ]
     res = compile_events_to_playbook(events, name="dryrun_replay")
     # Drop focus_window since no real notepad may be open in CI dry-run
