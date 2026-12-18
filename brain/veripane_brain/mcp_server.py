@@ -49,6 +49,11 @@ from veripane_brain.protocol import (
     TypeTextAction,
 )
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
+from veripane_brain.text_grounding import (
+    ClickTextSpec,
+    parse_click_text_spec,
+    resolve_click_text_target,
+)
 from veripane_brain.verifier import (
     ActionExpectation,
     PostActionVerifier,
@@ -156,6 +161,22 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "element_id": {"type": "integer", "minimum": 1},
                 "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
                 "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+            },
+        },
+        {
+            "title": "ClickTextAction",
+            "type": "object",
+            "required": ["kind", "text"],
+            "properties": {
+                "kind": {"const": "click_text"},
+                "text": {"type": "string", "minLength": 1, "description": "Visible button/control/Canvas text to locate and click."},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "button": {"type": "string", "enum": ["left", "right", "middle"], "default": "left"},
+                "clicks": {"type": "integer", "minimum": 1, "maximum": 3, "default": 1},
+                "timeout_ms": {"type": "integer", "minimum": 0, "maximum": 15000, "default": 2000},
+                "poll_ms": {"type": "integer", "minimum": 30, "maximum": 500, "default": 60},
             },
         },
         {
@@ -1186,15 +1207,17 @@ class VeriPanePluginRuntime:
                 "results": [],
             }
 
-        parsed_actions: list[Action | WaitUntilSpec | FocusWindowSpec] = []
+        parsed_actions: list[Action | WaitUntilSpec | FocusWindowSpec | ClickTextSpec] = []
         resolved_som_meta: list[SomElement | None] = []
         for idx, raw in enumerate(actions):
-            if isinstance(raw, dict) and raw.get("kind") in ("wait_until", "focus_window"):
+            if isinstance(raw, dict) and raw.get("kind") in ("wait_until", "focus_window", "click_text"):
                 try:
                     if raw.get("kind") == "wait_until":
                         parsed_actions.append(parse_wait_until_spec(raw, index=idx))
-                    else:
+                    elif raw.get("kind") == "focus_window":
                         parsed_actions.append(parse_focus_window_spec(raw, index=idx))
+                    else:
+                        parsed_actions.append(parse_click_text_spec(raw, index=idx))
                     resolved_som_meta.append(None)
                 except ValueError as exc:
                     reason = str(exc)
@@ -1545,7 +1568,85 @@ class VeriPanePluginRuntime:
                     uia = await ipc.request_uia(max_elements=60)
                 continue
 
-            effective_target_text = target_text or (som_el.name if som_el is not None else "")
+            resolved_text_meta: dict[str, Any] | None = None
+            if isinstance(act, ClickTextSpec):
+                def _click_text_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                ground = await resolve_click_text_target(
+                    act,
+                    ipc=ipc,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_click_text_ocr,
+                )
+                if ground.last_uia is not None:
+                    uia = ground.last_uia
+                if not ground.matched:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "text_grounding"
+                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                    top_reason = ground.reason
+                    if ground.blocked_by_emergency_stop:
+                        blocked_count += 1
+                        top_status = "blocked_by_emergency_stop"
+                        top_error_code = "emergency_stop_active"
+                    else:
+                        top_status = "target_text_not_found"
+                        top_error_code = "click_text_not_found"
+                    results.append(
+                        {
+                            "step": idx + 1,
+                            "action": raw,
+                            "ok": False,
+                            "executed": False,
+                            "blocked_by_emergency_stop": ground.blocked_by_emergency_stop,
+                            "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                            "message": ground.reason,
+                            "grounding": {
+                                "matched": False,
+                                "elapsed_ms": ground.elapsed_ms,
+                                "polls": ground.polls,
+                                "match_count": ground.match_count,
+                            },
+                            "verification": {
+                                "applicable": False,
+                                "ok": None,
+                                "status": "skipped",
+                                "skip_reason": top_error_code,
+                                "deviation_kind": "",
+                                "metrics": {},
+                            },
+                        }
+                    )
+                    break
+
+                # Grounded! Convert to concrete ClickAction and route through full Gatekeeper + Verifier!
+                resolved_text_meta = {
+                    "source": ground.source,
+                    "name": ground.name,
+                    "control_type": ground.control_type,
+                    "bbox_norm": list(ground.bbox_norm),
+                    "center_norm": list(ground.center_norm),
+                    "grounding_ms": ground.elapsed_ms,
+                    "polls": ground.polls,
+                }
+                act = ClickAction(
+                    x=ground.center_norm[0],
+                    y=ground.center_norm[1],
+                    button=act.button,  # type: ignore[arg-type]
+                    clicks=act.clicks,
+                )
+
+            effective_target_text = (
+                target_text
+                or (resolved_text_meta["name"] if resolved_text_meta is not None else "")
+                or (som_el.name if som_el is not None else "")
+            )
             decision = self.gatekeeper.evaluate(
                 action=act,
                 foreground=uia.foreground,
@@ -1682,6 +1783,8 @@ class VeriPanePluginRuntime:
                     "control_type": som_el.control_type,
                     "center_norm": list(som_el.center_norm),
                 }
+            if resolved_text_meta is not None:
+                step_record["resolved_target"] = resolved_text_meta
             results.append(step_record)
             if not exec_res.ok:
                 all_ok = False
@@ -2356,8 +2459,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (click/drag/type_text/hotkey/scroll/wait/wait_until/focus_window). "
-                    "Supports zero-coordinate `element_id` from `screen_observe(annotate_som=True)`, conditional "
+                    "Non-empty list of normalized [0,1000] actions (click/click_text/drag/type_text/hotkey/scroll/wait/wait_until/focus_window). "
+                    "Supports zero-coordinate `click_text` (hybrid COM UIA + Windows OCR), SoM `element_id` clicks, conditional "
                     "`wait_until` polling, and gatekeeper-protected `focus_window` switching. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

@@ -73,7 +73,15 @@ async def test_mcp_som_element_id_resolves_and_enforces_tier2_safety():
         assert isinstance(obs["som_elements"], list)
 
         # Inject controlled SoM map including a Tier-2 dangerous button ("永久删除")
-        fg_hwnd = int((obs.get("foreground") or {}).get("hwnd") or 0)
+        fg = obs.get("foreground") or {}
+        fg_hwnd = int(fg.get("hwnd") or 0)
+        fg_proc = str(fg.get("process_name") or "")
+        # Authorize foreground app if it happens to be a guarded browser/chat app on dev desktop
+        test_sid = (
+            rt.auth.open_session(client_name="test-som", allowed_apps=[fg_proc]).session_id
+            if fg_proc and rt.auth.is_guarded_app(fg_proc)
+            else ""
+        )
         marks = build_som_elements(
             [
                 UiaElementInfo(name="Safe Button", control_type="Button", automation_id="safe", bbox_norm=(100, 100, 200, 200), bbox_px=(100, 100, 200, 200), is_enabled=True),
@@ -85,20 +93,43 @@ async def test_mcp_som_element_id_resolves_and_enforces_tier2_safety():
         rt._last_som_hwnd = fg_hwnd
 
         # 1. Unknown element_id rejected cleanly before execution
-        bad = await rt.tool_desktop_perform_actions(actions=[{"kind": "click", "element_id": 999}])
+        bad = await rt.tool_desktop_perform_actions(actions=[{"kind": "click", "element_id": 999}], session_id=test_sid)
         assert not bad["ok"] and bad["error_code"] == "unknown_element_id"
 
         # 2. Tier-2 dangerous button clicked by element_id MUST STILL BE GATED by safety gatekeeper!
-        danger = await rt.tool_desktop_perform_actions(actions=[{"kind": "click", "element_id": 2}])
-        assert not danger["ok"]
-        assert danger["status"] == "confirmation_required"
-        assert danger["confirmation_required"] is True
+        # Use a deterministic neutral foreground window snapshot so pytest never flakes if the
+        # host desktop happens to have the Tier-3 Local Reset HUD or a guarded browser focused.
+        from veripane_brain.protocol import ForegroundWindowInfo, UiaSnapshotEvent
 
-        # 3. Stale foreground window rejected cleanly (never blind-click wrong app!)
-        rt._last_som_hwnd = fg_hwnd + 999999 if fg_hwnd else 123456
-        if fg_hwnd:
+        ipc = await rt.ensure_connected()
+        orig_request_uia = ipc.request_uia
+
+        async def _neutral_uia(max_elements: int = 80) -> UiaSnapshotEvent:
+            return UiaSnapshotEvent(
+                request_id="test-som",
+                foreground=ForegroundWindowInfo(
+                    hwnd=fg_hwnd or 4242,
+                    pid=4242,
+                    process_name="notepad.exe",
+                    window_title="Test Notes - Notepad",
+                ),
+                elements=[],
+            )
+
+        ipc.request_uia = _neutral_uia  # type: ignore[method-assign]
+        try:
+            rt._last_som_hwnd = fg_hwnd or 4242
+            danger = await rt.tool_desktop_perform_actions(actions=[{"kind": "click", "element_id": 2}])
+            assert not danger["ok"]
+            assert danger["status"] == "confirmation_required"
+            assert danger["confirmation_required"] is True
+
+            # 3. Stale foreground window rejected cleanly (never blind-click wrong app!)
+            rt._last_som_hwnd = (fg_hwnd or 4242) + 999999
             stale = await rt.tool_desktop_perform_actions(actions=[{"kind": "click", "element_id": 1}])
             assert not stale["ok"] and stale["error_code"] == "stale_som_element"
+        finally:
+            ipc.request_uia = orig_request_uia  # type: ignore[method-assign]
     finally:
         await rt.shutdown()
 

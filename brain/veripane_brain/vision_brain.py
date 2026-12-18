@@ -7,7 +7,7 @@ from typing import Literal
 
 import numpy as np
 
-from veripane_brain.image_codec import decode_image_base64_rgb
+from veripane_brain.image_codec import decode_image_base64_rgb, decode_image_bgra, decode_image_rgb
 from veripane_brain.models.base import CropRefinement, PlannedStep, VisionModelAdapter
 from veripane_brain.protocol import (
     ClickAction,
@@ -58,12 +58,11 @@ def is_readonly_intent(goal: str) -> bool:
     return False
 
 
-def detect_bright_canvas_box_norm(
-    image_base64: str,
+def detect_bright_canvas_box_norm_from_array(
+    arr: np.ndarray,
     window_box_norm: tuple[int, int, int, int] | None = None,
 ) -> tuple[int, int, int, int] | None:
-    """Visually locates the largest bright drawing canvas region inside a live screenshot."""
-    arr = decode_image_base64_rgb(image_base64)
+    """Visually locates the largest bright drawing canvas region from a decoded RGB/BGRA array."""
     h, w, _ = arr.shape
     if h < 40 or w < 40:
         return None
@@ -106,6 +105,17 @@ def detect_bright_canvas_box_norm(
         max(0, min(1000, int(round(x2 * 1000.0 / w)))),
         max(0, min(1000, int(round(y2 * 1000.0 / h)))),
     )
+
+
+def detect_bright_canvas_box_norm(
+    image_base64: str,
+    window_box_norm: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, int, int] | None:
+    """Visually locates the largest bright drawing canvas region inside a live screenshot."""
+    raw = base64.b64decode(image_base64, validate=True)
+    bgra = decode_image_bgra(raw)
+    arr = bgra[:, :, :3] if bgra is not None else decode_image_rgb(raw)
+    return detect_bright_canvas_box_norm_from_array(arr, window_box_norm=window_box_norm)
 
 
 def measure_roi_ink_ratio(image_base64: str, box_norm: tuple[int, int, int, int]) -> float:

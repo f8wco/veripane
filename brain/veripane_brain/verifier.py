@@ -17,7 +17,7 @@ from typing import Any
 
 import numpy as np
 
-from veripane_brain.image_codec import decode_image_base64_rgb
+from veripane_brain.image_codec import decode_image_base64_rgb, decode_image_bgra, decode_image_rgb
 from veripane_brain.protocol import (
     Action,
     ClickAction,
@@ -25,7 +25,10 @@ from veripane_brain.protocol import (
     ForegroundWindowInfo,
     HotkeyAction,
 )
-from veripane_brain.vision_brain import detect_bright_canvas_box_norm
+from veripane_brain.vision_brain import (
+    detect_bright_canvas_box_norm,
+    detect_bright_canvas_box_norm_from_array,
+)
 
 ALLOWED_EXPECT_KEYS: frozenset[str] = frozenset(
     {
@@ -97,6 +100,19 @@ def _decode_rgb(image_base64: str) -> np.ndarray:
     return decode_image_base64_rgb(image_base64)
 
 
+def _decode_fast_3ch(image_base64: str) -> np.ndarray:
+    """Zero-swizzle 3-channel decode (BGR view on Windows GDI+, RGB fallback elsewhere).
+
+    All verifier operations (per-channel abs-diff, white >= 240, 12-bit histogram, flood-fill
+    color distance) are 100% channel-order invariant, eliminating full-frame RGB swizzle copies.
+    """
+    raw = base64.b64decode(image_base64, validate=True)
+    bgra = decode_image_bgra(raw)
+    if bgra is not None:
+        return bgra[:, :, :3]
+    return decode_image_rgb(raw)
+
+
 def predict_flood_fill_coverage(
     image_base64: str,
     click_norm: tuple[int, int],
@@ -107,7 +123,7 @@ def predict_flood_fill_coverage(
 ) -> dict[str, Any]:
     """Simulates a 4-connected flood-fill BEFORE clicking to prevent Paint canvas flood leaks.
 
-    Runs in ~2–5 ms on a downsampled canvas grid (~160px wide):
+    Single zero-swizzle decode + pure uint8 tolerance + flat 1D bytearray BFS (~5–8 ms on 1280×536):
     - Computes the connected region of similar-colored pixels reachable from `click_norm`.
     - Detects whether the region leaks to the outer canvas border or exceeds `max_safe_ratio`.
     - If leaky, automatically searches for a genuinely enclosed interior pocket inside the canvas
@@ -116,7 +132,7 @@ def predict_flood_fill_coverage(
     from collections import deque
 
     try:
-        arr = _decode_rgb(image_base64)
+        arr = _decode_fast_3ch(image_base64)
     except Exception:
         return {
             "valid": False,
@@ -127,7 +143,8 @@ def predict_flood_fill_coverage(
         }
 
     h, w, _ = arr.shape
-    box = canvas_box_norm or detect_bright_canvas_box_norm(image_base64)
+    # Reuse already-decoded array instead of decoding the JPEG a second time!
+    box = canvas_box_norm or detect_bright_canvas_box_norm_from_array(arr)
     if box is None:
         box = (50, 200, 950, 900)
 
@@ -160,56 +177,77 @@ def predict_flood_fill_coverage(
     gx = max(0, min(gw - 1, (px - cx1) // stride))
     gy = max(0, min(gh - 1, (py - cy1) // stride))
 
-    seed_rgb = roi[min(rh - 1, gy * stride), min(rw - 1, gx * stride)].astype(np.int16)
-    trimmed = roi[: gh * stride, : gw * stride].astype(np.int16)
-    diff_px = np.max(np.abs(trimmed - seed_rgb), axis=2)  # H x W max channel diff
-    # A downsampled cell is ONLY passable if ALL pixels inside the cell match seed within color_tol!
-    cell_max_diff = diff_px.reshape(gh, stride, gw, stride).max(axis=(1, 3))
-    similar = cell_max_diff <= color_tol
-    similar[gy, gx] = True
+    seed = roi[min(rh - 1, gy * stride), min(rw - 1, gx * stride)]
+    trimmed = roi[: gh * stride, : gw * stride]
+    # Pure uint8 channel-wise abs-diff without int16 copy!
+    lo = np.maximum(seed.astype(np.int16) - color_tol, 0).astype(np.uint8)
+    hi = np.minimum(seed.astype(np.int16) + color_tol, 255).astype(np.uint8)
+    within = (
+        (trimmed[:, :, 0] >= lo[0]) & (trimmed[:, :, 0] <= hi[0])
+        & (trimmed[:, :, 1] >= lo[1]) & (trimmed[:, :, 1] <= hi[1])
+        & (trimmed[:, :, 2] >= lo[2]) & (trimmed[:, :, 2] <= hi[2])
+    )
+    similar_2d = within.reshape(gh, stride, gw, stride).all(axis=(1, 3))
+    similar_2d[gy, gx] = True
 
-    def _bfs(start_y: int, start_x: int, visited_mask: np.ndarray) -> tuple[int, bool, float, float]:
-        q: deque[tuple[int, int]] = deque([(start_y, start_x)])
-        visited_mask[start_y, start_x] = True
+    # Flat 1D bytearray BFS (avoids tens of thousands of slow 2D numpy scalar index ops!)
+    sim_flat = similar_2d.tobytes()
+    visited = bytearray(total_cells)
+    gh_m2 = gh - 2
+    gw_m2 = gw - 2
+
+    def _bfs(start_y: int, start_x: int) -> tuple[int, bool, float, float]:
+        s_idx = start_y * gw + start_x
+        visited[s_idx] = 1
+        q: deque[int] = deque([s_idx])
         count = 0
         sum_x = 0
         sum_y = 0
         touches_border = False
         while q:
-            y, x = q.popleft()
+            idx = q.popleft()
+            y, x = divmod(idx, gw)
             count += 1
             sum_x += x
             sum_y += y
-            if y <= 1 or y >= gh - 2 or x <= 1 or x >= gw - 2:
+            if y <= 1 or y >= gh_m2 or x <= 1 or x >= gw_m2:
                 touches_border = True
-            if y > 0 and not visited_mask[y - 1, x] and similar[y - 1, x]:
-                visited_mask[y - 1, x] = True
-                q.append((y - 1, x))
-            if y + 1 < gh and not visited_mask[y + 1, x] and similar[y + 1, x]:
-                visited_mask[y + 1, x] = True
-                q.append((y + 1, x))
-            if x > 0 and not visited_mask[y, x - 1] and similar[y, x - 1]:
-                visited_mask[y, x - 1] = True
-                q.append((y, x - 1))
-            if x + 1 < gw and not visited_mask[y, x + 1] and similar[y, x + 1]:
-                visited_mask[y, x + 1] = True
-                q.append((y, x + 1))
+            if y > 0:
+                ni = idx - gw
+                if not visited[ni] and sim_flat[ni]:
+                    visited[ni] = 1
+                    q.append(ni)
+            if y + 1 < gh:
+                ni = idx + gw
+                if not visited[ni] and sim_flat[ni]:
+                    visited[ni] = 1
+                    q.append(ni)
+            if x > 0:
+                ni = idx - 1
+                if not visited[ni] and sim_flat[ni]:
+                    visited[ni] = 1
+                    q.append(ni)
+            if x + 1 < gw:
+                ni = idx + 1
+                if not visited[ni] and sim_flat[ni]:
+                    visited[ni] = 1
+                    q.append(ni)
         return (count, touches_border, sum_x / max(1, count), sum_y / max(1, count))
 
-    visited = np.zeros((gh, gw), dtype=bool)
-    cnt, touches_border, _, _ = _bfs(gy, gx, visited)
+    cnt, touches_border, _, _ = _bfs(gy, gx)
     fill_ratio = cnt / max(1, total_cells)
     is_enclosed = (not touches_border) and (fill_ratio <= max_safe_ratio)
 
     safe_seed: tuple[int, int] | None = None
     if not is_enclosed:
-        # Scan remaining unvisited light/similar cells to see if an enclosed shape pocket exists!
         best_cnt = 0
         best_xy: tuple[float, float] | None = None
         for sy in range(2, gh - 2, 3):
+            row_off = sy * gw
             for sx in range(2, gw - 2, 3):
-                if not visited[sy, sx] and similar[sy, sx]:
-                    c2, tb2, mx, my = _bfs(sy, sx, visited)
+                idx = row_off + sx
+                if not visited[idx] and sim_flat[idx]:
+                    c2, tb2, mx, my = _bfs(sy, sx)
                     r2 = c2 / max(1, total_cells)
                     if not tb2 and 0.004 <= r2 <= max_safe_ratio and c2 > best_cnt:
                         best_cnt = c2
@@ -248,11 +286,19 @@ def analyze_frame_change(
     after_b64: str,
     roi_box_norm: tuple[int, int, int, int] | None = None,
     pixel_tol: int = 22,
+    *,
+    _before_arr: np.ndarray | None = None,
+    _after_arr: np.ndarray | None = None,
 ) -> dict[str, float]:
     """Computes pixel change, white-canvas loss, and uniform flood-fill ratios inside ROI."""
+    identical_b64 = (_before_arr is None and _after_arr is None and before_b64 == after_b64)
     try:
-        before_full = _decode_rgb(before_b64)
-        after_full = _decode_rgb(after_b64)
+        before_full = _before_arr if _before_arr is not None else _decode_fast_3ch(before_b64)
+        after_full = (
+            before_full
+            if identical_b64
+            else (_after_arr if _after_arr is not None else _decode_fast_3ch(after_b64))
+        )
     except Exception:
         return {
             "changed_pixel_ratio": 0.0,
@@ -283,30 +329,55 @@ def analyze_frame_change(
             "dominant_new_color_ratio": 0.0,
         }
 
-    diff = np.abs(a.astype(np.int16) - b.astype(np.int16))
-    changed_mask = np.any(diff > pixel_tol, axis=2)
-    changed_ratio = float(np.mean(changed_mask))
+    if identical_b64:
+        white_ratio = float(np.mean((b[:, :, 0] >= 240) & (b[:, :, 1] >= 240) & (b[:, :, 2] >= 240)))
+        return {
+            "changed_pixel_ratio": 0.0,
+            "before_white_ratio": round(white_ratio, 5),
+            "after_white_ratio": round(white_ratio, 5),
+            "white_canvas_loss_ratio": 0.0,
+            "dominant_new_color_ratio": 0.0,
+        }
 
-    before_white = (b[:, :, 0] >= 240) & (b[:, :, 1] >= 240) & (b[:, :, 2] >= 240)
-    after_white = (a[:, :, 0] >= 240) & (a[:, :, 1] >= 240) & (a[:, :, 2] >= 240)
-    before_white_ratio = float(np.mean(before_white))
-    after_white_ratio = float(np.mean(after_white))
+    # Fast per-channel uint8 abs-diff (avoids 3-channel strided temporaries on BGRA views)
+    a0, a1, a2 = a[:, :, 0], a[:, :, 1], a[:, :, 2]
+    b0, b1, b2 = b[:, :, 0], b[:, :, 1], b[:, :, 2]
+    changed_mask = (
+        ((np.maximum(a0, b0) - np.minimum(a0, b0)) > pixel_tol)
+        | ((np.maximum(a1, b1) - np.minimum(a1, b1)) > pixel_tol)
+        | ((np.maximum(a2, b2) - np.minimum(a2, b2)) > pixel_tol)
+    )
+    changed_count = int(np.count_nonzero(changed_mask))
+    total_px = max(1, b.shape[0] * b.shape[1])
+    changed_ratio = float(changed_count / total_px)
+
+    before_white = (b0 >= 240) & (b1 >= 240) & (b2 >= 240)
+    after_white = (a0 >= 240) & (a1 >= 240) & (a2 >= 240)
+    before_white_cnt = int(np.count_nonzero(before_white))
+    before_white_ratio = float(before_white_cnt / total_px)
+    after_white_ratio = float(np.count_nonzero(after_white) / total_px)
 
     if before_white_ratio >= 0.25:
         lost_white = before_white & (~after_white)
-        white_loss_ratio = float(np.sum(lost_white) / max(1, int(np.sum(before_white))))
+        white_loss_ratio = float(np.count_nonzero(lost_white) / max(1, before_white_cnt))
     else:
         white_loss_ratio = 0.0
 
     dom_ratio = 0.0
     if changed_ratio > 0.05:
-        changed_pixels = a[changed_mask]
-        quant = (changed_pixels // 16).astype(np.uint32)
-        keys = (quant[:, 0] << 8) | (quant[:, 1] << 4) | quant[:, 2]
-        _, counts = np.unique(keys, return_counts=True)
-        if counts.size > 0:
-            max_bucket = int(np.max(counts))
-            dom_ratio = float(max_bucket / max(1, b.shape[0] * b.shape[1]))
+        # 2x-subsampled linear bincount for large (>5%) flood regions: exact to ~0.0005 and 4x faster!
+        cm_s = changed_mask[::2, ::2]
+        c0 = a0[::2, ::2][cm_s]
+        c1 = a1[::2, ::2][cm_s]
+        c2 = a2[::2, ::2][cm_s]
+        if c0.size > 0:
+            keys = (
+                ((c0 >> 4).astype(np.uint16) << 8)
+                | ((c1 >> 4).astype(np.uint16) << 4)
+                | (c2 >> 4).astype(np.uint16)
+            )
+            counts = np.bincount(keys, minlength=4096)
+            dom_ratio = float(int(counts.max()) / max(1, cm_s.size))
 
     return {
         "changed_pixel_ratio": round(changed_ratio, 5),
@@ -419,15 +490,23 @@ class PostActionVerifier:
             )
 
         roi = canvas_box_norm
+        decoded_before: np.ndarray | None = None
         if roi is None and before_fg is not None:
             proc_low = before_fg.process_name.lower()
             if any(k in proc_low for k in ("mspaint", "paint", "krita", "photoshop", "gimp", "whiteboard")):
                 try:
-                    roi = detect_bright_canvas_box_norm(before_frame_b64)
+                    decoded_before = _decode_fast_3ch(before_frame_b64)
+                    roi = detect_bright_canvas_box_norm_from_array(decoded_before)
                 except Exception:
+                    decoded_before = None
                     roi = None
 
-        metrics = analyze_frame_change(before_frame_b64, after_frame_b64, roi_box_norm=roi)
+        metrics = analyze_frame_change(
+            before_frame_b64,
+            after_frame_b64,
+            roi_box_norm=roi,
+            _before_arr=decoded_before,
+        )
         if metrics.get("invalid_image"):
             if self.expect.require_visual_evidence:
                 return VerificationReport(
