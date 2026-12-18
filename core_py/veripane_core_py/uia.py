@@ -103,6 +103,7 @@ _COINIT_MULTITHREADED = 0x0
 # Verified vtable slots directly from Microsoft UIAutomationCore.dll TypeLib (x64):
 _VT_RELEASE = 2
 _VT_UIA_ELEMENT_FROM_HANDLE = 6
+_VT_UIA_GET_FOCUSED_ELEMENT = 8
 _VT_UIA_ELEMENT_FROM_HANDLE_BUILD_CACHE = 10
 _VT_UIA_CONTROL_VIEW_WALKER = 14
 _VT_UIA_CONTROL_VIEW_CONDITION = 18
@@ -2028,6 +2029,162 @@ def inspect_com_uia_control_state(
         }
     except Exception as exc:
         logger.debug("inspect_com_uia_control_state failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
+def read_com_uia_focused_control(
+    monitor: MonitorInfo | None = None,
+    *,
+    include_value: bool = True,
+) -> dict[str, Any] | None:
+    """Reads the currently keyboard-focused Windows UIA control via `IUIAutomation::GetFocusedElement()` (slot 8).
+
+    Pure-`ctypes`, zero-screenshot, zero-tree-walk, read-only inspection returning the exact element
+    that currently owns keyboard focus (`name`, `control_type`, `automation_id`, `bbox_norm`,
+    `is_enabled`, `is_offscreen`, `has_keyboard_focus`, optional `ValuePattern`/`TogglePattern`/`SelectionItemPattern`).
+    NEVER queries `ValuePattern` on `PasswordBox` or password-hinted controls.
+    """
+    if not IS_WINDOWS or oleaut32 is None:
+        return None
+    ctx = _get_thread_uia()
+    if not ctx.ready or not ctx.uia.value:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+
+    def _read_cur_bstr(fn_get: Any, ptr: ctypes.c_void_p, limit: int = 300) -> str:
+        b = ctypes.c_void_p()
+        if fn_get(ptr, ctypes.byref(b)) >= 0 and b.value:
+            try:
+                return ctypes.wstring_at(b)[:limit]
+            finally:
+                oleaut32.SysFreeString(b)
+        return ""
+
+    try:
+        fn_get_focused = _bind_vfn(
+            ctx.uia, _VT_UIA_GET_FOCUSED_ELEMENT, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)]
+        )
+        el = ctypes.c_void_p()
+        if fn_get_focused(ctx.uia, ctypes.byref(el)) < 0 or not el.value:
+            return None
+        to_release.append(el)
+
+        fn_ct = _bind_vfn(el, _VT_ELEM_CURRENT_CONTROL_TYPE, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+        fn_nm = _bind_vfn(el, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+        fn_hf = _bind_vfn(el, _VT_ELEM_CURRENT_HAS_KEYBOARD_FOCUS, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_kf = _bind_vfn(el, _VT_ELEM_CURRENT_IS_KEYBOARD_FOCUSABLE, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_en = _bind_vfn(el, _VT_ELEM_CURRENT_IS_ENABLED, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_aid = _bind_vfn(el, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+        fn_off = _bind_vfn(el, _VT_ELEM_CURRENT_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+        fn_rc = _bind_vfn(el, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)])
+
+        ct_v = ctypes.c_int(0)
+        hf_v = wintypes.BOOL(1)
+        kf_v = wintypes.BOOL(1)
+        en_v = wintypes.BOOL(1)
+        off_v = wintypes.BOOL(0)
+        rc = RECT()
+        fn_ct(el, ctypes.byref(ct_v))
+        fn_hf(el, ctypes.byref(hf_v))
+        fn_kf(el, ctypes.byref(kf_v))
+        fn_en(el, ctypes.byref(en_v))
+        fn_off(el, ctypes.byref(off_v))
+
+        ct_name = _UIA_CONTROL_TYPES.get(int(ct_v.value), "Unknown")
+        nm = _read_cur_bstr(fn_nm, el, 240)
+        aid = _read_cur_bstr(fn_aid, el, 140)
+
+        if (
+            monitor is not None
+            and fn_rc(el, ctypes.byref(rc)) >= 0
+            and (rc.right > rc.left)
+            and (rc.bottom > rc.top)
+        ):
+            x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
+            x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
+            bbox_norm = [x1n, y1n, x2n, y2n]
+            center_norm = [(x1n + x2n) // 2, (y1n + y2n) // 2]
+        else:
+            bbox_norm = [0, 0, 0, 0]
+            center_norm = [0, 0]
+
+        low_nm = nm.lower()
+        low_aid = aid.lower()
+        is_pwd_ctl = (
+            ct_name.lower() == "passwordbox"
+            or "password" in low_aid
+            or "passwd" in low_aid
+            or "password" in low_nm
+            or "密码" in nm
+            or "口令" in nm
+        )
+
+        supported_patterns: list[str] = []
+        value_str: str | None = None
+        is_read_only: bool | None = None
+        toggle_state: str | None = None
+        is_selected: bool | None = None
+
+        if include_value:
+            fn_get_pat = _bind_vfn(
+                el, 14, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(_COM_GUID), ctypes.POINTER(ctypes.c_void_p)]
+            )
+            if not is_pwd_ctl:
+                vp = ctypes.c_void_p()
+                if fn_get_pat(el, _UIA_PATTERN_VALUE, ctypes.byref(_IID_VALUE_PATTERN), ctypes.byref(vp)) >= 0 and vp.value:
+                    to_release.append(vp)
+                    supported_patterns.append("ValuePattern")
+                    fn_v_val = _bind_vfn(vp, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)])
+                    fn_v_ro = _bind_vfn(vp, 5, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+                    value_str = _read_cur_bstr(fn_v_val, vp, 400)
+                    ro_b = wintypes.BOOL(0)
+                    if fn_v_ro(vp, ctypes.byref(ro_b)) >= 0:
+                        is_read_only = bool(ro_b.value)
+
+            tp = ctypes.c_void_p()
+            if fn_get_pat(el, _UIA_PATTERN_TOGGLE, ctypes.byref(_IID_TOGGLE_PATTERN), ctypes.byref(tp)) >= 0 and tp.value:
+                to_release.append(tp)
+                supported_patterns.append("TogglePattern")
+                fn_tg = _bind_vfn(tp, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+                tg_i = ctypes.c_int(-1)
+                if fn_tg(tp, ctypes.byref(tg_i)) >= 0:
+                    toggle_state = _TOGGLE_STATE_NAMES.get(int(tg_i.value), "unknown")
+
+            sp = ctypes.c_void_p()
+            if fn_get_pat(el, _UIA_PATTERN_SELECTION_ITEM, ctypes.byref(_IID_SELECTION_ITEM_PATTERN), ctypes.byref(sp)) >= 0 and sp.value:
+                to_release.append(sp)
+                supported_patterns.append("SelectionItemPattern")
+                fn_sel = _bind_vfn(sp, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)])
+                sel_b = wintypes.BOOL(0)
+                if fn_sel(sp, ctypes.byref(sel_b)) >= 0:
+                    is_selected = bool(sel_b.value)
+
+        return {
+            "found": True,
+            "source_used": "com_uia_get_focused_element",
+            "name": nm,
+            "control_type": ct_name,
+            "automation_id": aid,
+            "bbox_norm": bbox_norm,
+            "center_norm": center_norm,
+            "is_enabled": bool(en_v.value),
+            "is_offscreen": bool(off_v.value),
+            "has_keyboard_focus": bool(hf_v.value),
+            "is_keyboard_focusable": bool(kf_v.value),
+            "is_read_only": is_read_only,
+            "value": value_str,
+            "toggle_state": toggle_state,
+            "is_selected": is_selected,
+            "supported_patterns": supported_patterns,
+            "password_control_detected": is_pwd_ctl,
+        }
+    except Exception as exc:
+        logger.debug("read_com_uia_focused_control failed cleanly: %s", exc)
         return None
     finally:
         for p in reversed(to_release):

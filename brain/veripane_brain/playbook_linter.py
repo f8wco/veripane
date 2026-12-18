@@ -34,7 +34,10 @@ from veripane_brain.control_invoke import (
     parse_scroll_control_spec,
     parse_set_value_spec,
 )
-from veripane_brain.control_state import parse_read_control_state_spec
+from veripane_brain.control_state import (
+    parse_read_control_state_spec,
+    parse_read_focused_control_spec,
+)
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
 from veripane_brain.tree_control import parse_expand_tree_spec
@@ -95,6 +98,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "expand_tree": parse_expand_tree_spec,
     "invoke_menu_bar": parse_menu_bar_spec,
     "read_control_state": parse_read_control_state_spec,
+    "read_focused_control": parse_read_focused_control_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,

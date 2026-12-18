@@ -89,8 +89,11 @@ from veripane_brain.menu_bar import (
 )
 from veripane_brain.control_state import (
     ReadControlStateSpec,
+    ReadFocusedControlSpec,
     execute_read_control_state,
+    execute_read_focused_control,
     parse_read_control_state_spec,
+    parse_read_focused_control_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -822,6 +825,20 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "count": {"type": "integer", "minimum": 1, "maximum": 50, "default": 1, "description": "Number of directional scroll steps."},
                 "skip_if_unchanged": {"type": "boolean", "default": True, "description": "Idempotent fast-path: skip when already at requested percent (within 0.5%) or already in view."},
                 "post_delay_ms": {"type": "integer", "minimum": 0, "maximum": 5000, "default": 0},
+            },
+        },
+        {
+            "title": "ReadFocusedControlAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_focused_control"},
+                "include_value": {"type": "boolean", "default": True, "description": "Read ValuePattern/TogglePattern/SelectionItemPattern of focused control (skipped on PasswordBox)."},
+                "require_focused": {"type": "boolean", "default": True, "description": "Fail cleanly with status='not_focused' if GetFocusedElement() returns no element."},
+                "expect_control_type": {"type": "string", "default": "", "description": "Optional inline assertion on focused control_type (case-insensitive, e.g. 'Edit', 'Button')."},
+                "expect_name_contains": {"type": "string", "description": "Optional inline assertion that focused element name contains substring."},
+                "expect_automation_id": {"type": "string", "default": "", "description": "Optional inline assertion on focused element AutomationId (case-insensitive)."},
+                "expect_value_contains": {"type": "string", "description": "Optional inline assertion that focused element value contains substring."},
             },
         },
     ]
@@ -2464,6 +2481,7 @@ class VeriPanePluginRuntime:
                 "expand_tree",
                 "invoke_menu_bar",
                 "read_control_state",
+                "read_focused_control",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2510,6 +2528,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_menu_bar_spec(raw, index=idx))
                     elif kind_s == "read_control_state":
                         parsed_actions.append(parse_read_control_state_spec(raw, index=idx))
+                    elif kind_s == "read_focused_control":
+                        parsed_actions.append(parse_read_focused_control_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -2721,6 +2741,7 @@ class VeriPanePluginRuntime:
                         ReadTextSpec,
                         ReadTableSpec,
                         ReadControlStateSpec,
+                        ReadFocusedControlSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -3852,6 +3873,52 @@ class VeriPanePluginRuntime:
                     top_error_code = cs_out.error_code
                     top_reason = cs_out.reason
                     if cs_out.blocked_by_emergency_stop or cs_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadFocusedControlSpec):
+                dispatched_count += 1
+                fc_out = await execute_read_focused_control(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_fc: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": fc_out.ok,
+                    "executed": fc_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": fc_out.blocked_by_emergency_stop,
+                    "tier": fc_out.tier,
+                    "rule_id": fc_out.rule_id,
+                    "message": fc_out.reason,
+                    "focused_control_result": fc_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_focused_control_{fc_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_fc)
+                if not fc_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if fc_out.status == "denied" else "read_focused_control"
+                    failed_tier = fc_out.tier
+                    failed_rule_id = fc_out.rule_id
+                    top_status = fc_out.status
+                    top_error_code = fc_out.error_code
+                    top_reason = fc_out.reason
+                    if fc_out.blocked_by_emergency_stop or fc_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -5892,8 +5959,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 30 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 31 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

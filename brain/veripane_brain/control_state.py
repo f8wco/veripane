@@ -452,3 +452,276 @@ async def execute_read_control_state(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 31st Zero-Coordinate Primitive: `read_focused_control` (Read-Only COM UIA GetFocusedElement)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadFocusedControlSpec:
+    include_value: bool = True
+    require_focused: bool = True
+    expect_control_type: str = ""
+    expect_name_contains: str | None = None
+    expect_automation_id: str = ""
+    expect_value_contains: str | None = None
+
+
+@dataclass
+class ReadFocusedControlOutcome:
+    ok: bool
+    status: str  # "ok" | "not_focused" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
+    found: bool = False
+    focused_control: dict[str, Any] = field(default_factory=dict)
+    foreground: dict[str, Any] = field(default_factory=dict)
+    assertion_failures: list[str] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "found": self.found,
+            "focused_control": self.focused_control,
+            "foreground": self.foreground,
+            "assertion_failures": self.assertion_failures,
+            "redacted": self.redacted,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_focused_control_spec(raw: dict[str, Any], *, index: int = 0) -> ReadFocusedControlSpec:
+    """Strictly validates a `read_focused_control` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "include_value",
+        "require_focused",
+        "expect_control_type",
+        "expect_name_contains",
+        "expect_automation_id",
+        "expect_value_contains",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    inc_val = raw.get("include_value", True)
+    if not isinstance(inc_val, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_value': boolean required")
+
+    req_f = raw.get("require_focused", True)
+    if not isinstance(req_f, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_focused': boolean required")
+
+    def _opt_str(name: str) -> str:
+        v = raw.get(name, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
+        return v.strip()
+
+    exp_ct = _opt_str("expect_control_type")
+    exp_aid = _opt_str("expect_automation_id")
+
+    exp_name = raw.get("expect_name_contains")
+    if exp_name is not None and not isinstance(exp_name, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_name_contains': string required")
+
+    exp_val = raw.get("expect_value_contains")
+    if exp_val is not None and not isinstance(exp_val, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_value_contains': string required")
+
+    return ReadFocusedControlSpec(
+        include_value=inc_val,
+        require_focused=req_f,
+        expect_control_type=exp_ct,
+        expect_name_contains=exp_name,
+        expect_automation_id=exp_aid,
+        expect_value_contains=exp_val,
+    )
+
+
+def _default_native_read_focused(monitor: Any, spec: ReadFocusedControlSpec) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_com_uia_focused_control
+
+        return read_com_uia_focused_control(monitor, include_value=spec.include_value)
+    except Exception:
+        return None
+
+
+async def execute_read_focused_control(
+    spec: ReadFocusedControlSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_focused_fn: Callable[[Any, ReadFocusedControlSpec], dict[str, Any] | None] | None = None,
+) -> ReadFocusedControlOutcome:
+    """Reads the currently keyboard-focused control via COM UIA `GetFocusedElement()` with strict Tier-3 redaction."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadFocusedControlOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_focused_control: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # Strict Tier-3 NEVER TOUCH privacy guard on foreground window (blocks password managers/UAC/banking/HUD!)
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadFocusedControlOutcome(
+            ok=False,
+            status="denied",
+            found=False,
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_focused_control blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": int(getattr(fg, "hwnd", 0) or 0),
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    reader_fn = native_focused_fn if native_focused_fn is not None else _default_native_read_focused
+    state = await asyncio.to_thread(reader_fn, mon_info, spec)
+
+    if state is None:
+        elapsed = _ms()
+        if not spec.require_focused:
+            return ReadFocusedControlOutcome(
+                ok=True,
+                status="not_focused",
+                found=False,
+                foreground=fg_dict,
+                reason=f"read_focused_control: no focused UIA control (require_focused=False) in {elapsed:.2f} ms",
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+        return ReadFocusedControlOutcome(
+            ok=False,
+            status="not_focused",
+            found=False,
+            foreground=fg_dict,
+            error_code="no_focused_control",
+            reason=f"read_focused_control: GetFocusedElement() returned no element in {elapsed:.2f} ms",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    # Control-level Tier-3 PasswordBox & secret redaction!
+    redacted = False
+    clean_state = dict(state)
+    pwd_detected = bool(clean_state.pop("password_control_detected", False))
+    bbox_raw = clean_state.get("bbox_norm") or (0, 0, 0, 0)
+    ctrl_never = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=None,
+        matched_uia=UiaElementInfo(
+            name=str(clean_state.get("name") or ""),
+            control_type=str(clean_state.get("control_type") or ""),
+            automation_id=str(clean_state.get("automation_id") or ""),
+            bbox_norm=(int(bbox_raw[0]), int(bbox_raw[1]), int(bbox_raw[2]), int(bbox_raw[3]))
+            if len(bbox_raw) == 4
+            else (0, 0, 0, 0),
+            bbox_px=(0, 0, 0, 0),
+            is_enabled=bool(clean_state.get("is_enabled", True)),
+        ),
+        target_text="",
+        screen_uia=None,
+    )
+    if pwd_detected or (ctrl_never is not None and ctrl_never.verdict == GateVerdict.DENY):
+        clean_state["value"] = "[REDACTED]"
+        redacted = True
+    elif isinstance(clean_state.get("value"), str) and contains_sensitive_secret(clean_state["value"]):
+        clean_state["value"] = "[REDACTED]"
+        redacted = True
+
+    failures: list[str] = []
+    if spec.expect_control_type:
+        got_ct = str(clean_state.get("control_type") or "")
+        if got_ct.lower() != spec.expect_control_type.lower():
+            failures.append(f"control_type={got_ct!r}, expected {spec.expect_control_type!r}")
+    if spec.expect_name_contains is not None:
+        got_nm = str(clean_state.get("name") or "")
+        if spec.expect_name_contains.lower() not in got_nm.lower():
+            failures.append(f"name={got_nm!r} does not contain {spec.expect_name_contains!r}")
+    if spec.expect_automation_id:
+        got_aid = str(clean_state.get("automation_id") or "")
+        if got_aid.lower() != spec.expect_automation_id.lower():
+            failures.append(f"automation_id={got_aid!r}, expected {spec.expect_automation_id!r}")
+    if spec.expect_value_contains is not None:
+        got_val = str(clean_state.get("value") or "")
+        if spec.expect_value_contains.lower() not in got_val.lower():
+            failures.append(f"value={got_val[:80]!r} does not contain {spec.expect_value_contains!r}")
+
+    elapsed = _ms()
+    if failures:
+        return ReadFocusedControlOutcome(
+            ok=False,
+            status="assertion_failed",
+            found=True,
+            focused_control=clean_state,
+            foreground=fg_dict,
+            assertion_failures=failures,
+            redacted=redacted,
+            error_code="focused_control_assertion_failed",
+            reason=f"read_focused_control assertion failed: {'; '.join(failures)}",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    return ReadFocusedControlOutcome(
+        ok=True,
+        status="ok",
+        found=True,
+        focused_control=clean_state,
+        foreground=fg_dict,
+        redacted=redacted,
+        reason=(
+            f"read_focused_control: '{clean_state.get('name') or clean_state.get('control_type')}' "
+            f"({clean_state.get('control_type')}, aid={clean_state.get('automation_id')!r}) "
+            f"in {fg_dict.get('process_name', '') or 'desktop'} ({elapsed:.2f} ms)"
+        ),
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )
