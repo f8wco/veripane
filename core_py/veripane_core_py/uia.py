@@ -1024,6 +1024,98 @@ def extract_com_uia_table_rows(
         return None
 
 
+_POPUP_MENU_CLASSES = frozenset(
+    {
+        "#32768",  # Classic Win32 context menus & cascaded submenus (Explorer, Edit, msinfo32, Win32 apps)
+        "popuphost",  # WinUI 3 / XAML MenuFlyout popup host
+        "xaml_windowedpopupclass",  # UWP / WinUI windowed popup
+        "dropdown",
+        "menusite",
+        "tooltips_class32",
+    }
+)
+
+
+def query_popup_menu_elements(
+    monitor: MonitorInfo,
+    *,
+    fg_hwnd: int = 0,
+    max_elements: int = 80,
+) -> list[UiaElementInfo]:
+    """Finds visible context-menu / popup-menu items in Z-order (topmost submenu first) via COM UIA.
+
+    Scans visible top-level popup menu HWNDs (`#32768`, `PopupHost`, `Xaml_WindowedPopupClass`, etc.)
+    in Windows Z-order so nested submenus appear ahead of parent menus, and also checks owned
+    top-level popup windows for the active process.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return []
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetClassNameW.restype = ctypes.c_int
+        u32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+        u32.GetWindow.restype = wintypes.HWND
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+
+        GW_OWNER = 4
+        popup_hwnds: list[int] = []
+        cbuf = ctypes.create_unicode_buffer(128)
+        rc = RECT()
+
+        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+
+        def _enum_cb(hwnd: int, _lparam: int) -> bool:
+            if not u32.IsWindowVisible(hwnd):
+                return True
+            ln = u32.GetClassNameW(hwnd, cbuf, 128)
+            cls = cbuf.value[:ln].lower() if ln > 0 else ""
+            if cls == "tooltips_class32":
+                return True
+            is_popup_cls = cls in _POPUP_MENU_CLASSES or ("popup" in cls and "host" in cls)
+            is_owned_menu = False
+            if not is_popup_cls and fg_hwnd and cls.startswith("chrome_widgetwin"):
+                owner = int(u32.GetWindow(hwnd, GW_OWNER) or 0)
+                if owner == int(fg_hwnd) and u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                    w = int(rc.right - rc.left)
+                    h = int(rc.bottom - rc.top)
+                    if 40 <= w <= 640 and 24 <= h <= 900:
+                        is_owned_menu = True
+            if is_popup_cls or is_owned_menu:
+                popup_hwnds.append(int(hwnd))
+            return True
+
+        u32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+        if not popup_hwnds:
+            return []
+
+        ctx = _get_thread_uia()
+        results: list[UiaElementInfo] = []
+        seen: set[tuple[str, tuple[int, int, int, int]]] = set()
+        # EnumWindows yields windows in top-to-bottom Z-order, so newest submenu comes first!
+        for ph in popup_hwnds[:4]:
+            els = ctx.walk_subtree_cached(ph, monitor, max_elements) or []
+            for el in els:
+                if el.control_type not in ("MenuItem", "ListItem", "Button", "Text", "CheckBox", "RadioButton"):
+                    continue
+                if not (el.name or "").strip():
+                    continue
+                sig = (el.name, el.bbox_norm)
+                if sig in seen:
+                    continue
+                seen.add(sig)
+                results.append(el)
+                if len(results) >= max_elements:
+                    return results
+        return results
+    except Exception as exc:
+        logger.debug("query_popup_menu_elements failed cleanly: %s", exc)
+        return []
+
+
 def _get_thread_uia() -> _ThreadUiaContext:
     ctx = getattr(_UIA_TLS, "ctx", None)
     if ctx is None:

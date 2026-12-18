@@ -1,17 +1,16 @@
 from __future__ import annotations
 
 import json
-import re
+import os
 import threading
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 
 def _normalize_pattern(text: str) -> str:
-    low = text.strip().lower()
-    low = re.sub(r"\s+", " ", low)
-    return low
+    return " ".join(text.lower().split())
 
 
 @dataclass
@@ -26,14 +25,33 @@ class MemoryEntry:
     avg_latency_ms: float = 0.0
     last_used_epoch: float = 0.0
 
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "skill_key": self.skill_key,
+            "app_name": self.app_name,
+            "intent_kind": self.intent_kind,
+            "goal_pattern": self.goal_pattern,
+            "action_template": self.action_template,
+            "hit_count": self.hit_count,
+            "success_count": self.success_count,
+            "avg_latency_ms": self.avg_latency_ms,
+            "last_used_epoch": self.last_used_epoch,
+        }
+
 
 class ActionMemoryStore:
-    """Persistent action-trajectory memory enabling sub-3s replay of learned desktop skills."""
+    """Persistent action-trajectory memory enabling sub-3s replay of learned desktop skills.
+
+    Maintains an O(1) `goal_pattern -> skill_key` index, flat zero-reflection serialization cache,
+    compact JSON output, and crash-safe atomic temp-file replacement on persistence.
+    """
 
     def __init__(self, path: str | Path | None = None) -> None:
         self.path = Path(path) if path is not None else None
         self._lock = threading.Lock()
         self._entries: dict[str, MemoryEntry] = {}
+        self._goal_index: dict[str, str] = {}
+        self._serialized: dict[str, dict[str, Any]] = {}
         if self.path is not None and self.path.exists():
             self._load()
 
@@ -44,16 +62,35 @@ class ActionMemoryStore:
             if isinstance(raw, dict):
                 for k, v in raw.items():
                     if isinstance(v, dict):
-                        self._entries[k] = MemoryEntry(**v)
+                        entry = MemoryEntry(**v)
+                        self._entries[k] = entry
+                        self._serialized[k] = entry.to_dict()
+                        if entry.goal_pattern and entry.goal_pattern not in self._goal_index:
+                            self._goal_index[entry.goal_pattern] = k
         except Exception:
             self._entries = {}
+            self._goal_index = {}
+            self._serialized = {}
 
     def _save(self) -> None:
         if self.path is None:
             return
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        data = {k: asdict(v) for k, v in self._entries.items()}
-        self.path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        # Keep serialized cache synchronized even if a caller mutated _entries directly
+        if len(self._serialized) != len(self._entries):
+            self._serialized = {k: v.to_dict() for k, v in self._entries.items()}
+        payload = json.dumps(self._serialized, ensure_ascii=False, separators=(",", ":"))
+        tmp_path = self.path.with_suffix(self.path.suffix + ".tmp")
+        try:
+            tmp_path.write_text(payload, encoding="utf-8")
+            os.replace(tmp_path, self.path)
+        except Exception:
+            # Clean fallback if atomic replace fails on locked FS
+            self.path.write_text(payload, encoding="utf-8")
+            try:
+                tmp_path.unlink(missing_ok=True)
+            except Exception:
+                pass
 
     def record_success(
         self,
@@ -96,6 +133,9 @@ class ActionMemoryStore:
                     last_used_epoch=now,
                 )
             self._entries[skill_key] = entry
+            self._serialized[skill_key] = entry.to_dict()
+            if entry.goal_pattern:
+                self._goal_index[entry.goal_pattern] = skill_key
             self._save()
             return entry
 
@@ -106,9 +146,18 @@ class ActionMemoryStore:
     def lookup_by_goal(self, goal: str) -> MemoryEntry | None:
         norm = _normalize_pattern(goal)
         with self._lock:
-            for entry in self._entries.values():
-                if entry.goal_pattern == norm:
-                    return entry
+            key = self._goal_index.get(norm)
+            if key is not None:
+                hit = self._entries.get(key)
+                if hit is not None and hit.goal_pattern == norm:
+                    return hit
+            # Fallback if _entries was populated externally
+            if len(self._goal_index) < len(self._entries):
+                for k, entry in self._entries.items():
+                    if entry.goal_pattern and entry.goal_pattern not in self._goal_index:
+                        self._goal_index[entry.goal_pattern] = k
+                    if entry.goal_pattern == norm:
+                        return entry
             return None
 
     def stats(self) -> dict:

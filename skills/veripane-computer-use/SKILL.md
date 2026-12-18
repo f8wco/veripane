@@ -71,7 +71,7 @@ Apply **ONLY** the `veripane` server entry to your target host:
 
 ## 4. Recommended Agent Workflow — Zero-Coordinate First (Zero Image Tokens!)
 
-Prefer single-batch **`desktop_perform_actions`** with VeriPane's **17 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
+Prefer single-batch **`desktop_perform_actions`** with VeriPane's **18 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
 
 | Action `kind` | What it does | Grounding / Safety |
 |---|---|---|
@@ -81,7 +81,8 @@ Prefer single-batch **`desktop_perform_actions`** with VeriPane's **17 zero-coor
 | `close_window` | Gracefully close a target window via targeted `WM_CLOSE` (by `hwnd`, `process_name`, or `title_contains`) and wait until gone (`allow_missing` supported) | Full 4-tier gatekeeper (Tier-3 hard deny, Tier-1 session check) + E-Stop; never blind `Alt+F4` or `taskkill /F` |
 | `clipboard_ops` | Deterministic zero-screenshot clipboard `read`, `write`, `clear`, and `copy_selection` (`Ctrl+C` + `GetClipboardSequenceNumber` polling + optional clipboard restore) | Tier-3 window redaction + automatic high-confidence secret/API-key redaction + One-Time Auth write guard + E-Stop |
 | `file_dialog` | One-step Windows `#32770` Open / Save As file dialog automation (`path`, `mode: "open"\|"save"`, `overwrite`, `verify_file`) | Tier-3 hard-blocks OS/credential paths (`.ssh`, `.secrets`, `*.pem`, `System32`, browser profiles), blocks silent overwrite (`overwrite=False`), Tier-2 guards `overwrite=True`, verifies saved file on disk |
-| `read_table` | Zero-image structured 2D table / ListView / DataGrid / PDF grid extraction (`headers`, `rows`, `records`, optional `filter` / `match_mode`) via COM UIA + automatic offline OCR enrichment | Read-only (works in `read_only_mode`); Tier-3 window redaction + cell-level secret redaction (`[REDACTED]`) + E-Stop |
+| `read_table` | Zero-image structured 2D table / ListView / DataGrid / PDF grid extraction (`headers`, `rows`, `records`, optional `filter` / `match_mode`) via single-IPC COM UIA (`com_uia_table`) + automatic offline OCR enrichment | Read-only (works in `read_only_mode`); Tier-3 window redaction + cell-level secret redaction (`[REDACTED]`) + E-Stop |
+| `context_menu` | Zero-coordinate right-click on any visible control/label (or focused `Shift+F10`) + single or multi-level submenu selection (`item` / `menu_path`) across Win32 `#32768`, WinUI 3 `PopupHost`, and OCR popups | Pre-audits right-click & matched `MenuItem` label through Gatekeeper (blocks `"Delete"`/`"删除"`/`"Format"` unless locally confirmed), detects grayed-out disabled items (`menu_item_disabled`), auto-dismisses with `Esc` on miss/deny + E-Stop |
 | `scroll_until` | Scroll `down`/`up` until target text appears; auto-stops at page bottom (`reached_scroll_end`) | Hybrid COM UIA + Dual-Polarity OCR + Gatekeeper |
 | `click_text` | Locate & click any visible button/menu/Canvas label by text (`contains`/`exact`/`regex`) | COM UIA first (`~28 ms`), OCR fallback (`~65 ms`), full Tier-2/3 checks |
 | `hover_text` | Move cursor over any visible control/menu/tooltip label without clicking (optional `dwell_ms` for hover menus/tooltips) | Hybrid COM UIA + OCR + full 4-tier gatekeeper + E-Stop |

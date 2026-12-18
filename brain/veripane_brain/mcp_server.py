@@ -62,6 +62,11 @@ from veripane_brain.protocol import (
     OverlayState,
     TypeTextAction,
 )
+from veripane_brain.context_menu import (
+    ContextMenuSpec,
+    execute_context_menu,
+    parse_context_menu_spec,
+)
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.table_reader import (
     ReadTableSpec,
@@ -546,6 +551,23 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
                 "include_headers": {"type": "boolean", "default": True},
                 "require_match": {"type": "boolean", "default": False},
+            },
+        },
+        {
+            "title": "ContextMenuAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "context_menu"},
+                "target": {"type": "string", "default": "", "description": "Visible control/text to right-click (leave empty to open focused control's menu via Shift+F10)."},
+                "item": {"type": "string", "description": "Single menu item text to click (mutually exclusive with menu_path)."},
+                "menu_path": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 5, "description": "Multi-level submenu chain (hover intermediate items, click leaf)."},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "index": {"type": "integer", "minimum": 0, "maximum": 50, "default": 0},
+                "timeout_ms": {"type": "integer", "minimum": 100, "maximum": 10000, "default": 2000},
+                "submenu_delay_ms": {"type": "integer", "minimum": 50, "maximum": 1500, "default": 220},
+                "dismiss_on_miss": {"type": "boolean", "default": True},
             },
         },
     ]
@@ -2157,6 +2179,7 @@ class VeriPanePluginRuntime:
             | ClipboardOpsSpec
             | FileDialogSpec
             | ReadTableSpec
+            | ContextMenuSpec
             | LaunchAppSpec
             | CloseWindowSpec
             | ClickTextSpec
@@ -2178,6 +2201,7 @@ class VeriPanePluginRuntime:
                 "clipboard_ops",
                 "file_dialog",
                 "read_table",
+                "context_menu",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2205,6 +2229,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_file_dialog_spec(raw, index=idx))
                     elif kind_s == "read_table":
                         parsed_actions.append(parse_read_table_spec(raw, index=idx))
+                    elif kind_s == "context_menu":
+                        parsed_actions.append(parse_context_menu_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -2440,6 +2466,7 @@ class VeriPanePluginRuntime:
             ClipboardOpsSpec,
             FileDialogSpec,
             ReadTableSpec,
+            ContextMenuSpec,
             LaunchAppSpec,
             CloseWindowSpec,
             ClickTextSpec,
@@ -3169,6 +3196,71 @@ class VeriPanePluginRuntime:
                         blocked_count += 1
                     break
                 executed_count += 1
+                continue
+
+            if isinstance(act, ContextMenuSpec):
+                dispatched_count += 1
+
+                def _cm_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                cm_out = await execute_context_menu(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_cm_ocr,
+                )
+                if cm_out.last_uia is not None:
+                    uia = cm_out.last_uia
+                step_rec_cm: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": cm_out.ok,
+                    "executed": cm_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": cm_out.blocked_by_emergency_stop,
+                    "tier": cm_out.tier,
+                    "rule_id": cm_out.rule_id,
+                    "message": cm_out.reason,
+                    "context_menu_result": cm_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"context_menu_{cm_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_cm)
+                if not cm_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if cm_out.status in ("denied", "confirmation_required")
+                        else "context_menu"
+                    )
+                    failed_tier = cm_out.tier
+                    failed_rule_id = cm_out.rule_id
+                    top_status = cm_out.status
+                    top_error_code = cm_out.error_code
+                    top_reason = cm_out.reason
+                    if cm_out.blocked_by_emergency_stop or cm_out.status in (
+                        "denied",
+                        "confirmation_required",
+                    ):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                uia = None
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -4815,8 +4907,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 17 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 18 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

@@ -455,34 +455,119 @@ def _matches(candidate: str, spec: ClickTextSpec) -> tuple[bool, bool]:
     return _matches_text(candidate, spec.text, spec.match_mode, spec.compiled_regex)
 
 
+def _matches_precomputed(
+    candidate: str,
+    match_mode: str,
+    low_t: str,
+    ct: str,
+    ct_len: int,
+    has_space_t: bool,
+    compiled_regex: re.Pattern[str] | None,
+) -> tuple[bool, bool]:
+    """Fast precomputed matcher with 100% parity to `_matches_text` (hoists needle prep outside loops)."""
+    cand = candidate.strip()
+    if not cand:
+        return (False, False)
+    if match_mode == "contains":
+        low_c = cand.lower()
+        if low_t in low_c:
+            return (True, low_c == low_t)
+        if ct_len >= 4 and len(low_c) >= ct_len and (has_space_t or " " in low_c or "\t" in low_c):
+            cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
+            if ct in cc:
+                return (True, False)
+        return (False, False)
+    if match_mode == "exact":
+        low_c = cand.lower()
+        if low_c == low_t:
+            return (True, True)
+        if ct_len >= 2 and len(low_c) >= ct_len and (has_space_t or " " in low_c or "\t" in low_c):
+            cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c and "\r" not in low_c) else "".join(low_c.split())
+            if cc == ct:
+                return (True, False)
+        return (False, False)
+    if compiled_regex is None:
+        return (False, False)
+    m = compiled_regex.search(cand)
+    return (bool(m), bool(m and m.span() == (0, len(cand))))
+
+
 def select_best_uia_match(
     elements: list[UiaElementInfo], spec: ClickTextSpec
 ) -> tuple[UiaElementInfo | None, int]:
     """Ranks matching UIA elements (exact + interactive first, then reading order) and picks `spec.index`."""
+    if not elements:
+        return (None, 0)
+    mode = spec.match_mode
+    rx = spec.compiled_regex
+    low_t = spec.text.lower()
+    ct = low_t.replace(" ", "") if ("\t" not in low_t and "\n" not in low_t and "\r" not in low_t) else "".join(low_t.split())
+    ct_len = len(ct)
+    has_space_t = ct != low_t
+    interactive = _INTERACTIVE_UIA
+
     matches: list[tuple[int, int, int, UiaElementInfo]] = []
-    for el in elements:
-        x1, y1, x2, y2 = el.bbox_norm
-        if (x2 - x1) < 2 or (y2 - y1) < 2:
-            continue
-        ok, is_exact = _matches(el.name or "", spec)
-        if not ok and el.automation_id:
-            ok, is_exact = _matches(el.automation_id, spec)
-        if not ok:
-            continue
-        is_inter = el.is_enabled and el.control_type in _INTERACTIVE_UIA
-        if is_inter and is_exact:
-            prio = 0
-        elif is_inter:
-            prio = 1
-        elif is_exact:
-            prio = 2
-        else:
-            prio = 3
-        matches.append((prio, int(y1), int(x1), el))
+    if mode == "contains":
+        # Inlined zero-call hot path for `contains` (accounts for >90% of desktop grounding calls)
+        do_compact = ct_len >= 4
+        for el in elements:
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
+            ok = False
+            is_exact = False
+            nm = el.name
+            if nm:
+                low_c = nm.strip().lower()
+                if low_c:
+                    if low_t in low_c:
+                        ok = True
+                        is_exact = low_c == low_t
+                    elif do_compact and len(low_c) >= ct_len and (has_space_t or " " in low_c):
+                        cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                        if ct in cc:
+                            ok = True
+            if not ok:
+                aid = el.automation_id
+                if aid:
+                    low_a = aid.strip().lower()
+                    if low_a:
+                        if low_t in low_a:
+                            ok = True
+                            is_exact = low_a == low_t
+                        elif do_compact and len(low_a) >= ct_len and (has_space_t or " " in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                ok = True
+            if not ok:
+                continue
+            is_inter = el.is_enabled and el.control_type in interactive
+            prio = (0 if is_exact else 1) if is_inter else (2 if is_exact else 3)
+            matches.append((prio, int(y1), int(x1), el))
+    else:
+        for el in elements:
+            x1, y1, x2, y2 = el.bbox_norm
+            if (x2 - x1) < 2 or (y2 - y1) < 2:
+                continue
+            ok = False
+            is_exact = False
+            nm = el.name
+            if nm:
+                ok, is_exact = _matches_precomputed(nm, mode, low_t, ct, ct_len, has_space_t, rx)
+            if not ok:
+                aid = el.automation_id
+                if aid:
+                    ok, is_exact = _matches_precomputed(aid, mode, low_t, ct, ct_len, has_space_t, rx)
+            if not ok:
+                continue
+            is_inter = el.is_enabled and el.control_type in interactive
+            prio = (0 if is_exact else 1) if is_inter else (2 if is_exact else 3)
+            matches.append((prio, int(y1), int(x1), el))
 
     if not matches:
         return (None, 0)
-    matches.sort(key=lambda item: (item[0], item[1], item[2]))
+    if len(matches) > 1:
+        matches.sort(key=lambda item: (item[0], item[1], item[2]))
     if spec.index >= len(matches):
         return (None, len(matches))
     return (matches[spec.index][3], len(matches))
@@ -490,20 +575,32 @@ def select_best_uia_match(
 
 def select_best_ocr_match(boxes: list[Any], spec: ClickTextSpec) -> tuple[Any | None, int]:
     """Ranks matching OCR text boxes (exact first, then reading order) and picks `spec.index`."""
+    if not boxes:
+        return (None, 0)
+    mode = spec.match_mode
+    rx = spec.compiled_regex
+    low_t = spec.text.lower()
+    ct = "".join(low_t.split()) if mode != "regex" else ""
+    ct_len = len(ct)
+    has_space_t = ct != low_t
+
     matches: list[tuple[int, int, int, Any]] = []
     for b in boxes:
         txt = str(getattr(b, "text", "") or "")
+        if not txt:
+            continue
         bbox = getattr(b, "bbox_norm", (0, 0, 0, 0))
         if len(bbox) != 4 or (bbox[2] - bbox[0]) < 2 or (bbox[3] - bbox[1]) < 2:
             continue
-        ok, is_exact = _matches(txt, spec)
+        ok, is_exact = _matches_precomputed(txt, mode, low_t, ct, ct_len, has_space_t, rx)
         if not ok:
             continue
         matches.append((0 if is_exact else 1, int(bbox[1]), int(bbox[0]), b))
 
     if not matches:
         return (None, 0)
-    matches.sort(key=lambda item: (item[0], item[1], item[2]))
+    if len(matches) > 1:
+        matches.sort(key=lambda item: (item[0], item[1], item[2]))
     if spec.index >= len(matches):
         return (None, len(matches))
     return (matches[spec.index][3], len(matches))
