@@ -5,7 +5,7 @@
 # VeriPane for Windows
 
 **面向 Windows 10/11 的可验证开源控屏 MCP 插件与桌面智能体**（原名 Skydive）。  
-**10.4 ms DXGI 截屏 · 4.4 ms SendInput 点击 · 1.62 s 热态三件套端到端 · 134 ms 计算器 UIA 闭环 · 离线双极性 Windows OCR（33.6 ms）· 原生兼容智能应用控制。**
+**10.4 ms DXGI 截屏 · 4.4 ms SendInput 点击 · 1.04 s 热态三件套端到端（最快 0.97 s）· 128 ms 计算器 UIA 闭环 · 离线双极性 Windows OCR（33.6 ms）· 原生兼容智能应用控制。**
 
 <p>
   <a href="README.md">English</a> | <strong>简体中文</strong>
@@ -45,7 +45,7 @@
 
 - **毫秒级 Windows 底层引擎**：纯 `ctypes` 直调 DirectX 11 **DXGI Desktop Duplication**（`d3d11.dll` + `dxgi.dll`，3440×1440 带鱼屏严格 100% 脏帧截屏+JPEG 仅 **10.37 ms p50**）、**4.37 ms** `SendInput` 点击、**17.72 ms/步**（~56 步/秒）完整本地控制环；同时保留 `core/` 目录 ~1.2 MB 原生 Rust 引擎（GitHub Actions `windows-latest` CI 验证）。
 - **SAC 免疫离线语音 + 任意自然语言规划**：纯 `numpy` + `onnxruntime` 运行 **SenseVoiceSmall int8 ONNX** 离线语音识别（单句 **41–197 ms**，无未签名 `ctranslate2`），配合通用自然语言与中文口语算术规划器（25 种口语/省略/倒装/填充词说法实测 **25/25 = 100.0%**）、离线语音三件套端到端 **2.94–4.21 秒**、执行中喊停 **42.5–45.2 ms** 触发急停。
-- **零坐标 `click_text` / `type_into` 语义操控 + 混合浅层优先 COM UIA + 并行双极性 OCR + `veripane run` 剧本引擎**：单批次 **`click_text`**（`28.2 ms`）与 **`type_into`**（`35.2 ms`，支持直连 `Edit/ComboBox`、标签邻近输入框自动配对与 OCR 兜底）让外部 AI 零坐标完成点击与表单填写，同时严格过四级安全闸门；底层混合浅层优先 COM UIA 对虚拟化列表提速 **2.36×**（`msinfo32.exe` `67.1 → 28.4 ms` p50），叠加原生分辨率**并行双极性 `Windows.Media.Ocr`**（`64.7 ms`）、提速 `2.97×–5.66×` 的零重排 BGRA **`PostActionVerifier`**（`11.7 ms`）、多屏 **`open_windows` / `focus_window`**、**`wait_until`**，以及默认安全 Dry-Run 的 **`veripane run <playbook.json>`** CLI。
+- **全链路零坐标语义操控（`focus_window` / `scroll_until` / `click_text` / `type_into` / `wait_until` / `read_text`）+ `veripane run` 剧本引擎**：外部 AI 在**单次 MCP 调用**内零坐标、零图像 Token 完成跨软件闭环——新增 **`scroll_until`**（UIA/OCR 智能滚动查找，具备尺寸无关的页底自动止损）与 **`read_text`**（零大图行内文本读回 + Tier-3 隐私脱敏拒绝），叠加 **`click_text`**（`28.2 ms`）、**`type_into`**（`35.2 ms`）、提速 **2.36×** 的混合浅层优先 COM UIA（`msinfo32.exe` `67.1 → 28.4 ms`）、原生分辨率**并行双极性 `Windows.Media.Ocr`**（`64.7 ms`）、提速 `2.97×–5.66×` 的零重排 BGRA **`PostActionVerifier`**（`11.7 ms`）及默认安全 Dry-Run 的 **`veripane run <playbook.json>`** CLI。
 - **四级安全授权与硬件急停**：独立线程挂载 `WH_MOUSE_LL` / `WH_KEYBOARD_LL` 钩子，通过 `LLMHF_INJECTED` / `LLKHF_INJECTED` 精准区分人手介入与 AI 注入，支持物理鼠标移动、双击 `Esc` 与单按 **`F8`** 备用急停（`4.18 ms` 本机熔断、`0.15 ms` F8 触发，自动释放修饰键）；远程 `safety_reset` 永久拒绝，仅本机用户可通过不抢前台焦点的桌面悬浮条确认复位（`WS_EX_NOACTIVATE` + `WDA_EXCLUDEFROMCAPTURE` + Tier-3 黑名单）。
 - **原生免疫 Windows 智能应用控制（SAC）**：全链路只调用微软签名系统 DLL（`d3d11.dll`、`dxgi.dll`、`gdiplus.dll`、`gdi32.dll`、`user32.dll`、`ole32.dll`、`UIAutomationCore.dll`、`winmm.dll`），**无需关闭智能应用控制**，不依赖未签名 `.pyd` 或 `.exe`。
 

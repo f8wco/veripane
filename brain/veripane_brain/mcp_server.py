@@ -52,8 +52,14 @@ from veripane_brain.protocol import (
 from veripane_brain.som import SomElement, build_som_elements, render_som_jpeg_base64
 from veripane_brain.text_grounding import (
     ClickTextSpec,
+    ReadTextSpec,
+    ScrollUntilSpec,
     TypeIntoSpec,
+    execute_read_text,
+    execute_scroll_until,
     parse_click_text_spec,
+    parse_read_text_spec,
+    parse_scroll_until_spec,
     parse_type_into_spec,
     resolve_click_text_target,
     resolve_type_into_target,
@@ -242,6 +248,37 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "x": {"type": "integer", "minimum": 0, "maximum": 1000},
                 "y": {"type": "integer", "minimum": 0, "maximum": 1000},
                 "delta_y": {"type": "integer", "minimum": -5000, "maximum": 5000},
+            },
+        },
+        {
+            "title": "ScrollUntilAction",
+            "type": "object",
+            "required": ["kind", "value"],
+            "properties": {
+                "kind": {"const": "scroll_until"},
+                "value": {"type": "string", "minLength": 1, "description": "Target text/pattern to scroll until visible via UIA or OCR."},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "direction": {"type": "string", "enum": ["down", "up"], "default": "down"},
+                "delta_y": {"type": "integer", "minimum": 60, "maximum": 2400, "default": 420},
+                "max_scrolls": {"type": "integer", "minimum": 1, "maximum": 40, "default": 12},
+                "step_wait_ms": {"type": "integer", "minimum": 50, "maximum": 2000, "default": 180},
+                "x": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "y": {"type": "integer", "minimum": 0, "maximum": 1000},
+                "stop_on_unchanged": {"type": "boolean", "default": True},
+            },
+        },
+        {
+            "title": "ReadTextAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_text"},
+                "source": {"type": "string", "enum": ["auto", "uia", "ocr"], "default": "auto"},
+                "filter": {"type": "string", "default": "", "description": "Optional text/regex filter to narrow returned strings."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "max_items": {"type": "integer", "minimum": 1, "maximum": 120, "default": 40},
+                "require_match": {"type": "boolean", "default": False},
             },
         },
         {
@@ -573,6 +610,11 @@ class VeriPanePluginRuntime:
         if hasattr(self._win_ocr, "close"):
             try:
                 self._win_ocr.close()
+            except Exception:
+                pass
+        if self._orchestrator is not None and hasattr(self._orchestrator, "close"):
+            try:
+                self._orchestrator.close()
             except Exception:
                 pass
         self._orchestrator = None
@@ -1228,7 +1270,9 @@ class VeriPanePluginRuntime:
                 "results": [],
             }
 
-        parsed_actions: list[Action | WaitUntilSpec | FocusWindowSpec | ClickTextSpec | TypeIntoSpec] = []
+        parsed_actions: list[
+            Action | WaitUntilSpec | FocusWindowSpec | ClickTextSpec | TypeIntoSpec | ScrollUntilSpec | ReadTextSpec
+        ] = []
         resolved_som_meta: list[SomElement | None] = []
         for idx, raw in enumerate(actions):
             if isinstance(raw, dict) and raw.get("kind") in (
@@ -1236,6 +1280,8 @@ class VeriPanePluginRuntime:
                 "focus_window",
                 "click_text",
                 "type_into",
+                "scroll_until",
+                "read_text",
             ):
                 try:
                     kind_s = raw.get("kind")
@@ -1245,8 +1291,12 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_focus_window_spec(raw, index=idx))
                     elif kind_s == "click_text":
                         parsed_actions.append(parse_click_text_spec(raw, index=idx))
-                    else:
+                    elif kind_s == "type_into":
                         parsed_actions.append(parse_type_into_spec(raw, index=idx))
+                    elif kind_s == "scroll_until":
+                        parsed_actions.append(parse_scroll_until_spec(raw, index=idx))
+                    else:
+                        parsed_actions.append(parse_read_text_spec(raw, index=idx))
                     resolved_som_meta.append(None)
                 except ValueError as exc:
                     reason = str(exc)
@@ -1418,8 +1468,9 @@ class VeriPanePluginRuntime:
         # Optimization: defer initial COM UIA snapshot when step 1 is a self-grounding action
         # (focus_window / click_text / type_into) and no Set-of-Mark element_id needs HWND validation!
         first_act = parsed_actions[0]
+        _self_grounding_types = (FocusWindowSpec, ClickTextSpec, TypeIntoSpec, ScrollUntilSpec, ReadTextSpec)
         need_initial_uia = any(m is not None for m in resolved_som_meta) or not isinstance(
-            first_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
+            first_act, _self_grounding_types
         )
         uia: Any = await ipc.request_uia(max_elements=60) if need_initial_uia else None
         # Guard: if any action used a Set-of-Mark element_id, ensure foreground window hasn't switched!
@@ -1606,11 +1657,152 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
                 if next_act is not None and not isinstance(
-                    next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
+                    next_act, _self_grounding_types
                 ):
                     uia = await ipc.request_uia(max_elements=60)
                 else:
                     uia = None
+                continue
+
+            if isinstance(act, ScrollUntilSpec):
+                dispatched_count += 1
+
+                def _scroll_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                scr_out = await execute_scroll_until(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_scroll_ocr,
+                )
+                if scr_out.last_uia is not None:
+                    uia = scr_out.last_uia
+                step_rec_s: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": scr_out.matched,
+                    "executed": scr_out.matched,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": scr_out.blocked_by_emergency_stop,
+                    "tier": scr_out.gate_tier or AuthTier.TIER_0_DEFAULT_OPEN.value,
+                    "rule_id": scr_out.gate_rule_id,
+                    "message": scr_out.reason,
+                    "scroll_result": scr_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": "scroll_until_condition_checked",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_s)
+                if not scr_out.matched:
+                    all_ok = False
+                    failed_step = idx + 1
+                    top_reason = scr_out.reason
+                    if scr_out.blocked_by_emergency_stop:
+                        blocked_count += 1
+                        failed_phase = "scroll_until"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_status = "blocked_by_emergency_stop"
+                        top_error_code = "emergency_stop_active"
+                    elif scr_out.denied_by_gatekeeper:
+                        blocked_count += 1
+                        failed_phase = "gatekeeper"
+                        failed_tier = scr_out.gate_tier
+                        failed_rule_id = scr_out.gate_rule_id
+                        top_status = "denied"
+                        top_error_code = scr_out.gate_rule_id or "gatekeeper_denied"
+                    elif scr_out.reached_end:
+                        failed_phase = "scroll_until"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_status = "reached_scroll_end"
+                        top_error_code = "scroll_until_reached_end"
+                    else:
+                        failed_phase = "scroll_until"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_status = "target_text_not_found"
+                        top_error_code = "scroll_until_not_found"
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadTextSpec):
+                dispatched_count += 1
+
+                def _read_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
+                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+                    return self._win_ocr.recognize_base64(b64)
+
+                rd_out = await execute_read_text(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    ocr_fn=_read_ocr,
+                )
+                if rd_out.last_uia is not None:
+                    uia = rd_out.last_uia
+                step_rec_r: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": rd_out.ok,
+                    "executed": rd_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": rd_out.blocked_by_emergency_stop,
+                    "tier": AuthTier.TIER_3_NEVER_TOUCH.value
+                    if rd_out.denied_by_tier3
+                    else AuthTier.TIER_0_DEFAULT_OPEN.value,
+                    "rule_id": rd_out.rule_id,
+                    "message": rd_out.reason,
+                    "read_result": rd_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": "read_text_readonly_capture",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_r)
+                if not rd_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    top_reason = rd_out.reason
+                    if rd_out.blocked_by_emergency_stop:
+                        blocked_count += 1
+                        failed_phase = "read_text"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_status = "blocked_by_emergency_stop"
+                        top_error_code = "emergency_stop_active"
+                    elif rd_out.denied_by_tier3:
+                        blocked_count += 1
+                        failed_phase = "gatekeeper"
+                        failed_tier = AuthTier.TIER_3_NEVER_TOUCH.value
+                        failed_rule_id = rd_out.rule_id
+                        top_status = "denied"
+                        top_error_code = rd_out.rule_id or "tier3_redacted"
+                    else:
+                        failed_phase = "read_text"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_status = "read_text_no_match"
+                        top_error_code = "read_text_no_match"
+                    break
+                executed_count += 1
                 continue
 
             if isinstance(act, TypeIntoSpec):
@@ -2728,8 +2920,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (click/click_text/type_into/drag/type_text/hotkey/scroll/wait/wait_until/focus_window). "
-                    "Supports zero-coordinate `click_text` & `type_into` (hybrid COM UIA + Windows OCR), SoM `element_id` clicks, conditional "
+                    "Non-empty list of normalized [0,1000] actions (click/click_text/type_into/scroll_until/read_text/drag/type_text/hotkey/scroll/wait/wait_until/focus_window). "
+                    "Supports zero-coordinate `click_text`, `type_into`, `scroll_until`, and `read_text` (hybrid COM UIA + Windows OCR), SoM `element_id` clicks, conditional "
                     "`wait_until` polling, and gatekeeper-protected `focus_window` switching. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

@@ -288,35 +288,40 @@ async fn dispatch_command(
                 return;
             };
             let mon = ctx.monitor;
-            let res = tokio::task::spawn_blocking(move || {
-                encode_highres_crop_png(&cached, &mon, box_norm).map(|(pbox, b64)| (cached.frame_id, pbox, b64))
-            })
-            .await;
+            let tx = out_tx.clone();
+            // Non-blocking concurrent read dispatch: never stall RequestFrame or EmergencyStop behind PNG crop!
+            tokio::spawn(async move {
+                let res = tokio::task::spawn_blocking(move || {
+                    encode_highres_crop_png(&cached, &mon, box_norm)
+                        .map(|(pbox, b64)| (cached.frame_id, pbox, b64))
+                })
+                .await;
 
-            match res {
-                Ok(Ok((frame_id, physical_box, image_base64))) => {
-                    let _ = out_tx.send(CoreEvent::CropResult {
-                        request_id,
-                        frame_id,
-                        box_norm,
-                        physical_box,
-                        mime_type: "image/png".to_string(),
-                        image_base64,
-                    });
+                match res {
+                    Ok(Ok((frame_id, physical_box, image_base64))) => {
+                        let _ = tx.send(CoreEvent::CropResult {
+                            request_id,
+                            frame_id,
+                            box_norm,
+                            physical_box,
+                            mime_type: "image/png".to_string(),
+                            image_base64,
+                        });
+                    }
+                    Ok(Err(e)) => {
+                        let _ = tx.send(CoreEvent::Error {
+                            request_id: Some(request_id),
+                            message: e,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(CoreEvent::Error {
+                            request_id: Some(request_id),
+                            message: format!("crop worker panicked: {e}"),
+                        });
+                    }
                 }
-                Ok(Err(e)) => {
-                    let _ = out_tx.send(CoreEvent::Error {
-                        request_id: Some(request_id),
-                        message: e,
-                    });
-                }
-                Err(e) => {
-                    let _ = out_tx.send(CoreEvent::Error {
-                        request_id: Some(request_id),
-                        message: format!("crop worker panicked: {e}"),
-                    });
-                }
-            }
+            });
         }
         BrainCommand::RequestUia {
             request_id,
@@ -324,22 +329,26 @@ async fn dispatch_command(
         } => {
             let mon = ctx.monitor;
             let limit = max_elements.unwrap_or(80);
-            let res = tokio::task::spawn_blocking(move || capture_uia_snapshot(&mon, limit)).await;
-            match res {
-                Ok((foreground, elements)) => {
-                    let _ = out_tx.send(CoreEvent::UiaSnapshot {
-                        request_id,
-                        foreground,
-                        elements,
-                    });
+            let tx = out_tx.clone();
+            // Non-blocking concurrent UIA dispatch: lets screen_observe overlap Frame + UIA and keeps E-Stop instant!
+            tokio::spawn(async move {
+                let res = tokio::task::spawn_blocking(move || capture_uia_snapshot(&mon, limit)).await;
+                match res {
+                    Ok((foreground, elements)) => {
+                        let _ = tx.send(CoreEvent::UiaSnapshot {
+                            request_id,
+                            foreground,
+                            elements,
+                        });
+                    }
+                    Err(e) => {
+                        let _ = tx.send(CoreEvent::Error {
+                            request_id: Some(request_id),
+                            message: format!("UIA worker failed: {e}"),
+                        });
+                    }
                 }
-                Err(e) => {
-                    let _ = out_tx.send(CoreEvent::Error {
-                        request_id: Some(request_id),
-                        message: format!("UIA worker failed: {e}"),
-                    });
-                }
-            }
+            });
         }
         BrainCommand::SetOverlay { request_id, state } => {
             ctx.overlay.update(state);

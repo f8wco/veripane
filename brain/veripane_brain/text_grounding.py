@@ -1,11 +1,9 @@
-"""Hybrid COM UIA + Dual-Polarity Windows OCR semantic text grounding (`click_text` & `type_into`).
+"""Hybrid COM UIA + Dual-Polarity Windows OCR semantic primitives (`click_text`, `type_into`, `scroll_until`, `read_text`).
 
-Allows external AI clients to click any visible button, tab, menu item, or Canvas label by its
-text (`click_text`) or locate a labeled input field and type text into it (`type_into`) in a
-single `desktop_perform_actions` step — ZERO coordinates, ZERO extra `screen_observe` round-trips,
-ZERO image tokens — while preserving full 4-tier Gatekeeper checks (clicking "永久删除" or typing
-dangerous shell commands / into Tier-3 password/CAPTCHA fields is still blocked!), hardware
-`EMERGENCY_STOP`, and post-action visual verification.
+Allows external AI clients to click (`click_text`), fill forms (`type_into`), scroll until a target
+appears (`scroll_until`), and read visible UI text inline (`read_text`) inside `desktop_perform_actions`
+— ZERO coordinates, ZERO extra `screen_observe` round-trips, ZERO image tokens — while preserving full
+4-tier Gatekeeper checks, Tier-3 privacy redaction, hardware `EMERGENCY_STOP`, and post-action verification.
 """
 
 from __future__ import annotations
@@ -17,10 +15,19 @@ from dataclasses import dataclass, field
 from typing import Any, Callable
 
 from veripane_brain.protocol import UiaElementInfo
+from veripane_brain.verifier import analyze_frame_change
 
 VALID_CLICK_TEXT_SOURCES = frozenset({"auto", "uia", "ocr"})
 VALID_MATCH_MODES = frozenset({"contains", "exact", "regex"})
 VALID_BUTTONS = frozenset({"left", "right", "middle"})
+VALID_SCROLL_DIRECTIONS = frozenset({"down", "up"})
+
+_CHROME_NAMES_LOW = frozenset(
+    {
+        "minimize", "maximize", "close", "restore", "system", "application",
+        "最小化", "最大化", "关闭", "还原", "向下还原", "系统", "应用程序",
+    }
+)
 
 _INTERACTIVE_UIA = frozenset(
     {
@@ -85,6 +92,91 @@ class TextTargetOutcome:
     blocked_by_emergency_stop: bool = False
     reason: str = ""
     last_uia: Any = None
+
+
+@dataclass(frozen=True)
+class ScrollUntilSpec:
+    value: str
+    source: str = "auto"  # "auto" | "uia" | "ocr"
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    direction: str = "down"  # "down" | "up"
+    delta_y: int = 420
+    max_scrolls: int = 12
+    step_wait_ms: int = 180
+    x: int | None = None
+    y: int | None = None
+    stop_on_unchanged: bool = True
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class ScrollUntilOutcome:
+    matched: bool
+    source: str = ""
+    matched_text: str = ""
+    control_type: str = ""
+    bbox_norm: tuple[int, int, int, int] = (0, 0, 0, 0)
+    center_norm: tuple[int, int] = (0, 0)
+    scrolls_performed: int = 0
+    reached_end: bool = False
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    denied_by_gatekeeper: bool = False
+    gate_verdict: str = ""
+    gate_tier: str = ""
+    gate_rule_id: str = ""
+    reason: str = ""
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "matched": self.matched,
+            "source": self.source,
+            "matched_text": self.matched_text,
+            "control_type": self.control_type,
+            "bbox_norm": list(self.bbox_norm),
+            "center_norm": list(self.center_norm),
+            "scrolls_performed": self.scrolls_performed,
+            "reached_end": self.reached_end,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+@dataclass(frozen=True)
+class ReadTextSpec:
+    source: str = "auto"  # "auto" | "uia" | "ocr"
+    filter: str = ""
+    match_mode: str = "contains"  # "contains" | "exact" | "regex"
+    max_items: int = 40
+    require_match: bool = False
+    compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+@dataclass
+class ReadTextOutcome:
+    ok: bool
+    source: str = ""
+    foreground_process: str = ""
+    foreground_title: str = ""
+    texts: list[str] = field(default_factory=list)
+    items: list[dict[str, Any]] = field(default_factory=list)
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    denied_by_tier3: bool = False
+    rule_id: str = ""
+    reason: str = ""
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "source": self.source,
+            "foreground_process": self.foreground_process,
+            "foreground_title": self.foreground_title,
+            "count": len(self.texts),
+            "texts": self.texts,
+            "items": self.items,
+            "elapsed_ms": self.elapsed_ms,
+        }
 
 
 def parse_click_text_spec(raw: dict[str, Any], *, index: int = 0) -> ClickTextSpec:
@@ -658,3 +750,533 @@ async def resolve_type_into_target(
             )
 
         await asyncio.sleep(min(poll_sec, remaining))
+
+
+def parse_scroll_until_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollUntilSpec:
+    """Strictly validates a `scroll_until` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "value",
+        "source",
+        "match_mode",
+        "direction",
+        "delta_y",
+        "max_scrolls",
+        "step_wait_ms",
+        "x",
+        "y",
+        "stop_on_unchanged",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    value = raw.get("value")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Validation failed at '{prefix}.value': non-empty string required")
+
+    source = raw.get("source", "auto")
+    if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
+        )
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+        )
+
+    compiled_re: re.Pattern[str] | None = None
+    if match_mode == "regex":
+        try:
+            compiled_re = re.compile(value, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.value': invalid regex ({exc})") from exc
+
+    direction = raw.get("direction", "down")
+    if not isinstance(direction, str) or direction not in VALID_SCROLL_DIRECTIONS:
+        raise ValueError(
+            f"Validation failed at '{prefix}.direction': must be 'down' or 'up', got {direction!r}"
+        )
+
+    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
+        v = raw.get(name, default)
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(
+                f"Validation failed at '{prefix}.{name}': must be integer in [{lo}, {hi}], got {v!r}"
+            )
+        return int(v)
+
+    def _check_opt_coord(name: str) -> int | None:
+        if name not in raw or raw[name] is None:
+            return None
+        v = raw[name]
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > 1000:
+            raise ValueError(f"Validation failed at '{prefix}.{name}': must be integer in [0, 1000], got {v!r}")
+        return int(v)
+
+    stop_on_unchanged = raw.get("stop_on_unchanged", True)
+    if not isinstance(stop_on_unchanged, bool):
+        raise ValueError(f"Validation failed at '{prefix}.stop_on_unchanged': boolean required")
+
+    return ScrollUntilSpec(
+        value=value.strip(),
+        source=source,
+        match_mode=match_mode,
+        direction=direction,
+        delta_y=_check_int("delta_y", 420, 60, 2400),
+        max_scrolls=_check_int("max_scrolls", 12, 1, 40),
+        step_wait_ms=_check_int("step_wait_ms", 180, 50, 2000),
+        x=_check_opt_coord("x"),
+        y=_check_opt_coord("y"),
+        stop_on_unchanged=stop_on_unchanged,
+        compiled_regex=compiled_re,
+    )
+
+
+def parse_read_text_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTextSpec:
+    """Strictly validates a `read_text` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "source", "filter", "match_mode", "max_items", "require_match"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    source = raw.get("source", "auto")
+    if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
+        )
+
+    flt = raw.get("filter", "")
+    if not isinstance(flt, str):
+        raise ValueError(f"Validation failed at '{prefix}.filter': string required")
+
+    match_mode = raw.get("match_mode", "contains")
+    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+        )
+
+    compiled_re: re.Pattern[str] | None = None
+    if match_mode == "regex" and flt.strip():
+        try:
+            compiled_re = re.compile(flt.strip(), re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.filter': invalid regex ({exc})") from exc
+
+    max_items = raw.get("max_items", 40)
+    if not isinstance(max_items, int) or isinstance(max_items, bool) or max_items < 1 or max_items > 120:
+        raise ValueError(f"Validation failed at '{prefix}.max_items': must be integer in [1, 120], got {max_items!r}")
+
+    require_match = raw.get("require_match", False)
+    if not isinstance(require_match, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_match': boolean required")
+
+    return ReadTextSpec(
+        source=source,
+        filter=flt.strip(),
+        match_mode=match_mode,
+        max_items=int(max_items),
+        require_match=require_match,
+        compiled_regex=compiled_re,
+    )
+
+
+def _compute_scroll_anchor(spec: ScrollUntilSpec, uia: Any, mon_info: Any) -> tuple[int, int]:
+    """Resolves normalized [0,1000] scroll coordinates (explicit or center of foreground window)."""
+    if spec.x is not None and spec.y is not None:
+        return (spec.x, spec.y)
+    # Try physical rect of foreground window on Windows so non-maximized windows scroll reliably!
+    fg = getattr(uia, "foreground", None)
+    if fg is not None and getattr(fg, "hwnd", 0) and mon_info is not None:
+        try:
+            from veripane_core_py.dpi import physical_to_norm
+            from veripane_core_py.uia import get_window_rect
+
+            rc = get_window_rect(int(fg.hwnd))
+            if rc is not None and (rc[2] - rc[0]) >= 60 and (rc[3] - rc[1]) >= 60:
+                cx, cy = physical_to_norm((rc[0] + rc[2]) // 2, (rc[1] + rc[3]) // 2, mon_info)
+                return (spec.x if spec.x is not None else cx, spec.y if spec.y is not None else cy)
+        except Exception:
+            pass
+    # Fallback: centroid of visible UIA elements, else screen center (500, 500)
+    els = getattr(uia, "elements", None) or []
+    if els:
+        xs = [(e.bbox_norm[0] + e.bbox_norm[2]) // 2 for e in els]
+        ys = [(e.bbox_norm[1] + e.bbox_norm[3]) // 2 for e in els]
+        cx = max(50, min(950, sum(xs) // len(xs)))
+        cy = max(50, min(950, sum(ys) // len(ys)))
+        return (spec.x if spec.x is not None else cx, spec.y if spec.y is not None else cy)
+    return (spec.x if spec.x is not None else 500, spec.y if spec.y is not None else 500)
+
+
+async def execute_scroll_until(
+    spec: ScrollUntilSpec,
+    *,
+    ipc: Any,
+    gatekeeper: Any,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    ocr_fn: Callable[[str, int, Any], Any] | None = None,
+    max_uia: int = 80,
+) -> ScrollUntilOutcome:
+    """Scrolls until `spec.value` becomes visible via COM UIA or Windows OCR, stopping at page end or E-Stop."""
+    from veripane_brain.gatekeeper import GateVerdict
+    from veripane_brain.protocol import ScrollAction
+
+    t0 = time.perf_counter()
+    proxy_click = ClickTextSpec(
+        text=spec.value,
+        source=spec.source,
+        match_mode=spec.match_mode,
+        compiled_regex=spec.compiled_regex,
+    )
+    signed_dy = -abs(spec.delta_y) if spec.direction == "down" else abs(spec.delta_y)
+    scrolls = 0
+    unchanged_streak = 0
+    prev_uia_sig: tuple[str, ...] | None = None
+    prev_ocr_sig: tuple[str, ...] | None = None
+    prev_b64: str | None = None
+    last_uia: Any = None
+
+    while True:
+        if is_emergency_stopped():
+            return ScrollUntilOutcome(
+                matched=False,
+                scrolls_performed=scrolls,
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                blocked_by_emergency_stop=True,
+                reason="Aborted scroll_until: EMERGENCY_STOP is active",
+                last_uia=last_uia,
+            )
+
+        uia = await ipc.request_uia(max_elements=max_uia if spec.source != "ocr" else 20)
+        last_uia = uia
+
+        # 1. Check COM UIA first when source in ("auto", "uia")
+        if spec.source in ("auto", "uia"):
+            el, _ = select_best_uia_match(uia.elements, proxy_click)
+            if el is not None:
+                x1, y1, x2, y2 = el.bbox_norm
+                cx, cy = (int(x1) + int(x2)) // 2, (int(y1) + int(y2)) // 2
+                elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                return ScrollUntilOutcome(
+                    matched=True,
+                    source="com_uia",
+                    matched_text=el.name or el.automation_id or spec.value,
+                    control_type=el.control_type,
+                    bbox_norm=(int(x1), int(y1), int(x2), int(y2)),
+                    center_norm=(cx, cy),
+                    scrolls_performed=scrolls,
+                    elapsed_ms=elapsed,
+                    reason=f"Found {spec.value!r} via COM UIA after {scrolls} scroll(s) in {elapsed:.1f} ms",
+                    last_uia=uia,
+                )
+
+        # 2. Check Windows OCR when source in ("auto", "ocr")
+        cur_b64: str | None = None
+        cur_ocr_sig: tuple[str, ...] | None = None
+        if spec.source in ("auto", "ocr") and ocr_fn is not None:
+            prev_f = ipc.frames.peek()
+            prev_fid = prev_f.frame_id if prev_f is not None else 0
+            await ipc.request_frame()
+            frame = await ipc.frames.wait_next(timeout=0.8, min_frame_id=prev_fid)
+            if frame is None:
+                frame = ipc.frames.peek()
+            cur_b64 = frame.image_base64 if frame is not None else ""
+            fg_hwnd = int(uia.foreground.hwnd) if uia.foreground else 0
+            mon_info = ipc.hello.monitor if ipc.hello else None
+            if cur_b64 or fg_hwnd:
+                ocr_res = await asyncio.to_thread(ocr_fn, cur_b64 or "", fg_hwnd, mon_info)
+                boxes = getattr(ocr_res, "boxes", None) or []
+                cur_ocr_sig = tuple(
+                    f"{getattr(b, 'text', '')}|{int(getattr(b, 'bbox_norm', (0, 0, 0, 0))[1])}"
+                    for b in boxes[:40]
+                )
+                box, _ = select_best_ocr_match(boxes, proxy_click)
+                if box is not None:
+                    x1, y1, x2, y2 = (int(v) for v in box.bbox_norm)
+                    cx, cy = (x1 + x2) // 2, (y1 + y2) // 2
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                    return ScrollUntilOutcome(
+                        matched=True,
+                        source="win_ocr",
+                        matched_text=str(box.text),
+                        control_type="OcrText",
+                        bbox_norm=(x1, y1, x2, y2),
+                        center_norm=(cx, cy),
+                        scrolls_performed=scrolls,
+                        elapsed_ms=elapsed,
+                        reason=f"Found {spec.value!r} via Windows OCR after {scrolls} scroll(s) in {elapsed:.1f} ms",
+                        last_uia=uia,
+                    )
+
+        # Detect end-of-scroll early (2 consecutive unchanged scroll states) so we never spin forever!
+        # Scale-independent: when OCR ran, compare OCR text+position signature directly; otherwise compare UIA + tight pixel delta!
+        cur_uia_sig = tuple(
+            f"{e.name}|{e.bbox_norm[1]}" for e in (uia.elements or [])[:40]
+        )
+        if scrolls > 0 and spec.stop_on_unchanged and is_live:
+            uia_same = (prev_uia_sig is not None and cur_uia_sig == prev_uia_sig)
+            if cur_ocr_sig is not None and prev_ocr_sig is not None:
+                content_same = (cur_ocr_sig == prev_ocr_sig)
+            else:
+                if cur_b64 is None:
+                    prev_f2 = ipc.frames.peek()
+                    prev_fid2 = prev_f2.frame_id if prev_f2 is not None else 0
+                    await ipc.request_frame()
+                    f2 = await ipc.frames.wait_next(timeout=0.5, min_frame_id=prev_fid2)
+                    cur_b64 = f2.image_base64 if f2 is not None else None
+                if prev_b64 and cur_b64:
+                    diff = analyze_frame_change(prev_b64, cur_b64)
+                    content_same = (not diff.get("invalid_image")) and float(diff.get("changed_pixel_ratio", 1.0)) < 0.0005
+                else:
+                    content_same = uia_same
+            if uia_same and content_same:
+                unchanged_streak += 1
+                if unchanged_streak >= 2:
+                    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+                    return ScrollUntilOutcome(
+                        matched=False,
+                        scrolls_performed=scrolls,
+                        reached_end=True,
+                        elapsed_ms=elapsed,
+                        reason=(
+                            f"scroll_until({spec.value!r}) reached end of scrollable area after "
+                            f"{scrolls} scroll(s) ({elapsed:.1f} ms): screen & UIA stopped changing"
+                        ),
+                        last_uia=uia,
+                    )
+            else:
+                unchanged_streak = 0
+        prev_uia_sig = cur_uia_sig
+        prev_ocr_sig = cur_ocr_sig
+        if cur_b64 is None and cur_ocr_sig is None and spec.stop_on_unchanged and is_live:
+            prev_f0 = ipc.frames.peek()
+            prev_fid0 = prev_f0.frame_id if prev_f0 is not None else 0
+            await ipc.request_frame()
+            f0 = await ipc.frames.wait_next(timeout=0.5, min_frame_id=prev_fid0)
+            prev_b64 = f0.image_base64 if f0 is not None else None
+        else:
+            prev_b64 = cur_b64
+
+        if scrolls >= spec.max_scrolls:
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            return ScrollUntilOutcome(
+                matched=False,
+                scrolls_performed=scrolls,
+                reached_end=False,
+                elapsed_ms=elapsed,
+                reason=f"scroll_until({spec.value!r}) not found after max_scrolls={spec.max_scrolls} ({elapsed:.1f} ms)",
+                last_uia=uia,
+            )
+
+        # Gatekeeper check before every wheel scroll!
+        sx, sy = _compute_scroll_anchor(spec, uia, ipc.hello.monitor if ipc.hello else None)
+        scroll_act = ScrollAction(x=sx, y=sy, delta_y=signed_dy)
+        dec = gatekeeper.evaluate(
+            action=scroll_act,
+            foreground=uia.foreground,
+            session_id=session_id,
+            screen_uia=uia.elements,
+        )
+        if dec.verdict != GateVerdict.ALLOW:
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            return ScrollUntilOutcome(
+                matched=False,
+                scrolls_performed=scrolls,
+                elapsed_ms=elapsed,
+                denied_by_gatekeeper=True,
+                gate_verdict=dec.verdict.value,
+                gate_tier=dec.tier.value,
+                gate_rule_id=dec.rule_id,
+                reason=dec.reason,
+                last_uia=uia,
+            )
+
+        exec_res = await ipc.execute_action(scroll_act)
+        if exec_res.blocked_by_emergency_stop or not exec_res.ok:
+            elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+            return ScrollUntilOutcome(
+                matched=False,
+                scrolls_performed=scrolls,
+                elapsed_ms=elapsed,
+                blocked_by_emergency_stop=bool(exec_res.blocked_by_emergency_stop),
+                reason=exec_res.message or "Scroll execution failed",
+                last_uia=uia,
+            )
+        scrolls += 1
+        if is_live:
+            await asyncio.sleep(spec.step_wait_ms / 1000.0)
+
+
+async def execute_read_text(
+    spec: ReadTextSpec,
+    *,
+    ipc: Any,
+    gatekeeper: Any,
+    is_emergency_stopped: Callable[[], bool],
+    ocr_fn: Callable[[str, int, Any], Any] | None = None,
+    max_uia: int = 100,
+) -> ReadTextOutcome:
+    """Reads visible text from foreground via COM UIA or Dual-Polarity Windows OCR with Tier-3 redaction."""
+    from veripane_brain.auth import AuthTier
+    from veripane_brain.gatekeeper import GateVerdict
+    from veripane_brain.protocol import WaitAction
+
+    t0 = time.perf_counter()
+    if is_emergency_stopped():
+        return ReadTextOutcome(
+            ok=False,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=True,
+            reason="Aborted read_text: EMERGENCY_STOP is active",
+        )
+
+    uia = await ipc.request_uia(max_elements=max_uia if spec.source != "ocr" else 0)
+    fg = uia.foreground
+    fg_proc = fg.process_name if fg else ""
+    fg_title = fg.window_title if fg else ""
+
+    # Tier-3 privacy guard: NEVER read or leak text from password managers, banking, UAC, or VeriPane HUD/consent!
+    if fg is not None:
+        dec = gatekeeper.evaluate(action=WaitAction(ms=0), foreground=fg, screen_uia=uia.elements)
+        if dec.verdict == GateVerdict.DENY and dec.tier == AuthTier.TIER_3_NEVER_TOUCH:
+            return ReadTextOutcome(
+                ok=False,
+                foreground_process=fg_proc,
+                foreground_title="[REDACTED Tier-3 Window]",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+                denied_by_tier3=True,
+                rule_id=dec.rule_id,
+                reason=dec.reason,
+                last_uia=uia,
+            )
+
+    def _keep(txt: str) -> bool:
+        if not spec.filter:
+            return True
+        ok, _ = _matches_text(txt, spec.filter, spec.match_mode, spec.compiled_regex)
+        return ok
+
+    # Extract non-chrome UIA text items
+    uia_items: list[dict[str, Any]] = []
+    seen_txt: set[str] = set()
+    content_uia_count = 0
+    for el in uia.elements or []:
+        t = (el.name or "").strip()
+        if not t:
+            continue
+        if t.lower() not in _CHROME_NAMES_LOW:
+            content_uia_count += 1
+        if not _keep(t):
+            continue
+        if t in seen_txt:
+            continue
+        seen_txt.add(t)
+        uia_items.append(
+            {
+                "text": t,
+                "control_type": el.control_type,
+                "bbox_norm": [int(v) for v in el.bbox_norm],
+            }
+        )
+        if len(uia_items) >= spec.max_items:
+            break
+
+    use_ocr = spec.source == "ocr" or (
+        spec.source == "auto" and ocr_fn is not None and (content_uia_count < 2 or (spec.filter and not uia_items))
+    )
+
+    if not use_ocr:
+        texts = [it["text"] for it in uia_items]
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        if spec.require_match and not texts:
+            return ReadTextOutcome(
+                ok=False,
+                source="com_uia",
+                foreground_process=fg_proc,
+                foreground_title=fg_title,
+                texts=[],
+                items=[],
+                elapsed_ms=elapsed,
+                reason=f"read_text(filter={spec.filter!r}) matched 0 UIA items on '{fg_proc}'",
+                last_uia=uia,
+            )
+        return ReadTextOutcome(
+            ok=True,
+            source="com_uia",
+            foreground_process=fg_proc,
+            foreground_title=fg_title,
+            texts=texts,
+            items=uia_items,
+            elapsed_ms=elapsed,
+            reason=f"Read {len(texts)} text item(s) via COM UIA in {elapsed:.1f} ms",
+            last_uia=uia,
+        )
+
+    # OCR path (zero-UIA Canvas/Web or explicit source="ocr")
+    ocr_items: list[dict[str, Any]] = []
+    if ocr_fn is not None:
+        prev_f = ipc.frames.peek()
+        prev_fid = prev_f.frame_id if prev_f is not None else 0
+        await ipc.request_frame()
+        frame = await ipc.frames.wait_next(timeout=0.8, min_frame_id=prev_fid)
+        if frame is None:
+            frame = ipc.frames.peek()
+        b64 = frame.image_base64 if frame is not None else ""
+        fg_hwnd = int(fg.hwnd) if fg else 0
+        mon_info = ipc.hello.monitor if ipc.hello else None
+        if b64 or fg_hwnd:
+            ocr_res = await asyncio.to_thread(ocr_fn, b64, fg_hwnd, mon_info)
+            seen_ocr: set[str] = set()
+            for box in getattr(ocr_res, "boxes", None) or []:
+                t = str(getattr(box, "text", "") or "").strip()
+                if not t or not _keep(t) or t in seen_ocr:
+                    continue
+                seen_ocr.add(t)
+                ocr_items.append(
+                    {
+                        "text": t,
+                        "control_type": "OcrText",
+                        "bbox_norm": [int(v) for v in getattr(box, "bbox_norm", (0, 0, 0, 0))],
+                    }
+                )
+                if len(ocr_items) >= spec.max_items:
+                    break
+
+    texts = [it["text"] for it in ocr_items]
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+    if spec.require_match and not texts:
+        return ReadTextOutcome(
+            ok=False,
+            source="win_ocr",
+            foreground_process=fg_proc,
+            foreground_title=fg_title,
+            texts=[],
+            items=[],
+            elapsed_ms=elapsed,
+            reason=f"read_text(filter={spec.filter!r}) matched 0 OCR items on '{fg_proc}'",
+            last_uia=uia,
+        )
+    return ReadTextOutcome(
+        ok=True,
+        source="win_ocr",
+        foreground_process=fg_proc,
+        foreground_title=fg_title,
+        texts=texts,
+        items=ocr_items,
+        elapsed_ms=elapsed,
+        reason=f"Read {len(texts)} text item(s) via Windows OCR in {elapsed:.1f} ms",
+        last_uia=uia,
+    )

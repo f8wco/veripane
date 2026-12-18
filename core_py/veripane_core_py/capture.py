@@ -511,11 +511,16 @@ class _PersistentGdiCapturer:
         self._view = np.ctypeslib.as_array(buf).reshape((self.h, self.w, 4))
 
     def capture_bgra(self, scale_width: int) -> tuple[np.ndarray, int, int]:
-        if not IS_WINDOWS or self._view is None:
+        if not IS_WINDOWS:
             bgra = np.empty((self.h, self.w, 4), dtype=np.uint8)
             bgra[:, :, :3] = (28, 22, 18)
             bgra[:, :, 3] = 255
             return (bgra, self.w, self.h)
+
+        if self._view is None:
+            self._init()
+        if self._view is None:
+            raise RuntimeError("GDI capturer failed to initialize DIBSection")
 
         if not gdi32.BitBlt(
             self._hdc_mem,
@@ -528,7 +533,20 @@ class _PersistentGdiCapturer:
             self.monitor.top,
             SRCCOPY,
         ):
-            raise RuntimeError(f"BitBlt failed (err={ctypes.get_last_error()})")
+            # Self-heal invalidated DC handles (err=6 ERROR_INVALID_HANDLE after RDP reconnect/lock)
+            self._init()
+            if self._view is None or not gdi32.BitBlt(
+                self._hdc_mem,
+                0,
+                0,
+                self.w,
+                self.h,
+                self._hdc_screen,
+                self.monitor.left,
+                self.monitor.top,
+                SRCCOPY,
+            ):
+                raise RuntimeError(f"BitBlt failed (err={ctypes.get_last_error()})")
 
         if scale_width > 0 and self.w > scale_width:
             eh = max(1, int(round(self.h * (scale_width / self.w))))

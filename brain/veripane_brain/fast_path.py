@@ -253,6 +253,20 @@ class CrossAppOrchestrator:
         self.memory = memory or ActionMemoryStore()
         self.work_dir = Path(work_dir) if work_dir else Path(tempfile.gettempdir()) / "veripane_work"
         self.work_dir.mkdir(parents=True, exist_ok=True)
+        # Dedicated isolated warm Edge window (only our own edge_fast_profile HWND — never user's browser!)
+        self._warm_edge_hwnd: int | None = None
+
+    def close(self) -> None:
+        """Closes any dedicated warm automation windows owned by this orchestrator."""
+        if self._warm_edge_hwnd is not None:
+            w32 = _win32_helpers()
+            if w32 is not None:
+                try:
+                    if w32["is_window_alive"](self._warm_edge_hwnd):
+                        w32["post_close_window"](self._warm_edge_hwnd)
+                except Exception:
+                    pass
+            self._warm_edge_hwnd = None
 
     async def execute_goal(
         self,
@@ -1020,6 +1034,7 @@ class CrossAppOrchestrator:
 
         proc: subprocess.Popen | None = None
         hwnd: int | None = None
+        reused_warm = False
         launch_attempts = 0
         nav_attempts = 0
         focus_recoveries = 0
@@ -1028,15 +1043,33 @@ class CrossAppOrchestrator:
         navigated = False
 
         try:
-            for launch_try in range(1, 3):
-                launch_attempts = launch_try
-                if self.ipc.emergency_stop:
-                    return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", auth_tier=AuthTier.TIER_1_SESSION_GRANT.value, blocked_reason="EMERGENCY_STOP triggered before Edge launch")
-                proc, before_hwnds = _launch_edge_window()
-                hwnd = await _wait_for_new_edge(before_hwnds, timeout_s=6.0)
-                if hwnd is not None:
-                    break
-                logger.warning("Edge launch attempt %d did not surface a window; retrying", launch_try)
+            # Reuse our own dedicated isolated warm Edge window if still alive & visible (skips ~600ms launch+settle!)
+            if self._warm_edge_hwnd is not None and w32["is_window_alive"](self._warm_edge_hwnd):
+                warm_info = w32["get_window_info"](self._warm_edge_hwnd)
+                warm_rc = w32["get_window_rect"](self._warm_edge_hwnd)
+                if (
+                    warm_info is not None
+                    and "msedge" in (warm_info.process_name or "").lower()
+                    and warm_rc is not None
+                    and (warm_rc[2] - warm_rc[0]) >= 200
+                    and (warm_rc[3] - warm_rc[1]) >= 150
+                ):
+                    hwnd = self._warm_edge_hwnd
+                    reused_warm = True
+                else:
+                    self._warm_edge_hwnd = None
+
+            if hwnd is None:
+                for launch_try in range(1, 3):
+                    launch_attempts = launch_try
+                    if self.ipc.emergency_stop:
+                        return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", auth_tier=AuthTier.TIER_1_SESSION_GRANT.value, blocked_reason="EMERGENCY_STOP triggered before Edge launch")
+                    proc, before_hwnds = _launch_edge_window()
+                    hwnd = await _wait_for_new_edge(before_hwnds, timeout_s=6.0)
+                    if hwnd is not None:
+                        self._warm_edge_hwnd = hwnd
+                        break
+                    logger.warning("Edge launch attempt %d did not surface a window; retrying", launch_try)
 
             if hwnd is None:
                 return SubTaskOutcome(
@@ -1057,13 +1090,20 @@ class CrossAppOrchestrator:
                 focus_recoveries += 1
             if self.ipc.emergency_stop:
                 return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", auth_tier=AuthTier.TIER_1_SESSION_GRANT.value, blocked_reason="EMERGENCY_STOP triggered during Edge focus")
-            # Brief Chromium renderer/omnibox settle so first Ctrl+L never drops (20/20 verified)
-            await asyncio.sleep(0.16)
+            # Cold Chromium renderer needs ~160ms omnibox settle; warm window is already live!
+            if not reused_warm:
+                await asyncio.sleep(0.16)
 
             rc = w32["get_window_rect"](hwnd)
             assert rc is not None
             fg = w32["get_window_info"](hwnd)
             initial_title = fg.window_title if fg else "about:blank"
+            # If repeating the exact same query on the warm window, open a fresh tab so title transition is genuine!
+            if reused_warm and is_edge_search_verified("", initial_title, query):
+                await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "t"]))
+                await asyncio.sleep(0.06)
+                fg_t = w32["get_window_info"](hwnd)
+                initial_title = fg_t.window_title if fg_t else "new tab"
 
             x1n, y1n = w32["physical_to_norm"](rc[0], rc[1], mon)
             x2n, y2n = w32["physical_to_norm"](rc[2], rc[3], mon)
@@ -1092,12 +1132,14 @@ class CrossAppOrchestrator:
                     if tries2 > 1 or attempt > 1:
                         focus_recoveries += 1
 
-                click_pt = (cx_n, cy_n) if attempt == 1 else (addr_x_n, addr_y_n)
-                ok_c, msg_c, tier_c = await self._audit_and_execute(
-                    ClickAction(x=click_pt[0], y=click_pt[1]), foreground=fg, session_id=session_id
-                )
-                if not ok_c:
-                    return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted" if self.ipc.emergency_stop else path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="aborted" if self.ipc.emergency_stop else "blocked", auth_tier=tier_c, blocked_reason=msg_c)
+                # Cold window or retry: click to anchor focus; warm focused window jumps straight to Ctrl+L!
+                if not reused_warm or attempt > 1 or not fg_ok:
+                    click_pt = (cx_n, cy_n) if attempt == 1 else (addr_x_n, addr_y_n)
+                    ok_c, msg_c, tier_c = await self._audit_and_execute(
+                        ClickAction(x=click_pt[0], y=click_pt[1]), foreground=fg, session_id=session_id
+                    )
+                    if not ok_c:
+                        return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted" if self.ipc.emergency_stop else path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="aborted" if self.ipc.emergency_stop else "blocked", auth_tier=tier_c, blocked_reason=msg_c)
 
                 if attempt > 1:
                     await self.ipc.execute_action(KeyPressAction(key="esc"))
@@ -1108,12 +1150,12 @@ class CrossAppOrchestrator:
                 )
                 if not ok_l:
                     return SubTaskOutcome("edge_search", spec.raw_goal, False, "aborted" if self.ipc.emergency_stop else path_label, round((time.perf_counter() - t0) * 1000.0, 1), status="aborted" if self.ipc.emergency_stop else "blocked", auth_tier=tier_l, blocked_reason=msg_l)
-                await asyncio.sleep(0.05 if attempt == 1 else 0.07)
+                await asyncio.sleep(0.035 if (reused_warm and attempt == 1) else (0.05 if attempt == 1 else 0.07))
 
                 prev_clip = w32["read_clipboard_text"]()
                 if w32["write_clipboard_text"](query):
                     res_v = await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "v"]))
-                    await asyncio.sleep(0.055 if attempt == 1 else 0.07)
+                    await asyncio.sleep(0.04 if (reused_warm and attempt == 1) else (0.055 if attempt == 1 else 0.07))
                     if res_v.blocked_by_emergency_stop:
                         if prev_clip:
                             w32["write_clipboard_text"](prev_clip)
@@ -1180,6 +1222,7 @@ class CrossAppOrchestrator:
                     "launch_attempts": launch_attempts,
                     "nav_attempts": nav_attempts,
                     "focus_recoveries": focus_recoveries,
+                    "warm_window": reused_warm,
                 },
                 blocked_reason=(
                     "EMERGENCY_STOP active"
@@ -1188,7 +1231,9 @@ class CrossAppOrchestrator:
                 ),
             )
         finally:
-            if hwnd is not None and w32 is not None:
+            # Keep our isolated warm Edge window alive for fast subsequent searches when healthy;
+            # close & clear it if navigation failed, E-Stop fired, or it became invalid.
+            if not (navigated and not self.ipc.emergency_stop) and hwnd is not None and w32 is not None:
                 try:
                     w32["post_close_window"](hwnd)
                     close_dl = time.perf_counter() + 0.12
@@ -1196,9 +1241,11 @@ class CrossAppOrchestrator:
                         await asyncio.sleep(0.015)
                 except Exception:
                     pass
+                if self._warm_edge_hwnd == hwnd:
+                    self._warm_edge_hwnd = None
             if proc is not None and proc.poll() is None:
                 try:
-                    proc.wait(timeout=0.05)
+                    proc.wait(timeout=0.02)
                 except Exception:
                     pass
 
