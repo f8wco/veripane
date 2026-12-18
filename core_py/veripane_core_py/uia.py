@@ -121,6 +121,7 @@ _VT_WALKER_NEXT_SIBLING_BUILD_CACHE = 12
 _VT_ELEM_SET_FOCUS = 3
 _VT_ELEM_FIND_ALL_BUILD_CACHE = 8
 _VT_ELEM_BUILD_UPDATED_CACHE = 9
+_VT_ELEM_GET_CURRENT_PATTERN_AS = 14
 _VT_ELEM_GET_CACHED_CHILDREN = 19
 _VT_ELEM_CURRENT_CONTROL_TYPE = 21
 _VT_ELEM_CURRENT_NAME = 23
@@ -1061,6 +1062,7 @@ class _COM_GUID(ctypes.Structure):
 _UIA_PATTERN_INVOKE = 10000
 _UIA_PATTERN_VALUE = 10002
 _UIA_PATTERN_SCROLL = 10004
+_UIA_PATTERN_WINDOW = 10009
 _UIA_PATTERN_TEXT = 10014
 _UIA_PATTERN_TOGGLE = 10015
 _UIA_PATTERN_SCROLL_ITEM = 10017
@@ -1118,6 +1120,42 @@ _IID_TEXT_PATTERN = _COM_GUID(
     0x42C9,
     (ctypes.c_ubyte * 8)(0x9C, 0x59, 0x3B, 0x6D, 0x9A, 0x1E, 0x9B, 0x6A),
 )
+# Verified against HKLM:\SOFTWARE\Classes\Interface on Windows 11 x64
+_IID_WINDOW_PATTERN = _COM_GUID(
+    0x0FAEF453,
+    0x9208,
+    0x43EF,
+    (ctypes.c_ubyte * 8)(0xBB, 0xB2, 0x3B, 0x48, 0x51, 0x77, 0x86, 0x4F),
+)
+_WINDOW_VISUAL_STATE_NAMES = {
+    0: "normal",
+    1: "maximized",
+    2: "minimized",
+}
+_WINDOW_INTERACTION_STATE_NAMES = {
+    0: "running",
+    1: "closing",
+    2: "ready_for_user_interaction",
+    3: "blocked_by_modal_window",
+    4: "not_responding",
+}
+_DIALOG_CHROME_BUTTON_LOW = frozenset(
+    {
+        "minimize",
+        "maximize",
+        "close",
+        "restore",
+        "system",
+        "最小化",
+        "最大化",
+        "关闭",
+        "还原",
+        "向下还原",
+        "系统",
+    }
+)
+_DIALOG_INPUT_TYPES = frozenset({"Edit", "ComboBox", "CheckBox", "RadioButton", "Slider", "Spinner", "PasswordBox"})
+_DIALOG_PASSWORD_HINTS = ("password", "passwd", "passphrase", "pin", "密码", "口令")
 _SCROLL_AMOUNT_LARGE_DEC = 0
 _SCROLL_AMOUNT_SMALL_DEC = 1
 _SCROLL_AMOUNT_NO_AMOUNT = 2
@@ -2707,6 +2745,441 @@ def read_com_uia_control_tree(
         }
     except Exception as exc:
         logger.debug("read_com_uia_control_tree failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
+
+
+def _read_window_pattern_state(elem_ptr: ctypes.c_void_p) -> dict[str, Any]:
+    """Reads `IUIAutomationWindowPattern` (`10009`) properties from an element (slots 6..11)."""
+    out: dict[str, Any] = {
+        "has_window_pattern": False,
+        "can_maximize": False,
+        "can_minimize": False,
+        "is_modal": False,
+        "is_topmost": False,
+        "visual_state": "unknown",
+        "interaction_state": "unknown",
+    }
+    if not elem_ptr.value:
+        return out
+    wp = ctypes.c_void_p()
+    try:
+        fn_gp = _bind_vfn(
+            elem_ptr,
+            _VT_ELEM_GET_CURRENT_PATTERN_AS,
+            ctypes.c_long,
+            [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+        )
+        if fn_gp(elem_ptr, _UIA_PATTERN_WINDOW, ctypes.byref(_IID_WINDOW_PATTERN), ctypes.byref(wp)) < 0 or not wp.value:
+            return out
+        out["has_window_pattern"] = True
+        can_max = wintypes.BOOL(0)
+        can_min = wintypes.BOOL(0)
+        is_modal = wintypes.BOOL(0)
+        is_top = wintypes.BOOL(0)
+        vis_state = ctypes.c_int(-1)
+        int_state = ctypes.c_int(-1)
+        if _vcall(wp, 6, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(can_max)) >= 0:
+            out["can_maximize"] = bool(can_max.value)
+        if _vcall(wp, 7, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(can_min)) >= 0:
+            out["can_minimize"] = bool(can_min.value)
+        if _vcall(wp, 8, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(is_modal)) >= 0:
+            out["is_modal"] = bool(is_modal.value)
+        if _vcall(wp, 9, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(is_top)) >= 0:
+            out["is_topmost"] = bool(is_top.value)
+        if _vcall(wp, 10, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(vis_state)) >= 0:
+            out["visual_state"] = _WINDOW_VISUAL_STATE_NAMES.get(int(vis_state.value), "unknown")
+        if _vcall(wp, 11, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(int_state)) >= 0:
+            out["interaction_state"] = _WINDOW_INTERACTION_STATE_NAMES.get(int(int_state.value), "unknown")
+        return out
+    except Exception:
+        return out
+    finally:
+        if wp.value:
+            _com_release(wp)
+
+
+def inspect_com_uia_active_dialog(
+    fg_hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    include_inputs: bool = True,
+    include_in_window_dialogs: bool = True,
+    max_elements: int = 80,
+) -> dict[str, Any] | None:
+    """Zero-screenshot active modal dialog & WindowPattern state inspector (pure `ctypes`).
+
+    Combines Microsoft-signed `user32.dll` popup-owner inspection (`GetWindow(GW_ENABLEDPOPUP)`,
+    `GetLastActivePopup`, `GetClassNameW`, `IsWindowEnabled`) with COM UIA
+    `IUIAutomationWindowPattern` (`10009`) to detect:
+    1. Owned Win32 `#32770` / popup dialogs blocking the foreground window,
+    2. Foreground `#32770` or `WindowPattern.IsModal == True` modal windows,
+    3. Modern WinUI 3 / XAML in-window `ContentDialog` / child modal overlays.
+
+    Returns structured window state plus dialog title, message texts, buttons, and inputs
+    (with `PasswordBox` / password-labeled fields never read — always `"[REDACTED]"`).
+    """
+    if not IS_WINDOWS or user32 is None or not fg_hwnd:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindow.argtypes = [wintypes.HWND]
+        u32.IsWindow.restype = wintypes.BOOL
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.IsWindowEnabled.argtypes = [wintypes.HWND]
+        u32.IsWindowEnabled.restype = wintypes.BOOL
+        u32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+        u32.GetWindow.restype = wintypes.HWND
+        u32.GetLastActivePopup.argtypes = [wintypes.HWND]
+        u32.GetLastActivePopup.restype = wintypes.HWND
+
+        if not u32.IsWindow(int(fg_hwnd)):
+            return None
+
+        GW_OWNER = 4
+        GW_ENABLEDPOPUP = 6
+
+        fg_class = _get_class_name(int(fg_hwnd))
+        fg_title = _get_window_text(int(fg_hwnd))
+        fg_enabled = bool(u32.IsWindowEnabled(int(fg_hwnd)))
+        owner_hwnd = int(u32.GetWindow(int(fg_hwnd), GW_OWNER) or 0)
+        enabled_popup = int(u32.GetWindow(int(fg_hwnd), GW_ENABLEDPOPUP) or 0)
+        last_popup = int(u32.GetLastActivePopup(int(fg_hwnd)) or 0)
+
+        ctx = _get_thread_uia()
+        fg_wp: dict[str, Any] = {
+            "has_window_pattern": False,
+            "can_maximize": False,
+            "can_minimize": False,
+            "is_modal": False,
+            "is_topmost": False,
+            "visual_state": "unknown",
+            "interaction_state": "unknown",
+        }
+        fg_elem = ctypes.c_void_p()
+        if ctx.ready:
+            if (
+                _vcall(
+                    ctx.uia,
+                    _VT_UIA_ELEMENT_FROM_HANDLE,
+                    ctypes.c_long,
+                    [wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)],
+                    int(fg_hwnd),
+                    ctypes.byref(fg_elem),
+                )
+                >= 0
+                and fg_elem.value
+            ):
+                to_release.append(fg_elem)
+                fg_wp = _read_window_pattern_state(fg_elem)
+
+        has_dialog = False
+        is_modal = bool(fg_wp["is_modal"])
+        dialog_kind = "none"
+        dialog_hwnd = 0
+        dialog_title = ""
+        dialog_class = ""
+        dialog_owner_hwnd = owner_hwnd
+        in_window_dialog_node: dict[str, Any] | None = None
+
+        # Case 1: Foreground owns an active enabled popup modal (classic Win32 / MFC / Qt / Electron)
+        if (
+            enabled_popup
+            and enabled_popup != int(fg_hwnd)
+            and u32.IsWindow(enabled_popup)
+            and u32.IsWindowVisible(enabled_popup)
+        ):
+            p_cls = _get_class_name(enabled_popup)
+            if p_cls.lower() not in _POPUP_MENU_CLASSES:
+                has_dialog = True
+                is_modal = True
+                dialog_hwnd = enabled_popup
+                dialog_class = p_cls
+                dialog_title = _get_window_text(enabled_popup)
+                dialog_owner_hwnd = int(fg_hwnd)
+                dialog_kind = "win32_dialog" if p_cls == "#32770" else "owned_popup"
+
+        # Case 2: GetLastActivePopup points to a separate visible popup window while owner is disabled/blocked
+        if (
+            not has_dialog
+            and last_popup
+            and last_popup != int(fg_hwnd)
+            and u32.IsWindow(last_popup)
+            and u32.IsWindowVisible(last_popup)
+        ):
+            p_cls = _get_class_name(last_popup)
+            if p_cls.lower() not in _POPUP_MENU_CLASSES:
+                popup_modal = False
+                if ctx.ready:
+                    pe = ctypes.c_void_p()
+                    if (
+                        _vcall(
+                            ctx.uia,
+                            _VT_UIA_ELEMENT_FROM_HANDLE,
+                            ctypes.c_long,
+                            [wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)],
+                            int(last_popup),
+                            ctypes.byref(pe),
+                        )
+                        >= 0
+                        and pe.value
+                    ):
+                        to_release.append(pe)
+                        popup_modal = bool(_read_window_pattern_state(pe).get("is_modal", False))
+                if (
+                    p_cls == "#32770"
+                    or popup_modal
+                    or (not fg_enabled)
+                    or fg_wp["interaction_state"] == "blocked_by_modal_window"
+                ):
+                    has_dialog = True
+                    is_modal = bool(popup_modal or (not fg_enabled) or p_cls == "#32770")
+                    dialog_hwnd = last_popup
+                    dialog_class = p_cls
+                    dialog_title = _get_window_text(last_popup)
+                    dialog_owner_hwnd = int(fg_hwnd)
+                    dialog_kind = "win32_dialog" if p_cls == "#32770" else "owned_popup"
+
+        # Case 3: Foreground window itself is a Win32 `#32770` dialog
+        # Exclude full dialog-based top-level apps (e.g. msinfo32.exe / charmap.exe) that have
+        # owner_hwnd == 0, is_modal == False, AND both can_maximize & can_minimize == True!
+        if not has_dialog and fg_class == "#32770":
+            is_dialog_app_window = (
+                owner_hwnd == 0
+                and not fg_wp["is_modal"]
+                and fg_wp["can_maximize"]
+                and fg_wp["can_minimize"]
+            )
+            if not is_dialog_app_window:
+                has_dialog = True
+                owner_disabled = bool(
+                    owner_hwnd and u32.IsWindow(owner_hwnd) and not u32.IsWindowEnabled(owner_hwnd)
+                )
+                is_modal = bool(
+                    fg_wp["is_modal"]
+                    or owner_disabled
+                    or (owner_hwnd == 0 and not fg_wp["can_maximize"] and not fg_wp["can_minimize"])
+                )
+                dialog_hwnd = int(fg_hwnd)
+                dialog_class = fg_class
+                dialog_title = fg_title
+                dialog_kind = "win32_dialog"
+
+        # Case 4: Foreground window itself reports `IUIAutomationWindowPattern.IsModal == True`
+        if not has_dialog and fg_wp["is_modal"]:
+            has_dialog = True
+            is_modal = True
+            dialog_hwnd = int(fg_hwnd)
+            dialog_class = fg_class
+            dialog_title = fg_title
+            dialog_kind = "uia_modal_window"
+
+        # Case 5: Modern WinUI 3 / XAML / Chromium in-window modal (e.g., Notepad `ContentDialog`)
+        if not has_dialog and include_in_window_dialogs and ctx.ready:
+            # Fast shallow scan (depth 2, <= 25 nodes) catches nested modal Window / ContentDialog in ~5-15 ms;
+            # only expands deeper children when a ContentDialog / modal Window candidate is actually present!
+            tree_res = read_com_uia_control_tree(
+                int(fg_hwnd),
+                monitor,
+                max_depth=2,
+                max_nodes=25,
+                include_offscreen=False,
+                interactive_only=False,
+            )
+            if tree_res and isinstance(tree_res.get("tree"), dict):
+                root_t = tree_res["tree"]
+                dq = deque(root_t.get("children") or [])
+                while dq:
+                    nd = dq.popleft()
+                    ct = str(nd.get("control_type") or "")
+                    aid = str(nd.get("automation_id") or "")
+                    nm = str(nd.get("name") or "")
+                    aid_low = aid.lower()
+                    if (
+                        (ct == "Window" and aid_low != "titlebar")
+                        or "contentdialog" in aid_low
+                        or aid_low in ("dialog", "modaldialog", "alertdialog", "popuphost")
+                    ):
+                        # Re-fetch the matched dialog subtree cleanly to depth 4 if shallow scan truncated its children
+                        deep_res = read_com_uia_control_tree(
+                            int(fg_hwnd),
+                            monitor,
+                            max_depth=4,
+                            max_nodes=max_elements,
+                            include_offscreen=False,
+                            interactive_only=False,
+                            root_automation_id=aid if aid else "",
+                            root_control_type=ct if not aid else "",
+                            root_target=nm if (not aid and nm) else "",
+                        )
+                        cand_node = deep_res["tree"] if (deep_res and isinstance(deep_res.get("tree"), dict)) else nd
+                        sub_q = deque(cand_node.get("children") or [])
+                        has_btn = False
+                        while sub_q:
+                            sn = sub_q.popleft()
+                            if sn.get("control_type") == "Button":
+                                has_btn = True
+                                break
+                            for sc in sn.get("children") or []:
+                                sub_q.append(sc)
+                        if has_btn:
+                            in_window_dialog_node = cand_node
+                            has_dialog = True
+                            is_modal = True
+                            dialog_hwnd = int(fg_hwnd)
+                            dialog_class = fg_class
+                            dialog_title = nm or fg_title
+                            dialog_owner_hwnd = int(fg_hwnd)
+                            dialog_kind = "content_dialog"
+                            break
+                    for ch in nd.get("children") or []:
+                        dq.append(ch)
+
+        message_texts: list[str] = []
+        buttons: list[dict[str, Any]] = []
+        inputs: list[dict[str, Any]] = []
+        has_password_input = False
+
+        if has_dialog:
+            seen_msgs: set[str] = set()
+            title_low = dialog_title.strip().lower()
+
+            def _is_pwd_control(ct_s: str, nm_s: str, aid_s: str) -> bool:
+                if ct_s.lower() == "passwordbox":
+                    return True
+                comb = f"{nm_s} {aid_s}".lower()
+                return any(h in comb for h in _DIALOG_PASSWORD_HINTS)
+
+            def _ingest_item(
+                ct_s: str,
+                nm_s: str,
+                aid_s: str,
+                en_b: bool,
+                bbox_n: tuple[int, int, int, int] | list[int],
+                val_s: str | None = None,
+            ) -> None:
+                nonlocal has_password_input
+                nm_clean = (nm_s or "").strip()
+                if ct_s == "Button":
+                    if not nm_clean and not aid_s:
+                        return
+                    buttons.append(
+                        {
+                            "name": nm_clean[:120],
+                            "automation_id": (aid_s or "")[:80],
+                            "is_enabled": bool(en_b),
+                            "bbox_norm": [int(bbox_n[0]), int(bbox_n[1]), int(bbox_n[2]), int(bbox_n[3])],
+                        }
+                    )
+                elif ct_s in ("Text", "Document"):
+                    txt = nm_clean or (val_s or "").strip()
+                    if txt and txt.lower() != title_low and txt not in seen_msgs and len(message_texts) < 20:
+                        seen_msgs.add(txt)
+                        message_texts.append(txt[:500])
+                elif include_inputs and ct_s in _DIALOG_INPUT_TYPES:
+                    is_pwd = _is_pwd_control(ct_s, nm_clean, aid_s or "")
+                    if is_pwd:
+                        has_password_input = True
+                    inputs.append(
+                        {
+                            "name": nm_clean[:120],
+                            "control_type": ct_s,
+                            "automation_id": (aid_s or "")[:80],
+                            "is_enabled": bool(en_b),
+                            "is_password": is_pwd,
+                            "value": "[REDACTED]" if is_pwd else (str(val_s or "")[:300]),
+                        }
+                    )
+
+            if in_window_dialog_node is not None:
+                dq2 = deque(in_window_dialog_node.get("children") or [])
+                seen_n = 0
+                while dq2 and seen_n < max_elements:
+                    nd = dq2.popleft()
+                    seen_n += 1
+                    _ingest_item(
+                        str(nd.get("control_type") or ""),
+                        str(nd.get("name") or ""),
+                        str(nd.get("automation_id") or ""),
+                        bool(nd.get("is_enabled", True)),
+                        nd.get("bbox_norm") or [0, 0, 0, 0],
+                        val_s=nd.get("value"),
+                    )
+                    for ch in nd.get("children") or []:
+                        dq2.append(ch)
+            elif dialog_hwnd > 0:
+                mon = monitor
+                if mon is None:
+                    from veripane_core_py.dpi import get_primary_monitor_info
+
+                    mon = get_primary_monitor_info()
+                els = ctx.walk_subtree_cached(dialog_hwnd, mon, max_elements) if ctx.ready else []
+                for el in els:
+                    _ingest_item(
+                        el.control_type,
+                        el.name,
+                        el.automation_id,
+                        el.is_enabled,
+                        el.bbox_norm,
+                        val_s=getattr(el, "value", None),
+                    )
+                if not buttons and not message_texts and user32 is not None:
+                    @WNDENUMPROC
+                    def _dlg_child_cb(ch_h, _lp):
+                        if not user32.IsWindowVisible(ch_h):
+                            return True
+                        c_cls = _get_class_name(int(ch_h))
+                        c_txt = _get_window_text(int(ch_h))
+                        rc_c = RECT()
+                        bn = (0, 0, 0, 0)
+                        if user32.GetWindowRect(ch_h, ctypes.byref(rc_c)):
+                            x1n, y1n = physical_to_norm(int(rc_c.left), int(rc_c.top), mon)
+                            x2n, y2n = physical_to_norm(int(rc_c.right), int(rc_c.bottom), mon)
+                            bn = (x1n, y1n, x2n, y2n)
+                        _ingest_item(
+                            _infer_control_type(c_cls),
+                            c_txt,
+                            c_cls,
+                            bool(user32.IsWindowEnabled(ch_h)),
+                            bn,
+                            val_s=c_txt if _infer_control_type(c_cls) == "Edit" else None,
+                        )
+                        return True
+
+                    user32.EnumChildWindows(int(dialog_hwnd), _dlg_child_cb, 0)
+
+            non_chrome = [
+                b for b in buttons if b["name"].strip().lower() not in _DIALOG_CHROME_BUTTON_LOW
+            ]
+            if non_chrome:
+                buttons = non_chrome
+
+        return {
+            "has_dialog": has_dialog,
+            "is_modal": is_modal,
+            "dialog_kind": dialog_kind,
+            "dialog_hwnd": dialog_hwnd,
+            "dialog_title": dialog_title[:200],
+            "dialog_class": dialog_class[:80],
+            "owner_hwnd": dialog_owner_hwnd,
+            "window_visual_state": fg_wp["visual_state"],
+            "window_interaction_state": fg_wp["interaction_state"],
+            "can_maximize": fg_wp["can_maximize"],
+            "can_minimize": fg_wp["can_minimize"],
+            "is_topmost": fg_wp["is_topmost"],
+            "message_texts": message_texts,
+            "buttons": buttons[:20],
+            "inputs": inputs[:20],
+            "has_password_input": has_password_input,
+        }
+    except Exception as exc:
+        logger.debug("inspect_com_uia_active_dialog failed cleanly: %s", exc)
         return None
     finally:
         for p in reversed(to_release):

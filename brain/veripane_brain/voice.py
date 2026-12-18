@@ -37,11 +37,12 @@ logger = logging.getLogger(__name__)
 os.environ.setdefault("HF_HUB_DISABLE_XET", "1")
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")
 
-_STOP_PHRASE_RX = re.compile(
-    r"(?:停止|停下|停一下|快停|别动|不要动|别点|住手|急停|紧急停止|暂停|中止|终止|取消操作|取消任务|撤回|算了别弄|"
-    r"\b(?:stop|halt|abort|freeze|cancel|emergency\s*stop)\b)",
-    re.IGNORECASE,
+_STOP_PHRASE_LOW_RX = re.compile(
+    r"停止|停下|停一下|快停|别动|不要动|别点|住手|急停|紧急停止|暂停|中止|终止|取消操作|取消任务|撤回|算了别弄|"
+    r"\b(?:stop|halt|abort|freeze|cancel|emergency\s*stop)\b"
 )
+# Backward-compatible alias (compiled case-insensitively for external callers)
+_STOP_PHRASE_RX = re.compile(_STOP_PHRASE_LOW_RX.pattern, re.IGNORECASE)
 
 # Standalone short stop exclamation ("停", "停!", "停。") without matching words like "停留"
 _SHORT_STOP_RX = re.compile(r"^[呃嗯啊喂哎诶\s]*(?:停+|停啊|停吧|停呀)[!！。.,，\s]*$")
@@ -49,10 +50,34 @@ _SHORT_STOP_RX = re.compile(r"^[呃嗯啊喂哎诶\s]*(?:停+|停啊|停吧|停�
 
 def is_stop_phrase(text: str) -> bool:
     """Returns True when a voice transcript expresses an immediate stop/halt intent."""
-    cleaned = (text or "").strip()
+    if not text:
+        return False
+    low = text.lower()
+    # Exact C-level substring prefilter covering 100% of `_STOP_PHRASE_LOW_RX` & `_SHORT_STOP_RX` branches.
+    if not (
+        "停" in low
+        or "别" in low
+        or "不要动" in low
+        or "取消" in low
+        or "stop" in low
+        or "abort" in low
+        or "cancel" in low
+        or "halt" in low
+        or "freeze" in low
+        or "住手" in low
+        or "中止" in low
+        or "终止" in low
+        or "撤回" in low
+    ):
+        return False
+    cleaned = low.strip()
     if not cleaned:
         return False
-    return bool(_STOP_PHRASE_RX.search(cleaned) or _SHORT_STOP_RX.match(cleaned))
+    if _STOP_PHRASE_LOW_RX.search(cleaned) is not None:
+        return True
+    if "停" in cleaned and _SHORT_STOP_RX.match(cleaned) is not None:
+        return True
+    return False
 
 
 @dataclass(frozen=True)
@@ -125,33 +150,47 @@ class _SenseVoiceOnnxEngine:
         self._fb_t = np.ascontiguousarray(fb.T, dtype=np.float32)
 
     def _fbank80(self, wav_pm32768: np.ndarray) -> np.ndarray:
-        if wav_pm32768.size < self._frame_len:
-            wav_pm32768 = np.pad(wav_pm32768, (0, self._frame_len - wav_pm32768.size))
-        n_frames = 1 + (wav_pm32768.size - self._frame_len) // self._frame_shift
-        idx = np.arange(self._frame_len)[None, :] + np.arange(n_frames)[:, None] * self._frame_shift
-        frames = wav_pm32768[idx].astype(np.float32)
+        wav = (
+            wav_pm32768
+            if (wav_pm32768.dtype == np.float32 and wav_pm32768.flags.c_contiguous)
+            else np.ascontiguousarray(wav_pm32768, dtype=np.float32)
+        )
+        if wav.size < self._frame_len:
+            wav = np.pad(wav, (0, self._frame_len - wav.size))
+        # Zero-index-array strided framing + in-place DC removal, pre-emphasis & Hamming window
+        view = np.lib.stride_tricks.sliding_window_view(wav, self._frame_len)[:: self._frame_shift]
+        frames = np.array(view, dtype=np.float32, copy=True)
         frames -= frames.mean(axis=1, keepdims=True)
-        frames[:, 1:] -= 0.97 * frames[:, :-1]
-        frames[:, 0] *= 0.03
-        frames *= self._win[None, :]
+        frames[:, 1:] -= np.float32(0.97) * frames[:, :-1]
+        frames[:, 0] *= np.float32(0.03)
+        frames *= self._win
         spec = np.fft.rfft(frames, n=self._n_fft, axis=1)
-        power = (spec.real * spec.real + spec.imag * spec.imag).astype(np.float32)
-        mel_e = np.maximum(power @ self._fb_t, 1.1920929e-07)
-        return np.log(mel_e).astype(np.float32)
+        power = spec.real * spec.real
+        power += spec.imag * spec.imag
+        if power.dtype != np.float32:
+            power = power.astype(np.float32)
+        mel_e = power @ self._fb_t
+        np.maximum(mel_e, np.float32(1.1920929e-07), out=mel_e)
+        np.log(mel_e, out=mel_e)
+        return mel_e
 
     def _lfr(self, feats: np.ndarray) -> np.ndarray:
-        t_len = feats.shape[0]
+        t_len, d = feats.shape
         m, n = self.lfr_m, self.lfr_n
-        t_lfr = int(math.ceil(t_len / n))
-        left_pad = np.repeat(feats[:1], (m - 1) // 2, axis=0)
-        padded = np.vstack([left_pad, feats])
-        t_new = padded.shape[0]
+        t_lfr = (t_len + n - 1) // n
+        left = (m - 1) // 2
         needed = (t_lfr - 1) * n + m
-        if needed > t_new:
-            padded = np.vstack([padded, np.repeat(padded[-1:], needed - t_new, axis=0)])
-        starts = np.arange(t_lfr) * n
-        win_idx = starts[:, None] + np.arange(m)[None, :]
-        return padded[win_idx].reshape(t_lfr, -1).astype(np.float32)
+        total = max(left + t_len, needed)
+        # Single-allocation padded buffer + zero-index strided view (bit-exact with vstack+fancy-index)
+        padded = np.empty((total, d), dtype=np.float32)
+        if left > 0:
+            padded[:left] = feats[0]
+        padded[left : left + t_len] = feats
+        if total > left + t_len:
+            padded[left + t_len :] = feats[-1]
+        s0, s1 = padded.strides
+        view = np.lib.stride_tricks.as_strided(padded, shape=(t_lfr, m * d), strides=(n * s0, s1))
+        return np.ascontiguousarray(view, dtype=np.float32)
 
     def recognize(self, wav16_f32_unit: np.ndarray, *, language: str = "zh") -> str:
         pcm = (wav16_f32_unit * 32768.0).astype(np.float32)
@@ -199,14 +238,39 @@ def read_wav_pcm16_mono(audio_path: str | Path) -> tuple[np.ndarray, int]:
 
 
 def resample_linear(samples: np.ndarray, src_rate: int, dst_rate: int = 16000) -> np.ndarray:
-    """Fast pure-numpy linear resampler to 16 kHz mono float32."""
-    if src_rate == dst_rate or samples.size == 0:
+    """Fast O(N) uniform-grid pure-numpy linear resampler to 16 kHz mono float32."""
+    n_src = samples.size
+    if src_rate == dst_rate or n_src == 0:
         return np.ascontiguousarray(samples, dtype=np.float32)
-    dst_len = max(1, int(round(samples.size * (dst_rate / float(src_rate)))))
-    x_old = np.linspace(0.0, 1.0, samples.size, dtype=np.float64)
-    x_new = np.linspace(0.0, 1.0, dst_len, dtype=np.float64)
-    out = np.interp(x_new, x_old, samples.astype(np.float64))
-    return np.ascontiguousarray(out, dtype=np.float32)
+    dst_len = max(1, int(round(n_src * (dst_rate / float(src_rate)))))
+    s32 = (
+        samples
+        if (samples.dtype == np.float32 and samples.flags.c_contiguous)
+        else np.ascontiguousarray(samples, dtype=np.float32)
+    )
+    if n_src == 1:
+        return np.full(dst_len, s32[0], dtype=np.float32)
+    if dst_len == 1:
+        return s32[:1].copy()
+    step = (n_src - 1) / float(dst_len - 1)
+    # In-place float64 fractional grid + single reused int32 index buffer (zero binary search!)
+    pos = np.arange(dst_len, dtype=np.float64)
+    pos *= step
+    idx_dtype = np.int32 if n_src < 2_000_000_000 else np.intp
+    idx = pos.astype(idx_dtype)
+    pos -= idx
+    frac = pos.astype(np.float32)
+    if idx[-1] >= n_src:
+        idx[-1] = n_src - 1
+    y0 = s32[idx]
+    idx += 1
+    if idx[-1] >= n_src:
+        idx[-1] = n_src - 1
+    out = s32[idx]
+    out -= y0
+    out *= frac
+    out += y0
+    return out
 
 
 def write_wav_pcm16_mono(path: str | Path, samples: np.ndarray, sample_rate: int = 16000) -> Path:
@@ -344,7 +408,7 @@ class WinMMRecorder:
                     if nbytes > 0:
                         chunk = np.frombuffer(raw_bufs[idx].raw[:nbytes], dtype=np.int16).astype(np.float32) / 32768.0
                         captured.append(chunk)
-                        rms = float(np.sqrt(np.mean(chunk * chunk)))
+                        rms = math.sqrt(float(np.dot(chunk, chunk)) / chunk.size) if chunk.size else 0.0
                         if rms >= silence_rms:
                             heard_speech = True
                             silent_sec = 0.0
@@ -627,7 +691,7 @@ class VoiceStopWatcher:
             chunk = wav16[offset : offset + chunk_len]
             if pace_realtime:
                 await asyncio.sleep(chunk.size / 16000.0)
-            rms = float(np.sqrt(np.mean(chunk * chunk))) if chunk.size else 0.0
+            rms = math.sqrt(float(np.dot(chunk, chunk)) / chunk.size) if chunk.size else 0.0
             if rms >= self.rms_threshold:
                 if speech_started_at is None:
                     speech_started_at = time.perf_counter()

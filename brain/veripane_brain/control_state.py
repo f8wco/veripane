@@ -1294,3 +1294,387 @@ async def execute_read_control_tree(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 35th Zero-Coordinate Primitive: `read_active_dialog`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadActiveDialogSpec:
+    include_inputs: bool = True
+    include_in_window_dialogs: bool = True
+    require_dialog: bool = False
+    max_elements: int = 80
+
+
+@dataclass
+class ReadActiveDialogOutcome:
+    ok: bool
+    status: str  # "dialog_detected" | "no_dialog" | "no_active_dialog" | "denied" | "blocked_by_emergency_stop"
+    has_dialog: bool = False
+    is_modal: bool = False
+    dialog_kind: str = "none"  # "win32_dialog" | "owned_popup" | "uia_modal_window" | "content_dialog" | "none"
+    dialog_hwnd: int = 0
+    dialog_title: str = ""
+    dialog_class: str = ""
+    owner_hwnd: int = 0
+    window_visual_state: str = "unknown"
+    window_interaction_state: str = "unknown"
+    can_maximize: bool = False
+    can_minimize: bool = False
+    is_topmost: bool = False
+    message_texts: list[str] = field(default_factory=list)
+    buttons: list[dict[str, Any]] = field(default_factory=list)
+    inputs: list[dict[str, Any]] = field(default_factory=list)
+    has_password_input: bool = False
+    dangerous_buttons: list[str] = field(default_factory=list)
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    redacted_fields: int = 0
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "has_dialog": self.has_dialog,
+            "is_modal": self.is_modal,
+            "dialog_kind": self.dialog_kind,
+            "dialog_hwnd": self.dialog_hwnd,
+            "dialog_title": self.dialog_title,
+            "dialog_class": self.dialog_class,
+            "owner_hwnd": self.owner_hwnd,
+            "window_visual_state": self.window_visual_state,
+            "window_interaction_state": self.window_interaction_state,
+            "can_maximize": self.can_maximize,
+            "can_minimize": self.can_minimize,
+            "is_topmost": self.is_topmost,
+            "message_texts": self.message_texts,
+            "buttons": self.buttons,
+            "inputs": self.inputs,
+            "has_password_input": self.has_password_input,
+            "dangerous_buttons": self.dangerous_buttons,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "redacted_fields": self.redacted_fields,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_active_dialog_spec(raw: dict[str, Any], *, index: int = 0) -> ReadActiveDialogSpec:
+    """Strictly validates a `read_active_dialog` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "include_inputs",
+        "include_in_window_dialogs",
+        "require_dialog",
+        "max_elements",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    inc_inputs = raw.get("include_inputs", True)
+    if not isinstance(inc_inputs, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_inputs': boolean required")
+
+    inc_in_win = raw.get("include_in_window_dialogs", True)
+    if not isinstance(inc_in_win, bool):
+        raise ValueError(f"Validation failed at '{prefix}.include_in_window_dialogs': boolean required")
+
+    req_dlg = raw.get("require_dialog", False)
+    if not isinstance(req_dlg, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_dialog': boolean required")
+
+    max_els = raw.get("max_elements", 80)
+    if not isinstance(max_els, int) or isinstance(max_els, bool) or max_els < 10 or max_els > 200:
+        raise ValueError(f"Validation failed at '{prefix}.max_elements': integer in [10, 200] required")
+
+    return ReadActiveDialogSpec(
+        include_inputs=inc_inputs,
+        include_in_window_dialogs=inc_in_win,
+        require_dialog=req_dlg,
+        max_elements=int(max_els),
+    )
+
+
+def _default_native_inspect_dialog(hwnd: int, monitor: Any, spec: ReadActiveDialogSpec) -> dict[str, Any] | None:
+    if hwnd <= 0:
+        return None
+    try:
+        from veripane_core_py.uia import inspect_com_uia_active_dialog
+
+        return inspect_com_uia_active_dialog(
+            hwnd,
+            monitor,
+            include_inputs=spec.include_inputs,
+            include_in_window_dialogs=spec.include_in_window_dialogs,
+            max_elements=spec.max_elements,
+        )
+    except Exception:
+        return None
+
+
+async def execute_read_active_dialog(
+    spec: ReadActiveDialogSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_dialog_fn: Callable[[int, Any, ReadActiveDialogSpec], dict[str, Any] | None] | None = None,
+) -> ReadActiveDialogOutcome:
+    """Zero-screenshot modal dialog & WindowPattern detector with Tier-3 shield & danger button flags."""
+    from veripane_brain.protocol import ForegroundWindowInfo
+
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadActiveDialogOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_active_dialog: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # 1. Hard-block Tier-3 foreground windows BEFORE reading COM dialog text!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text="",
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadActiveDialogOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_active_dialog blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    inspector = native_dialog_fn if native_dialog_fn is not None else _default_native_inspect_dialog
+    raw = await asyncio.to_thread(inspector, fg_hwnd, mon_info, spec)
+    if raw is None:
+        elapsed = _ms()
+        if spec.require_dialog:
+            return ReadActiveDialogOutcome(
+                ok=False,
+                status="no_active_dialog",
+                foreground=fg_dict,
+                error_code="active_dialog_not_found",
+                reason=f"read_active_dialog could not inspect foreground window ({elapsed:.2f} ms)",
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+        return ReadActiveDialogOutcome(
+            ok=True,
+            status="no_dialog",
+            foreground=fg_dict,
+            reason=f"read_active_dialog: no active dialog detected ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    has_dialog = bool(raw.get("has_dialog", False))
+    dlg_title = str(raw.get("dialog_title") or "")
+
+    # 2. Also audit owned dialog title against Tier-3 (catches VeriPane consent/UAC/password popups!)
+    if has_dialog and dlg_title:
+        dlg_fg = ForegroundWindowInfo(
+            hwnd=int(raw.get("dialog_hwnd") or fg_hwnd),
+            pid=int(fg_dict.get("pid") or 0),
+            process_name=str(fg_dict.get("process_name") or ""),
+            window_title=dlg_title,
+        )
+        dlg_never = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=dlg_fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if dlg_never is not None and dlg_never.verdict == GateVerdict.DENY:
+            return ReadActiveDialogOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=dlg_never.rule_id or "tier3_redacted",
+                tier=dlg_never.tier.value,
+                rule_id=dlg_never.rule_id,
+                reason=f"read_active_dialog blocked Tier-3 modal dialog: {dlg_never.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    # 3. Redact secrets across title, message texts, and inputs (PasswordBox always "[REDACTED]")
+    redacted_fields = 0
+    if dlg_title and contains_sensitive_secret(dlg_title):
+        dlg_title = "[REDACTED]"
+        redacted_fields += 1
+
+    clean_msgs: list[str] = []
+    for m in raw.get("message_texts") or []:
+        ms = str(m or "")
+        if ms and contains_sensitive_secret(ms):
+            clean_msgs.append("[REDACTED]")
+            redacted_fields += 1
+        elif ms:
+            clean_msgs.append(ms)
+
+    clean_inputs: list[dict[str, Any]] = []
+    has_pwd = bool(raw.get("has_password_input", False))
+    if spec.include_inputs:
+        for inp in raw.get("inputs") or []:
+            d = dict(inp)
+            ct_i = str(d.get("control_type") or "")
+            is_pwd_i = bool(d.get("is_password", False)) or ct_i.lower() == "passwordbox"
+            if is_pwd_i:
+                has_pwd = True
+                d["is_password"] = True
+                d["value"] = "[REDACTED]"
+                redacted_fields += 1
+            else:
+                v_i = str(d.get("value") or "")
+                if v_i and contains_sensitive_secret(v_i):
+                    d["value"] = "[REDACTED]"
+                    redacted_fields += 1
+            clean_inputs.append(d)
+
+    # 4. Flag dialog buttons matching 5-danger Gatekeeper confirmation rules (helps agents avoid traps!)
+    clean_buttons: list[dict[str, Any]] = []
+    dangerous_buttons: list[str] = []
+    for btn in raw.get("buttons") or []:
+        b = dict(btn)
+        b_name = str(b.get("name") or "")
+        if b_name and contains_sensitive_secret(b_name):
+            b["name"] = "[REDACTED]"
+            redacted_fields += 1
+            b_name = "[REDACTED]"
+        if b_name:
+            dec_b = gatekeeper.evaluate(
+                action=ClickAction(x=500, y=500),
+                foreground=fg,
+                target_text=b_name,
+                session_id="",
+            )
+            if dec_b.verdict in (GateVerdict.REQUIRE_CONFIRMATION, GateVerdict.DENY) and dec_b.rule_id not in (
+                "one_time_auth_required",
+                "tier1_session_required",
+            ):
+                b["danger_category"] = dec_b.danger_category or dec_b.rule_id
+                dangerous_buttons.append(b_name)
+        clean_buttons.append(b)
+
+    elapsed = _ms()
+    redacted_flag = redacted_fields > 0 or has_pwd
+    if not has_dialog:
+        if spec.require_dialog:
+            return ReadActiveDialogOutcome(
+                ok=False,
+                status="no_active_dialog",
+                has_dialog=False,
+                is_modal=bool(raw.get("is_modal", False)),
+                dialog_kind="none",
+                owner_hwnd=int(raw.get("owner_hwnd") or 0),
+                window_visual_state=str(raw.get("window_visual_state") or "unknown"),
+                window_interaction_state=str(raw.get("window_interaction_state") or "unknown"),
+                can_maximize=bool(raw.get("can_maximize", False)),
+                can_minimize=bool(raw.get("can_minimize", False)),
+                is_topmost=bool(raw.get("is_topmost", False)),
+                foreground=fg_dict,
+                error_code="active_dialog_not_found",
+                reason=(
+                    f"read_active_dialog(require_dialog=True): no active dialog on "
+                    f"{fg_dict.get('process_name') or 'foreground'} "
+                    f"(state={raw.get('window_interaction_state')}, {elapsed:.2f} ms)"
+                ),
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+        return ReadActiveDialogOutcome(
+            ok=True,
+            status="no_dialog",
+            has_dialog=False,
+            is_modal=bool(raw.get("is_modal", False)),
+            dialog_kind="none",
+            owner_hwnd=int(raw.get("owner_hwnd") or 0),
+            window_visual_state=str(raw.get("window_visual_state") or "unknown"),
+            window_interaction_state=str(raw.get("window_interaction_state") or "unknown"),
+            can_maximize=bool(raw.get("can_maximize", False)),
+            can_minimize=bool(raw.get("can_minimize", False)),
+            is_topmost=bool(raw.get("is_topmost", False)),
+            foreground=fg_dict,
+            reason=(
+                f"read_active_dialog: no modal dialog on {fg_dict.get('process_name') or 'foreground'} "
+                f"(visual={raw.get('window_visual_state')}, interaction={raw.get('window_interaction_state')}, {elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    dk = str(raw.get("dialog_kind") or "win32_dialog")
+    return ReadActiveDialogOutcome(
+        ok=True,
+        status="dialog_detected",
+        has_dialog=True,
+        is_modal=bool(raw.get("is_modal", True)),
+        dialog_kind=dk,
+        dialog_hwnd=int(raw.get("dialog_hwnd") or 0),
+        dialog_title=dlg_title,
+        dialog_class=str(raw.get("dialog_class") or ""),
+        owner_hwnd=int(raw.get("owner_hwnd") or 0),
+        window_visual_state=str(raw.get("window_visual_state") or "unknown"),
+        window_interaction_state=str(raw.get("window_interaction_state") or "unknown"),
+        can_maximize=bool(raw.get("can_maximize", False)),
+        can_minimize=bool(raw.get("can_minimize", False)),
+        is_topmost=bool(raw.get("is_topmost", False)),
+        message_texts=clean_msgs,
+        buttons=clean_buttons,
+        inputs=clean_inputs,
+        has_password_input=has_pwd,
+        dangerous_buttons=dangerous_buttons,
+        foreground=fg_dict,
+        redacted=redacted_flag,
+        redacted_fields=redacted_fields,
+        reason=(
+            f"read_active_dialog detected {dk} {dlg_title!r} "
+            f"({len(clean_msgs)} text(s), {len(clean_buttons)} button(s), {len(clean_inputs)} input(s), {elapsed:.2f} ms)"
+        ),
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )
