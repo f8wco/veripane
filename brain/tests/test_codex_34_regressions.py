@@ -16,9 +16,9 @@ from typing import Any
 
 import numpy as np
 
-from skydive_brain.auth import AuthTier
-from skydive_brain.config import BrainConfig
-from skydive_brain.fast_path import (
+from veripane_brain.auth import AuthTier
+from veripane_brain.config import BrainConfig
+from veripane_brain.fast_path import (
     CrossAppOrchestrator,
     decompose_cross_app_goal,
     eval_math_expression,
@@ -28,12 +28,12 @@ from skydive_brain.fast_path import (
     parse_calculator_display_number,
     parse_calculator_raw_text,
 )
-from skydive_brain.gatekeeper import GateVerdict, PreActionGatekeeper
-from skydive_brain.image_codec import draw_filled_rect, draw_thick_line, encode_png_rgb
-from skydive_brain.local_consent import CONSENT_WINDOW_TITLE, ConsentRequest, ConsentResult
-from skydive_brain.local_hud import HUD_WINDOW_TITLE
-from skydive_brain.mcp_server import SkydivePluginRuntime, create_mcp_server
-from skydive_brain.protocol import (
+from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
+from veripane_brain.image_codec import draw_filled_rect, draw_thick_line, encode_png_rgb
+from veripane_brain.local_consent import CONSENT_WINDOW_TITLE, ConsentRequest, ConsentResult
+from veripane_brain.local_hud import HUD_WINDOW_TITLE
+from veripane_brain.mcp_server import VeriPanePluginRuntime, create_mcp_server
+from veripane_brain.protocol import (
     ActionResultEvent,
     ClickAction,
     DragAction,
@@ -45,8 +45,8 @@ from skydive_brain.protocol import (
     UiaSnapshotEvent,
     VirtualDesktopInfo,
 )
-from skydive_brain.verifier import ActionExpectation, PostActionVerifier, parse_expectation
-from skydive_brain.vision_brain import LocalVisualGroundingAdapter, is_readonly_intent
+from veripane_brain.verifier import ActionExpectation, PostActionVerifier, parse_expectation
+from veripane_brain.vision_brain import LocalVisualGroundingAdapter, is_readonly_intent
 
 
 def _b64_canvas(fill_bg=(255, 255, 255), stroke=False) -> str:
@@ -412,7 +412,7 @@ async def test_s02_quote_aware_decomposition_safe_math_guide_mode_and_estop_skip
         config=BrainConfig(), ipc=ipc_stopped, model=LocalVisualGroundingAdapter()
     )
     stopped_res = await orch_stopped.execute_goal(
-        "用计算器算 37+58，再在记事本写「abc」，再用Edge搜索Skydive"
+        "用计算器算 37+58，再在记事本写「abc」，再用Edge搜索VeriPane"
     )
     assert stopped_res.all_passed is False
     assert stopped_res.planned_count == 3
@@ -446,11 +446,11 @@ def test_s02_calculator_parser_exact_match_and_edge_verification():
     assert numbers_match_expected("50.0", eval_math_expression("12.5*4")) is True
 
     # #10: Edge search title verification rejects default / blank / error titles
-    assert is_edge_search_verified("New Tab", "Microsoft Edge", "Skydive QA") is False
-    assert is_edge_search_verified("New Tab", "about:blank", "Skydive QA") is False
-    assert is_edge_search_verified("New Tab", "页面无法访问 - Microsoft Edge", "Skydive QA") is False
-    assert is_edge_search_verified("New Tab", "Skydive QA - 搜索 - Microsoft Edge", "Skydive QA") is True
-    assert is_edge_search_verified("New Tab", "Skydive QA - Bing - Microsoft Edge", "Skydive QA") is True
+    assert is_edge_search_verified("New Tab", "Microsoft Edge", "VeriPane QA") is False
+    assert is_edge_search_verified("New Tab", "about:blank", "VeriPane QA") is False
+    assert is_edge_search_verified("New Tab", "页面无法访问 - Microsoft Edge", "VeriPane QA") is False
+    assert is_edge_search_verified("New Tab", "VeriPane QA - 搜索 - Microsoft Edge", "VeriPane QA") is True
+    assert is_edge_search_verified("New Tab", "VeriPane QA - Bing - Microsoft Edge", "VeriPane QA") is True
 
 
 # ---- S03 / Priority 1 & 2 (#13, #14, #15, #16, #22, #24, #25, #29) ----
@@ -521,10 +521,10 @@ async def test_s03_verifier_missing_invalid_frames_pid_hwnd_drift_and_batch_prev
         is True
     )
 
-    # Now test batch behavior through SkydivePluginRuntime with FakeIpc
+    # Now test batch behavior through VeriPanePluginRuntime with FakeIpc
     cfg = BrainConfig()
     cfg.safety.require_local_session_approval = False
-    rt = SkydivePluginRuntime(
+    rt = VeriPanePluginRuntime(
         config=cfg,
         embedded_core=False,
         core_live=True,
@@ -630,7 +630,7 @@ async def test_s04_readonly_history_labels_commit_labels_and_hud_tier3_blacklist
         assert d3.tier == AuthTier.TIER_3_NEVER_TOUCH
 
     # #20 & #16: Tier-2 response via desktop_perform_actions includes confirmation_id, status, countdown_ms & executed_count=0!
-    rt = SkydivePluginRuntime(
+    rt = VeriPanePluginRuntime(
         config=BrainConfig(),
         embedded_core=False,
         core_live=False,
@@ -677,7 +677,7 @@ async def test_priority2_status_freshness_read_result_bounds_timing_and_mcp_imag
             elapsed_ms=120.0,
         )
 
-    rt = SkydivePluginRuntime(
+    rt = VeriPanePluginRuntime(
         config=cfg,
         embedded_core=True,
         core_live=False,
@@ -729,7 +729,7 @@ async def test_priority2_status_freshness_read_result_bounds_timing_and_mcp_imag
         assert reset_res["dialog_shown"] is True
 
         # #11 & #26: desktop_read_result target_mismatch + redacted read_result audit
-        mismatch = await rt.tool_desktop_read_result(app="SkydiveDummyApp.exe")
+        mismatch = await rt.tool_desktop_read_result(app="VeriPaneDummyApp.exe")
         assert mismatch["ok"] is False
         assert mismatch["status"] == "target_mismatch"
         assert mismatch["error_code"] == "target_mismatch"

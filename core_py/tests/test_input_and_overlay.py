@@ -1,6 +1,6 @@
-from skydive_core_py.input_exec import InputExecutor, map_key_name_to_vk
-from skydive_core_py.overlay import OverlayManager, parse_hex_color, render_overlay_premultiplied_bgra
-from skydive_core_py.protocol import (
+from veripane_core_py.input_exec import InputExecutor, map_key_name_to_vk
+from veripane_core_py.overlay import OverlayManager, parse_hex_color, render_overlay_premultiplied_bgra
+from veripane_core_py.protocol import (
     ClickAction,
     HotkeyAction,
     MonitorInfo,
@@ -10,7 +10,7 @@ from skydive_core_py.protocol import (
     TypeTextAction,
     VirtualDesktopInfo,
 )
-from skydive_core_py.safety import SafetyController
+from veripane_core_py.safety import SafetyController
 
 
 def _make_dry_executor():
@@ -32,7 +32,7 @@ def test_dry_run_blocks_when_emergency_stop_active():
 def test_dry_run_simulates_click_unicode_and_validates_keys():
     ex, _ = _make_dry_executor()
     assert ex.execute(ClickAction(x=500, y=500)).ok is True
-    assert ex.execute(TypeTextAction(text="你好 Skydive")).ok is True
+    assert ex.execute(TypeTextAction(text="你好 VeriPane")).ok is True
     assert ex.execute(HotkeyAction(keys=["ctrl", "s"])).ok is True
     assert ex.execute(HotkeyAction(keys=["ctrl", "unknown_xyz"])).ok is False
     assert map_key_name_to_vk("ctrl") == 0xA2

@@ -1,15 +1,15 @@
 import numpy as np
 
-from skydive_core_py.capture import (
+from veripane_core_py.capture import (
     CachedFrame,
     ScreenCapturer,
     compute_sampled_diff_ratio,
     encode_highres_crop_png,
     encode_stream_jpeg,
 )
-from skydive_core_py.dpi import init_dpi_awareness, query_monitors
-from skydive_core_py.image_codec import decode_image_base64_rgb
-from skydive_core_py.protocol import MonitorInfo
+from veripane_core_py.dpi import init_dpi_awareness, query_monitors
+from veripane_core_py.image_codec import decode_image_base64_rgb
+from veripane_core_py.protocol import MonitorInfo
 
 
 def test_sampled_diff_detects_static_vs_changed():

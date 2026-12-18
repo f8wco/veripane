@@ -4,8 +4,8 @@
 .DESCRIPTION
     Follows the 5-step "Brakes First, Engine Second" validation roadmap:
       1. Confirms execution inside Windows Sandbox (refuses to run live tests on host).
-      2. Copies the read-only mapped repository into writable C:\SkydiveWork.
-      3. Runs read-only `skydive-core.exe --self-test` (DPI, monitor geometry, DXGI/GDI latency, UIA).
+      2. Copies the read-only mapped repository into writable C:\VeriPaneWork.
+      3. Runs read-only `veripane-core.exe --self-test` (DPI, monitor geometry, DXGI/GDI latency, UIA).
       4. Verifies safe DRY-RUN IPC + Notepad/Calculator test workflow before enabling `--live`.
 #>
 
@@ -19,14 +19,14 @@ $ErrorActionPreference = "Stop"
 # Safety guard: ensure we are running inside Windows Sandbox (WDAGUtilityAccount)
 if (-not $ForceHostCheckBypass -and $env:USERNAME -ne "WDAGUtilityAccount") {
     Write-Host "[SAFETY GUARD] Refusing to run live Sandbox bootstrap on host user '$env:USERNAME'." -ForegroundColor Red
-    Write-Host "Double-click sandbox\skydive.wsb to launch an isolated Windows Sandbox first." -ForegroundColor Yellow
+    Write-Host "Double-click sandbox\veripane.wsb to launch an isolated Windows Sandbox first." -ForegroundColor Yellow
     exit 1
 }
 
-$SourceRepo = "C:\Users\WDAGUtilityAccount\Desktop\Skydive"
-$WorkDir = "C:\SkydiveWork"
+$SourceRepo = "C:\Users\WDAGUtilityAccount\Desktop\VeriPane"
+$WorkDir = "C:\VeriPaneWork"
 
-Write-Host "=== Skydive Windows Sandbox Bootstrap ===" -ForegroundColor Cyan
+Write-Host "=== VeriPane Windows Sandbox Bootstrap ===" -ForegroundColor Cyan
 
 if (-not (Test-Path $WorkDir)) {
     Write-Host "[1/4] Copying read-only repo into writable workspace $WorkDir..." -ForegroundColor Green
@@ -36,16 +36,16 @@ if (-not (Test-Path $WorkDir)) {
 }
 
 # Check for pre-built Rust engine binary
-$CoreExe = Join-Path $WorkDir "core\target\release\skydive-core.exe"
+$CoreExe = Join-Path $WorkDir "core\target\release\veripane-core.exe"
 if (-not (Test-Path $CoreExe)) {
-    $CoreExe = Join-Path $WorkDir "core\target\debug\skydive-core.exe"
+    $CoreExe = Join-Path $WorkDir "core\target\debug\veripane-core.exe"
 }
 
 if (Test-Path $CoreExe) {
     Write-Host "[2/4] Running non-invasive read-only self-test (DPI / Capture / UIA)..." -ForegroundColor Green
     & $CoreExe --self-test
 } else {
-    Write-Host "[2/4] Pre-built skydive-core.exe not found yet." -ForegroundColor Yellow
+    Write-Host "[2/4] Pre-built veripane-core.exe not found yet." -ForegroundColor Yellow
     Write-Host "      Build it on host first (`cd core; cargo build --release`) so the Sandbox picks it up automatically." -ForegroundColor Yellow
 }
 
@@ -55,7 +55,7 @@ if (-not $PyCmd) {
     Write-Host "      Python is not pre-installed in a fresh Windows Sandbox." -ForegroundColor Yellow
     Write-Host "      Run: winget install Python.Python.3.12 --silent --accept-package-agreements --accept-source-agreements" -ForegroundColor Cyan
 } else {
-    Write-Host "      Found $(python --version). Installing skydive-brain editable..." -ForegroundColor Green
+    Write-Host "      Found $(python --version). Installing veripane-brain editable..." -ForegroundColor Green
     python -m pip install -e (Join-Path $WorkDir "brain") --quiet
 }
 
@@ -69,9 +69,9 @@ Write-Host "     To test real mouse/keyboard control INSIDE Sandbox (move mouse 
 Write-Host "       $CoreExe --live --port 18765 --token sandbox-token" -ForegroundColor Yellow
 Write-Host "  4. Terminal B (Python Brain):"
 Write-Host "       `$env:OPENAI_API_KEY = 'sk-...'"
-Write-Host "       skydive-brain run --provider openai --model gpt-4o --token sandbox-token --goal 'Type Hello Skydive in Notepad'" -ForegroundColor White
+Write-Host "       veripane-brain run --provider openai --model gpt-4o --token sandbox-token --goal 'Type Hello VeriPane in Notepad'" -ForegroundColor White
 Write-Host "     Or run Guide Mode (annotate-only, zero input injection):"
-Write-Host "       skydive-brain run --mode guide --provider openai --model gpt-4o --token sandbox-token --goal 'Show me where File -> Save is in Notepad'" -ForegroundColor Green
+Write-Host "       veripane-brain run --mode guide --provider openai --model gpt-4o --token sandbox-token --goal 'Show me where File -> Save is in Notepad'" -ForegroundColor Green
 
 if ($LaunchNotepadDemo) {
     Start-Process notepad.exe

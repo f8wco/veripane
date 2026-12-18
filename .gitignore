@@ -25,7 +25,7 @@ github_token.txt
 **/.secrets/**
 secrets.*
 !config/secrets.env.example
-!brain/skydive_brain/secrets.py
+!brain/veripane_brain/secrets.py
 *.secret
 *.key
 *.pem

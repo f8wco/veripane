@@ -27,12 +27,12 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core_py"))
 sys.path.insert(0, str(ROOT / "brain"))
 
-from skydive_brain.config import BrainConfig
-from skydive_brain.local_consent import ConsentRequest, ConsentResult, prompt_local_desktop_consent
-from skydive_brain.mcp_server import SkydivePluginRuntime
-from skydive_brain.vision_brain import detect_bright_canvas_box_norm
+from veripane_brain.config import BrainConfig
+from veripane_brain.local_consent import ConsentRequest, ConsentResult, prompt_local_desktop_consent
+from veripane_brain.mcp_server import VeriPanePluginRuntime
+from veripane_brain.vision_brain import detect_bright_canvas_box_norm
 
-from skydive_core_py.uia import find_visible_windows, focus_window, is_window_alive
+from veripane_core_py.uia import find_visible_windows, focus_window, is_window_alive
 
 LOG_DIR = ROOT / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -63,7 +63,7 @@ async def run_acceptance() -> int:
     cfg.safety.require_local_session_approval = True
     cfg.safety.session_approval_timeout_sec = 2  # Fast real-popup timeout test
 
-    rt = SkydivePluginRuntime(
+    rt = VeriPanePluginRuntime(
         config=cfg,
         embedded_core=True,
         core_live=True,
@@ -267,7 +267,7 @@ async def run_acceptance() -> int:
         logger.info("=== [Criterion 4] Regression: 1-Sentence 3-App (Notepad + Edge + Calculator) ===")
         t0 = time.perf_counter()
         reg_res = await rt.tool_voice_command(
-            text_override="记事本写「回归测试-Phase3通过」，用Edge搜索OpenAI Skydive，再用计算器算128*64并读回结果",
+            text_override="记事本写「回归测试-Phase3通过」，用Edge搜索VeriPane MCP，再用计算器算128*64并读回结果",
             session_id=sid,
         )
         reg_ms = round((time.perf_counter() - t0) * 1000, 1)

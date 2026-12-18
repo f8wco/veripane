@@ -1,6 +1,6 @@
 """Phase 2 Live End-to-End Verification Suite (Real External MCP Client -> Live Windows Apps).
 
-Spawns `skydive_brain.mcp_server` over REAL MCP `stdio` JSON-RPC 2.0 (`--live`), connects an
+Spawns `veripane_brain.mcp_server` over REAL MCP `stdio` JSON-RPC 2.0 (`--live`), connects an
 independent official `mcp.client.session.ClientSession` (simulating Codex / Gemini / Claude / 甜豆),
 and executes:
   1. Tier-1 Authorization enforcement check (Edge blocked without session grant)
@@ -38,7 +38,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core_py"))
 sys.path.insert(0, str(ROOT / "brain"))
 
-from skydive_core_py.uia import find_visible_windows, focus_window, is_window_alive
+from veripane_core_py.uia import find_visible_windows, focus_window, is_window_alive
 
 LOG_DIR = ROOT / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -77,7 +77,7 @@ async def run_suite() -> int:
         command=sys.executable,
         args=[
             "-m",
-            "skydive_brain.mcp_server",
+            "veripane_brain.mcp_server",
             "--transport",
             "stdio",
             "--live",
@@ -104,7 +104,7 @@ async def run_suite() -> int:
             unauth = await _call_json(
                 session,
                 "desktop_execute_goal",
-                {"goal": "用Edge搜索OpenAI Skydive"},
+                {"goal": "用Edge搜索VeriPane MCP"},
             )
             unauth_ok = (
                 unauth.get("all_passed") is False
@@ -139,7 +139,7 @@ async def run_suite() -> int:
                 session,
                 "voice_command",
                 {
-                    "text_override": "记事本写「MCP跨软件实测-你好世界」，用Edge搜索OpenAI Skydive，再用计算器算128*64并读回结果",
+                    "text_override": "记事本写「MCP跨软件实测-你好世界」，用Edge搜索VeriPane MCP，再用计算器算128*64并读回结果",
                     "session_id": sid,
                 },
             )

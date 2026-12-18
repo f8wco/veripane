@@ -7,11 +7,11 @@ from typing import Any
 import pytest
 import websockets
 
-from skydive_brain.config import BrainConfig
-from skydive_brain.ipc_client import CoreIpcClient, LatestFrameSlot
-from skydive_brain.models.base import CropRefinement, PlannedStep, VisionModelAdapter
-from skydive_brain.pipeline import SkydivePipeline
-from skydive_brain.protocol import (
+from veripane_brain.config import BrainConfig
+from veripane_brain.ipc_client import CoreIpcClient, LatestFrameSlot
+from veripane_brain.models.base import CropRefinement, PlannedStep, VisionModelAdapter
+from veripane_brain.pipeline import VeriPanePipeline
+from veripane_brain.protocol import (
     ClickAction,
     ForegroundWindowInfo,
     FrameEvent,
@@ -40,7 +40,7 @@ class ScriptedVisionModel(VisionModelAdapter):
 
 
 class MockRustCoreServer:
-    """In-process loopback WebSocket mock mirroring `skydive-core` IPC behavior."""
+    """In-process loopback WebSocket mock mirroring `veripane-core` IPC behavior."""
 
     def __init__(
         self,
@@ -245,7 +245,7 @@ async def test_end_to_end_stage2_crop_uia_snap_and_completion():
                 PlannedStep(
                     thought="Type greeting in Chinese",
                     confidence=0.95,
-                    actions=[TypeTextAction(text="你好 Skydive")],
+                    actions=[TypeTextAction(text="你好 VeriPane")],
                 ),
                 PlannedStep(thought="Verified text typed", confidence=0.98, done=True, done_summary="Done"),
             ],
@@ -255,7 +255,7 @@ async def test_end_to_end_stage2_crop_uia_snap_and_completion():
         ipc = CoreIpcClient(cfg.ipc)
         await ipc.connect()
         try:
-            res = await SkydivePipeline(config=cfg, ipc=ipc, model=model).run("Write greeting in Notepad")
+            res = await VeriPanePipeline(config=cfg, ipc=ipc, model=model).run("Write greeting in Notepad")
         finally:
             await ipc.close()
 
@@ -267,7 +267,7 @@ async def test_end_to_end_stage2_crop_uia_snap_and_completion():
     # Snapped to center of UIA Text Editor box (100,150,900,850) -> (500, 500)
     assert server.executed_actions[0]["x"] == 500
     assert server.executed_actions[0]["y"] == 500
-    assert server.executed_actions[1]["text"] == "你好 Skydive"
+    assert server.executed_actions[1]["text"] == "你好 VeriPane"
 
 
 async def test_hardware_emergency_stop_halts_pipeline_immediately():
@@ -288,7 +288,7 @@ async def test_hardware_emergency_stop_halts_pipeline_immediately():
         ipc = CoreIpcClient(cfg.ipc)
         await ipc.connect()
         try:
-            res = await SkydivePipeline(config=cfg, ipc=ipc, model=model).run("Test override")
+            res = await VeriPanePipeline(config=cfg, ipc=ipc, model=model).run("Test override")
         finally:
             await ipc.close()
 
@@ -327,7 +327,7 @@ async def test_high_risk_action_triggers_overlay_countdown_and_auto_cancels():
         ipc = CoreIpcClient(cfg.ipc)
         await ipc.connect()
         try:
-            res = await SkydivePipeline(config=cfg, ipc=ipc, model=model).run("Pay order")
+            res = await VeriPanePipeline(config=cfg, ipc=ipc, model=model).run("Pay order")
         finally:
             await ipc.close()
 
@@ -361,7 +361,7 @@ async def test_guide_mode_never_injects_input_only_renders_annotations():
         ipc = CoreIpcClient(cfg.ipc)
         await ipc.connect()
         try:
-            res = await SkydivePipeline(config=cfg, ipc=ipc, model=model).run("Show me how to save")
+            res = await VeriPanePipeline(config=cfg, ipc=ipc, model=model).run("Show me how to save")
         finally:
             await ipc.close()
 

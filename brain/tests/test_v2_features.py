@@ -1,4 +1,4 @@
-"""Unit & integration tests for Skydive v2 capabilities:
+"""Unit & integration tests for VeriPane v2 capabilities:
   - Pre-action Paint flood-fill leak simulator (`predict_flood_fill_coverage`) + safe interior discovery
   - Quoted UIA control label handling in `is_readonly_intent`
   - Universal BYOM layer (`OllamaNativeAdapter` `/api/chat` & `/api/tags`, DeepSeek preset, `.secrets/env`)
@@ -16,16 +16,16 @@ from pathlib import Path
 import httpx
 import numpy as np
 
-from skydive_brain.config import BrainConfig, ModelConfig
-from skydive_brain.image_codec import draw_filled_rect, draw_thick_line, encode_png_rgb
-from skydive_brain.models.factory import create_model_adapter
-from skydive_brain.models.ollama import OllamaNativeAdapter
-from skydive_brain.models.openai_compat import OpenAICompatibleAdapter
-from skydive_brain.protocol import ForegroundWindowInfo
-from skydive_brain.secrets import inspect_secret_readiness, load_local_secrets
-from skydive_brain.setup_cli import generate_mcp_configs
-from skydive_brain.verifier import predict_flood_fill_coverage
-from skydive_brain.vision_brain import is_readonly_intent
+from veripane_brain.config import BrainConfig, ModelConfig
+from veripane_brain.image_codec import draw_filled_rect, draw_thick_line, encode_png_rgb
+from veripane_brain.models.factory import create_model_adapter
+from veripane_brain.models.ollama import OllamaNativeAdapter
+from veripane_brain.models.openai_compat import OpenAICompatibleAdapter
+from veripane_brain.protocol import ForegroundWindowInfo
+from veripane_brain.secrets import inspect_secret_readiness, load_local_secrets
+from veripane_brain.setup_cli import generate_mcp_configs
+from veripane_brain.verifier import predict_flood_fill_coverage
+from veripane_brain.vision_brain import is_readonly_intent
 
 
 def _make_canvas_with_optional_box(closed_box: bool) -> str:
@@ -155,7 +155,7 @@ def test_one_click_mcp_setup_configs_and_skill_file():
     stdio_cfgs = generate_mcp_configs(transport="stdio", live=True)
     for host in ("claude_code", "codex", "cursor", "antigravity"):
         assert host in stdio_cfgs
-    assert "[mcp_servers.skydive-win-agent]" in stdio_cfgs["codex"]["snippet_toml"]
+    assert "[mcp_servers.veripane]" in stdio_cfgs["codex"]["snippet_toml"]
     assert "claude mcp add" in stdio_cfgs["claude_code"]["cli"]
 
     http_cfgs = generate_mcp_configs(transport="streamable-http", live=True, http_port=18766)
@@ -163,9 +163,9 @@ def test_one_click_mcp_setup_configs_and_skill_file():
     assert "0.0.0.0" not in json.dumps(http_cfgs)
 
     root = Path(__file__).resolve().parents[2]
-    skill_md = root / "skills" / "skydive-computer-use" / "SKILL.md"
+    skill_md = root / "skills" / "veripane-computer-use" / "SKILL.md"
     assert skill_md.is_file()
-    assert "skydive-computer-use" in skill_md.read_text(encoding="utf-8")
+    assert "veripane-computer-use" in skill_md.read_text(encoding="utf-8")
 
 
 def test_sac_safe_gif_encoder_writes_valid_gif89a(tmp_path: Path):

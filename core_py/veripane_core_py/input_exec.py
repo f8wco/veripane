@@ -1,0 +1,459 @@
+from __future__ import annotations
+
+import ctypes
+import logging
+import time
+from dataclasses import dataclass
+
+from veripane_core_py.dpi import norm_to_physical, physical_to_virtual_absolute
+from veripane_core_py.protocol import (
+    Action,
+    ClickAction,
+    DragAction,
+    HotkeyAction,
+    KeyPressAction,
+    MonitorInfo,
+    MouseButton,
+    MoveAction,
+    ScrollAction,
+    TypeTextAction,
+    VirtualDesktopInfo,
+    WaitAction,
+)
+from veripane_core_py.safety import SafetyController
+from veripane_core_py.win32_types import (
+    INPUT,
+    INPUT_KEYBOARD,
+    INPUT_MOUSE,
+    IS_WINDOWS,
+    KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP,
+    KEYEVENTF_SCANCODE,
+    KEYEVENTF_UNICODE,
+    MAPVK_VK_TO_VSC,
+    MOUSEEVENTF_ABSOLUTE,
+    MOUSEEVENTF_HWHEEL,
+    MOUSEEVENTF_LEFTDOWN,
+    MOUSEEVENTF_LEFTUP,
+    MOUSEEVENTF_MIDDLEDOWN,
+    MOUSEEVENTF_MIDDLEUP,
+    MOUSEEVENTF_MOVE,
+    MOUSEEVENTF_RIGHTDOWN,
+    MOUSEEVENTF_RIGHTUP,
+    MOUSEEVENTF_VIRTUALDESK,
+    MOUSEEVENTF_WHEEL,
+    user32,
+)
+
+logger = logging.getLogger(__name__)
+
+# Request 1ms multimedia timer resolution on Windows so short SendInput holds don't quantize to 15.6ms ticks!
+if IS_WINDOWS:
+    try:
+        ctypes.WinDLL("winmm").timeBeginPeriod(1)
+    except Exception:
+        pass
+
+
+def _sleep_ms(ms: float) -> None:
+    """Accurate sub-10ms sleep (avoids 15.6ms Windows tick inflation while staying CPU-polite)."""
+    if ms <= 0:
+        return
+    target = time.perf_counter() + (ms / 1000.0)
+    if ms > 2.5:
+        time.sleep((ms - 1.5) / 1000.0)
+    while time.perf_counter() < target:
+        pass
+
+
+@dataclass(frozen=True)
+class ExecutionOutcome:
+    ok: bool
+    dry_run: bool
+    blocked_by_emergency_stop: bool
+    message: str
+
+
+_KEY_VK_MAP: dict[str, int] = {
+    "ctrl": 0xA2,
+    "control": 0xA2,
+    "lctrl": 0xA2,
+    "rctrl": 0xA3,
+    "shift": 0xA0,
+    "lshift": 0xA0,
+    "rshift": 0xA1,
+    "alt": 0xA4,
+    "lalt": 0xA4,
+    "menu": 0xA4,
+    "ralt": 0xA5,
+    "win": 0x5B,
+    "lwin": 0x5B,
+    "meta": 0x5B,
+    "super": 0x5B,
+    "rwin": 0x5C,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "tab": 0x09,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "space": 0x20,
+    "backspace": 0x08,
+    "bs": 0x08,
+    "delete": 0x2E,
+    "del": 0x2E,
+    "insert": 0x2D,
+    "ins": 0x2D,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pgup": 0x21,
+    "pagedown": 0x22,
+    "pgdn": 0x22,
+    "left": 0x25,
+    "up": 0x26,
+    "right": 0x27,
+    "down": 0x28,
+    "printscreen": 0x2C,
+    "prtsc": 0x2C,
+    "multiply": 0x6A,
+    "add": 0x6B,
+    "subtract": 0x6D,
+    "decimal": 0x6E,
+    "divide": 0x6F,
+    "-": 0xBD,
+    "=": 0xBB,
+    "[": 0xDB,
+    "]": 0xDD,
+    ";": 0xBA,
+    "'": 0xDE,
+    ",": 0xBC,
+    ".": 0xBE,
+    "/": 0xBF,
+    "\\": 0xDC,
+    "`": 0xC0,
+}
+for _i in range(1, 13):
+    _KEY_VK_MAP[f"f{_i}"] = 0x6F + _i
+
+_EXTENDED_VKS = {
+    0x21, 0x22, 0x23, 0x24, 0x25, 0x26, 0x27, 0x28,
+    0x2D, 0x2E, 0x5B, 0x5C, 0xA3, 0xA5,
+}
+_MODIFIER_VKS = (0xA2, 0xA3, 0xA0, 0xA1, 0xA4, 0xA5, 0x5B, 0x5C)
+
+
+def map_key_name_to_vk(name: str) -> int | None:
+    low = name.strip().lower()
+    if low in _KEY_VK_MAP:
+        return _KEY_VK_MAP[low]
+    if len(low) == 1:
+        code = ord(low)
+        if ord("a") <= code <= ord("z"):
+            return code - ord("a") + 0x41
+        if ord("0") <= code <= ord("9"):
+            return code
+    return None
+
+
+def _mouse_button_flags(button: MouseButton) -> tuple[int, int]:
+    if button == "right":
+        return (MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP)
+    if button == "middle":
+        return (MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP)
+    return (MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP)
+
+
+def _send_inputs(items: list[INPUT]) -> int:
+    assert user32 is not None
+    arr = (INPUT * len(items))(*items)
+    return int(user32.SendInput(len(items), arr, ctypes.sizeof(INPUT)))
+
+
+def _send_mouse_abs(abs_x: int, abs_y: int, extra_flags: int = 0, mouse_data: int = 0) -> None:
+    inp = INPUT(type=INPUT_MOUSE)
+    inp.mi.dx = abs_x
+    inp.mi.dy = abs_y
+    inp.mi.mouseData = mouse_data & 0xFFFFFFFF
+    inp.mi.dwFlags = MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK | extra_flags
+    if _send_inputs([inp]) != 1:
+        raise RuntimeError(f"SendInput(mouse) failed (err={ctypes.get_last_error()})")
+
+
+def _send_wheel(delta: int, horizontal: bool = False) -> None:
+    inp = INPUT(type=INPUT_MOUSE)
+    inp.mi.mouseData = delta & 0xFFFFFFFF
+    inp.mi.dwFlags = MOUSEEVENTF_HWHEEL if horizontal else MOUSEEVENTF_WHEEL
+    if _send_inputs([inp]) != 1:
+        raise RuntimeError(f"SendInput(wheel) failed (err={ctypes.get_last_error()})")
+
+
+def _send_unicode_unit(utf16_unit: int) -> None:
+    # Send key-down and key-up separately with small pacing so Windows 11 WinUI/TSF
+    # RichEdit controls (e.g. Notepad) do not coalesce consecutive VK_PACKET scan codes.
+    down = INPUT(type=INPUT_KEYBOARD)
+    down.ki.wVk = 0
+    down.ki.wScan = utf16_unit
+    down.ki.dwFlags = KEYEVENTF_UNICODE
+    if _send_inputs([down]) != 1:
+        raise RuntimeError(f"SendInput(unicode down) failed (err={ctypes.get_last_error()})")
+
+    time.sleep(0.004)
+
+    up = INPUT(type=INPUT_KEYBOARD)
+    up.ki.wVk = 0
+    up.ki.wScan = utf16_unit
+    up.ki.dwFlags = KEYEVENTF_UNICODE | KEYEVENTF_KEYUP
+    if _send_inputs([up]) != 1:
+        raise RuntimeError(f"SendInput(unicode up) failed (err={ctypes.get_last_error()})")
+
+
+def _send_key_vk(vk: int, key_up: bool = False) -> None:
+    assert user32 is not None
+    scan = int(user32.MapVirtualKeyW(vk, MAPVK_VK_TO_VSC))
+    flags = 0
+    if scan:
+        flags |= KEYEVENTF_SCANCODE
+    if vk in _EXTENDED_VKS:
+        flags |= KEYEVENTF_EXTENDEDKEY
+    if key_up:
+        flags |= KEYEVENTF_KEYUP
+
+    inp = INPUT(type=INPUT_KEYBOARD)
+    inp.ki.wVk = vk
+    inp.ki.wScan = scan
+    inp.ki.dwFlags = flags
+    if _send_inputs([inp]) != 1:
+        raise RuntimeError(f"SendInput(key vk={vk:#x}) failed (err={ctypes.get_last_error()})")
+
+
+def release_all_modifiers() -> None:
+    if not IS_WINDOWS or user32 is None:
+        return
+    for vk in _MODIFIER_VKS:
+        try:
+            _send_key_vk(vk, key_up=True)
+        except Exception:
+            pass
+    logger.warning("Released all keyboard modifiers following EMERGENCY_STOP")
+
+
+class _EmergencyAbort(Exception):
+    pass
+
+
+class InputExecutor:
+    """Win32 SendInput executor with mandatory EMERGENCY_STOP pre-checks and safe dry-run default."""
+
+    def __init__(
+        self,
+        dry_run: bool,
+        monitor: MonitorInfo,
+        virtual_desktop: VirtualDesktopInfo,
+        safety: SafetyController,
+    ) -> None:
+        self.dry_run = dry_run
+        self.monitor = monitor
+        self.virtual_desktop = virtual_desktop
+        self.safety = safety
+
+    def _check_stop(self) -> None:
+        if self.safety.is_stopped():
+            raise _EmergencyAbort()
+
+    def execute(self, action: Action) -> ExecutionOutcome:
+        if self.safety.is_stopped():
+            if not self.dry_run:
+                release_all_modifiers()
+            return ExecutionOutcome(
+                ok=False,
+                dry_run=self.dry_run,
+                blocked_by_emergency_stop=True,
+                message="Blocked: EMERGENCY_STOP is active",
+            )
+
+        if self.dry_run or not IS_WINDOWS:
+            return self._simulate_dry_run(action)
+
+        try:
+            msg = self._execute_win32(action)
+            return ExecutionOutcome(
+                ok=True,
+                dry_run=False,
+                blocked_by_emergency_stop=False,
+                message=msg,
+            )
+        except _EmergencyAbort:
+            release_all_modifiers()
+            return ExecutionOutcome(
+                ok=False,
+                dry_run=False,
+                blocked_by_emergency_stop=True,
+                message="Aborted mid-action: EMERGENCY_STOP triggered (modifiers released)",
+            )
+        except Exception as exc:
+            return ExecutionOutcome(
+                ok=False,
+                dry_run=False,
+                blocked_by_emergency_stop=False,
+                message=str(exc),
+            )
+
+    def _simulate_dry_run(self, action: Action) -> ExecutionOutcome:
+        if isinstance(action, MoveAction):
+            px, py = norm_to_physical(action.x, action.y, self.monitor)
+            ax, ay = physical_to_virtual_absolute(px, py, self.virtual_desktop)
+            return ExecutionOutcome(True, True, False, f"[dry-run] move physical=({px},{py}) abs=({ax},{ay})")
+        if isinstance(action, ClickAction):
+            px, py = norm_to_physical(action.x, action.y, self.monitor)
+            ax, ay = physical_to_virtual_absolute(px, py, self.virtual_desktop)
+            return ExecutionOutcome(
+                True, True, False,
+                f"[dry-run] click button={action.button} x{action.clicks} physical=({px},{py}) abs=({ax},{ay})",
+            )
+        if isinstance(action, DragAction):
+            sx, sy = norm_to_physical(action.from_x, action.from_y, self.monitor)
+            ex, ey = norm_to_physical(action.to_x, action.to_y, self.monitor)
+            return ExecutionOutcome(
+                True, True, False,
+                f"[dry-run] drag {action.button} ({sx},{sy})->({ex},{ey}) over {action.duration_ms}ms",
+            )
+        if isinstance(action, ScrollAction):
+            px, py = norm_to_physical(action.x, action.y, self.monitor)
+            return ExecutionOutcome(
+                True, True, False,
+                f"[dry-run] scroll at ({px},{py}) dx={action.delta_x} dy={action.delta_y}",
+            )
+        if isinstance(action, TypeTextAction):
+            return ExecutionOutcome(
+                True, True, False, f"[dry-run] type_text ({len(action.text)} chars via KEYEVENTF_UNICODE)"
+            )
+        if isinstance(action, HotkeyAction):
+            for k in action.keys:
+                if map_key_name_to_vk(k) is None:
+                    return ExecutionOutcome(False, True, False, f"Unknown key in hotkey: '{k}'")
+            return ExecutionOutcome(True, True, False, f"[dry-run] hotkey {action.keys}")
+        if isinstance(action, KeyPressAction):
+            if map_key_name_to_vk(action.key) is None:
+                return ExecutionOutcome(False, True, False, f"Unknown key: '{action.key}'")
+            return ExecutionOutcome(True, True, False, f"[dry-run] key_press '{action.key}'")
+        if isinstance(action, WaitAction):
+            return ExecutionOutcome(True, True, False, f"[dry-run] wait {action.ms}ms")
+        return ExecutionOutcome(False, True, False, f"Unsupported action: {action}")
+
+    def _execute_win32(self, action: Action) -> str:
+        if isinstance(action, MoveAction):
+            self._check_stop()
+            px, py = norm_to_physical(action.x, action.y, self.monitor)
+            ax, ay = physical_to_virtual_absolute(px, py, self.virtual_desktop)
+            _send_mouse_abs(ax, ay)
+            return f"moved to physical ({px},{py})"
+
+        if isinstance(action, ClickAction):
+            px, py = norm_to_physical(action.x, action.y, self.monitor)
+            ax, ay = physical_to_virtual_absolute(px, py, self.virtual_desktop)
+            down_f, up_f = _mouse_button_flags(action.button)
+            for i in range(action.clicks):
+                self._check_stop()
+                _send_mouse_abs(ax, ay)
+                _sleep_ms(2.5)
+                self._check_stop()
+                _send_mouse_abs(ax, ay, down_f)
+                _sleep_ms(3.5)
+                self._check_stop()
+                _send_mouse_abs(ax, ay, up_f)
+                if i + 1 < action.clicks:
+                    _sleep_ms(35.0)
+            return f"clicked {action.button} x{action.clicks} at physical ({px},{py})"
+
+        if isinstance(action, DragAction):
+            sx, sy = norm_to_physical(action.from_x, action.from_y, self.monitor)
+            ex, ey = norm_to_physical(action.to_x, action.to_y, self.monitor)
+            sax, say = physical_to_virtual_absolute(sx, sy, self.virtual_desktop)
+            down_f, up_f = _mouse_button_flags(action.button)
+
+            self._check_stop()
+            _send_mouse_abs(sax, say)
+            time.sleep(0.020)
+            self._check_stop()
+            _send_mouse_abs(sax, say, down_f)
+            time.sleep(0.025)
+
+            steps = max(6, min(60, action.duration_ms // 16))
+            step_sleep = max(0.008, (action.duration_ms / 1000.0) / steps)
+
+            for step in range(1, steps + 1):
+                cx = int(round(sx + (ex - sx) * (step / steps)))
+                cy = int(round(sy + (ey - sy) * (step / steps)))
+                cax, cay = physical_to_virtual_absolute(cx, cy, self.virtual_desktop)
+                if self.safety.is_stopped():
+                    _send_mouse_abs(cax, cay, up_f)
+                    raise _EmergencyAbort()
+                _send_mouse_abs(cax, cay)
+                time.sleep(step_sleep)
+
+            eax, eay = physical_to_virtual_absolute(ex, ey, self.virtual_desktop)
+            _send_mouse_abs(eax, eay, up_f)
+            return f"dragged ({sx},{sy})->({ex},{ey})"
+
+        if isinstance(action, ScrollAction):
+            self._check_stop()
+            px, py = norm_to_physical(action.x, action.y, self.monitor)
+            ax, ay = physical_to_virtual_absolute(px, py, self.virtual_desktop)
+            _send_mouse_abs(ax, ay)
+            if action.delta_y:
+                _send_wheel(action.delta_y, horizontal=False)
+            if action.delta_x:
+                _send_wheel(action.delta_x, horizontal=True)
+            return f"scrolled at ({px},{py}) dx={action.delta_x} dy={action.delta_y}"
+
+        if isinstance(action, TypeTextAction):
+            utf16_bytes = action.text.encode("utf-16-le")
+            for idx in range(0, len(utf16_bytes), 2):
+                self._check_stop()
+                unit = int.from_bytes(utf16_bytes[idx : idx + 2], "little")
+                _send_unicode_unit(unit)
+                time.sleep(0.016)
+            return f"typed {len(action.text)} chars via KEYEVENTF_UNICODE"
+
+        if isinstance(action, HotkeyAction):
+            vks: list[int] = []
+            for k in action.keys:
+                vk = map_key_name_to_vk(k)
+                if vk is None:
+                    raise ValueError(f"Unknown key: '{k}'")
+                vks.append(vk)
+            pressed: list[int] = []
+            for vk in vks:
+                if self.safety.is_stopped():
+                    for p in reversed(pressed):
+                        _send_key_vk(p, key_up=True)
+                    raise _EmergencyAbort()
+                _send_key_vk(vk, key_up=False)
+                pressed.append(vk)
+                _sleep_ms(4.0)
+            _sleep_ms(6.0)
+            for vk in reversed(pressed):
+                _send_key_vk(vk, key_up=True)
+                _sleep_ms(3.0)
+            return f"sent hotkey {action.keys}"
+
+        if isinstance(action, KeyPressAction):
+            self._check_stop()
+            vk = map_key_name_to_vk(action.key)
+            if vk is None:
+                raise ValueError(f"Unknown key: '{action.key}'")
+            _send_key_vk(vk, key_up=False)
+            _sleep_ms(4.0)
+            _send_key_vk(vk, key_up=True)
+            return f"pressed key '{action.key}'"
+
+        if isinstance(action, WaitAction):
+            remaining = min(10_000, action.ms)
+            while remaining > 0:
+                self._check_stop()
+                chunk = min(50, remaining)
+                time.sleep(chunk / 1000.0)
+                remaining -= chunk
+            return f"waited {action.ms}ms"
+
+        raise ValueError(f"Unsupported action: {action}")

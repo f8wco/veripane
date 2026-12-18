@@ -17,7 +17,7 @@ pub fn parse_hex_color(hex: &str) -> (u8, u8, u8) {
             return (r, g, b);
         }
     }
-    (0, 212, 255) // Skydive default cyan
+    (0, 212, 255) // VeriPane default cyan
 }
 
 /// Premultiplied BGRA software renderer for the transparent click-through overlay.
@@ -71,7 +71,7 @@ pub fn render_overlay_bgra(state: &OverlayState, width: u32, height: u32) -> Vec
         }
     }
 
-    // 3. Top-center Skydive status pill backdrop
+    // 3. Top-center VeriPane status pill backdrop
     if !state.status_text.is_empty() {
         let pill_w = (w / 3).clamp(240, 520).min(w);
         let pill_h = 44usize.min(h);
@@ -243,7 +243,7 @@ impl OverlayManager {
             let state_clone = Arc::clone(&mgr.state);
             let hwnd_slot = Arc::clone(&mgr.hwnd_raw);
             std::thread::Builder::new()
-                .name("skydive-overlay".into())
+                .name("veripane-overlay".into())
                 .spawn(move || {
                     win32_overlay::run_overlay_loop(monitor, state_clone, hwnd_slot);
                 })
@@ -356,7 +356,7 @@ mod win32_overlay {
     ) {
         unsafe {
             let hinstance: HINSTANCE = GetModuleHandleW(None).unwrap_or_default().into();
-            let class_name = w!("SkydiveClickThroughOverlay");
+            let class_name = w!("VeriPaneClickThroughOverlay");
             let wc = WNDCLASSW {
                 lpfnWndProc: Some(wnd_proc),
                 hInstance: hinstance,
@@ -374,7 +374,7 @@ mod win32_overlay {
             let Ok(hwnd) = CreateWindowExW(
                 ex_style,
                 class_name,
-                w!("Skydive Overlay"),
+                w!("VeriPane Overlay"),
                 WS_POPUP,
                 monitor.left,
                 monitor.top,

@@ -9,7 +9,7 @@ Tests strictly on the live desktop (honest reporting, zero faking):
   3. Windows Settings (`SystemSettings.exe` via `ms-settings:display`):
      - Unseen WinUI app -> read-only query for display resolution & scale with 0 mutating actions.
   4. Windows File Explorer (`explorer.exe`):
-     - Unseen shell app -> open Skydive folder and read real live item count via UIA with 0 mutating actions.
+     - Unseen shell app -> open VeriPane folder and read real live item count via UIA with 0 mutating actions.
 """
 
 from __future__ import annotations
@@ -26,15 +26,15 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core_py"))
 sys.path.insert(0, str(ROOT / "brain"))
 
-from skydive_brain.config import BrainConfig
-from skydive_brain.mcp_server import SkydivePluginRuntime
-from skydive_brain.verifier import predict_flood_fill_coverage
-from skydive_brain.vision_brain import detect_bright_canvas_box_norm
-from skydive_core_py.uia import find_visible_windows, focus_window
+from veripane_brain.config import BrainConfig
+from veripane_brain.mcp_server import VeriPanePluginRuntime
+from veripane_brain.verifier import predict_flood_fill_coverage
+from veripane_brain.vision_brain import detect_bright_canvas_box_norm
+from veripane_core_py.uia import find_visible_windows, focus_window
 
 
 async def _wait_for_window(
-    rt: SkydivePluginRuntime, *, process_substr: str = "", title_substr: str = "", timeout: float = 8.0
+    rt: VeriPanePluginRuntime, *, process_substr: str = "", title_substr: str = "", timeout: float = 8.0
 ) -> bool:
     ipc = await rt.ensure_connected()
     deadline = time.perf_counter() + timeout
@@ -56,7 +56,7 @@ async def _wait_for_window(
     return False
 
 
-async def test_paint_enclosed_fill(rt: SkydivePluginRuntime) -> dict:
+async def test_paint_enclosed_fill(rt: VeriPanePluginRuntime) -> dict:
     subprocess.run(["taskkill", "/F", "/IM", "mspaint.exe"], capture_output=True)
     await asyncio.sleep(0.2)
     proc = subprocess.Popen(["mspaint.exe"])
@@ -161,7 +161,7 @@ async def test_paint_enclosed_fill(rt: SkydivePluginRuntime) -> dict:
         subprocess.run(["taskkill", "/F", "/IM", "mspaint.exe"], capture_output=True)
 
 
-async def test_charmap_unseen(rt: SkydivePluginRuntime) -> dict:
+async def test_charmap_unseen(rt: VeriPanePluginRuntime) -> dict:
     subprocess.run(["taskkill", "/F", "/IM", "charmap.exe"], capture_output=True)
     await asyncio.sleep(0.15)
     proc = subprocess.Popen(["charmap.exe"])
@@ -211,7 +211,7 @@ async def test_charmap_unseen(rt: SkydivePluginRuntime) -> dict:
         subprocess.run(["taskkill", "/F", "/IM", "charmap.exe"], capture_output=True)
 
 
-async def test_settings_display_unseen(rt: SkydivePluginRuntime) -> dict:
+async def test_settings_display_unseen(rt: VeriPanePluginRuntime) -> dict:
     subprocess.run(["taskkill", "/F", "/IM", "SystemSettings.exe"], capture_output=True)
     await asyncio.sleep(0.2)
     os.startfile("ms-settings:display")
@@ -263,10 +263,10 @@ async def test_settings_display_unseen(rt: SkydivePluginRuntime) -> dict:
         subprocess.run(["taskkill", "/F", "/IM", "SystemSettings.exe"], capture_output=True)
 
 
-async def test_explorer_unseen(rt: SkydivePluginRuntime) -> dict:
+async def test_explorer_unseen(rt: VeriPanePluginRuntime) -> dict:
     proc = subprocess.Popen(["explorer.exe", str(ROOT)])
     try:
-        ready = await _wait_for_window(rt, title_substr="Skydive", timeout=6.0)
+        ready = await _wait_for_window(rt, title_substr=ROOT.name, timeout=6.0)
         await asyncio.sleep(0.6)
         obs = await rt.tool_screen_observe(include_image=False, max_uia=160)
         t0 = time.perf_counter()
@@ -274,9 +274,9 @@ async def test_explorer_unseen(rt: SkydivePluginRuntime) -> dict:
             goal="文件资源管理器读取当前文件夹项目数量，不修改文件", allow_fast_path=False
         )
         dt = round((time.perf_counter() - t0) * 1000.0, 1)
-        # Close only this Skydive explorer window via Ctrl+W if it is foreground
+        # Close only this repo explorer window via Ctrl+W if it is foreground
         fg = obs.get("foreground") or {}
-        if "skydive" in (fg.get("window_title") or "").lower():
+        if ROOT.name.lower() in (fg.get("window_title") or "").lower():
             await rt.tool_desktop_perform_actions(
                 actions=[{"kind": "hotkey", "keys": ["ctrl", "w"]}], verify_after=False
             )
@@ -302,7 +302,7 @@ async def main() -> int:
     cfg.agent.dry_run = False
     cfg.safety.require_local_session_approval = False
 
-    rt = SkydivePluginRuntime(
+    rt = VeriPanePluginRuntime(
         config=cfg,
         embedded_core=True,
         core_live=True,

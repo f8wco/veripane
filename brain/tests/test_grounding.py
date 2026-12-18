@@ -1,9 +1,9 @@
-from skydive_brain.grounding import (
+from veripane_brain.grounding import (
     compute_zoom_roi,
     remap_crop_point_to_screen,
     snap_action_with_uia,
 )
-from skydive_brain.protocol import ClickAction, UiaElementInfo
+from veripane_brain.protocol import ClickAction, UiaElementInfo
 
 
 def _sample_elements() -> list[UiaElementInfo]:

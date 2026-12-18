@@ -266,7 +266,7 @@ impl SafetyController {
 
             let ctrl_clone = Arc::clone(self);
             std::thread::Builder::new()
-                .name("skydive-safety-hooks".into())
+                .name("veripane-safety-hooks".into())
                 .spawn(move || unsafe {
                     let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
                     let tid = GetCurrentThreadId();

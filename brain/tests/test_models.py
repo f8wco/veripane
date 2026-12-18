@@ -3,13 +3,13 @@ import json
 import httpx
 import pytest
 
-from skydive_brain.config import ModelConfig
-from skydive_brain.models.factory import create_model_adapter
-from skydive_brain.models.gemini import GeminiNativeAdapter
-from skydive_brain.models.ollama import OllamaNativeAdapter
-from skydive_brain.models.openai_compat import OpenAICompatibleAdapter
-from skydive_brain.models.prompts import parse_crop_refinement, parse_planned_step
-from skydive_brain.protocol import (
+from veripane_brain.config import ModelConfig
+from veripane_brain.models.factory import create_model_adapter
+from veripane_brain.models.gemini import GeminiNativeAdapter
+from veripane_brain.models.ollama import OllamaNativeAdapter
+from veripane_brain.models.openai_compat import OpenAICompatibleAdapter
+from veripane_brain.models.prompts import parse_crop_refinement, parse_planned_step
+from veripane_brain.protocol import (
     ClickAction,
     DragAction,
     HotkeyAction,

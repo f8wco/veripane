@@ -3,9 +3,9 @@ requires = ["setuptools>=68.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "skydive-core-py"
+name = "veripane-core-py"
 version = "0.2.0"
-description = "Drop-in pure Python ctypes Win32 native engine implementing the skydive-core WebSocket IPC protocol"
+description = "Drop-in pure Python ctypes Win32 native engine implementing the veripane-core WebSocket IPC protocol"
 license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
@@ -24,11 +24,11 @@ dev = [
 ]
 
 [project.scripts]
-skydive-core-py = "skydive_core_py.cli:main"
+veripane-core-py = "veripane_core_py.cli:main"
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["skydive_core_py*"]
+include = ["veripane_core_py*"]
 
 [tool.pytest.ini_options]
 asyncio_mode = "auto"

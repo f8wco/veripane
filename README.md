@@ -1,10 +1,10 @@
 <div align="center">
 
-<img src="assets/skydive-banner.svg" alt="Skydive for Windows" width="840">
+<img src="assets/veripane-banner.svg" alt="VeriPane for Windows" width="840">
 
-# Skydive for Windows
+# VeriPane for Windows
 
-**Open-source Windows-native Computer-Use MCP Plugin & Desktop Agent.**  
+**Verified Windows-native Computer-Use MCP Plugin & Desktop Agent** *(formerly Skydive)*.  
 **19.5 ms DXGI capture · 7.2 ms SendInput clicks · 26.9 ms control loop · 4-Tier Safety · Any Model · Smart App Control Ready.**
 
 <p>
@@ -29,7 +29,7 @@
   <img alt="MCP: 11 Tools" src="https://img.shields.io/badge/MCP-stdio%20%2B%20HTTP%20(11%20tools)-6D28D9?style=flat-square">
 </p>
 
-<img src="assets/skydive-demo.gif" alt="Skydive live workflow: UIA rectangle drawing, pre-action flood-leak guard, enclosed fill, and 4.1ms hardware E-Stop" width="680">
+<img src="assets/veripane-demo.gif" alt="VeriPane live workflow: UIA rectangle drawing, pre-action flood-leak guard, enclosed fill, and 4.1ms hardware E-Stop" width="680">
 
 <sub>Workflow preview: UIA-grounded shape drawing -> pre-action flood-leak guard -> verified enclosed fill -> 4.1 ms hardware kill-switch with local HUD reset (excluded from capture via <code>WDA_EXCLUDEFROMCAPTURE</code>).</sub>
 
@@ -37,11 +37,11 @@
 
 ---
 
-## Why Skydive for Windows?
+## Why VeriPane for Windows?
 
 Most computer-use agents either lock you to macOS and a \$100+/mo subscription, rely on slow full-screen polling without verifying what actually happened, or break immediately on Windows 11 machines with **Smart App Control (SAC)** enforced.
 
-**Skydive for Windows** is built from the ground up as a **Windows-first Computer-Use MCP Plugin** for coding agents (**Claude Code**, **Codex**, **Cursor**, **Antigravity**) and standalone workflows:
+**VeriPane for Windows** is built from the ground up as a **Windows-first Computer-Use MCP Plugin** for coding agents (**Claude Code**, **Codex**, **Cursor**, **Antigravity**) and standalone workflows:
 
 - **Millisecond Windows Core**: Pure-`ctypes` DirectX 11 **DXGI Desktop Duplication** (`d3d11.dll` + `dxgi.dll`, **19.5 ms p50** live `3440×1440 → 1280×536` JPEG), **7.2 ms** `SendInput` clicks, and **26.9 ms/step** (~37 steps/s) full local control loops — plus a companion ~1.2 MB native Rust engine in `core/` (CI-verified on `windows-latest`).
 - **Hybrid UIA + Vision Grounding & Self-Verification**: Combines real in-process Windows COM **`IUIAutomation`** semantic trees with pixel-level **pre-action flood-leak simulation** (`predict_flood_fill_coverage`) and **post-action visual + PID/HWND verification** (`PostActionVerifier`) — never silently reporting false success.
@@ -54,23 +54,23 @@ Most computer-use agents either lock you to macOS and a \$100+/mo subscription, 
 
 ### Option 1 — Let Your Coding Agent Wire It Automatically
 
-Point **Claude Code**, **Codex**, **Cursor**, or **Antigravity** at our agent skill [`skills/skydive-computer-use/SKILL.md`](skills/skydive-computer-use/SKILL.md):
+Point **Claude Code**, **Codex**, **Cursor**, or **Antigravity** at our agent skill [`skills/veripane-computer-use/SKILL.md`](skills/veripane-computer-use/SKILL.md):
 
 ```text
-Read skills/skydive-computer-use/SKILL.md, run `skydive.cmd doctor --json`, and register the `skydive-win-agent` MCP entry from `skydive.cmd setup --target all` without modifying my existing providers or API keys.
+Read skills/veripane-computer-use/SKILL.md, run `veripane.cmd doctor --json`, and register the `veripane` MCP entry from `veripane.cmd setup --target all` without modifying my existing providers or API keys.
 ```
 
 ### Option 2 — 30-Second Manual Setup (Zero API Keys Required)
 
 ```powershell
 # 1. Verify capture, UIA, Smart App Control codec & host readiness
-.\skydive.cmd doctor --json
+.\veripane.cmd doctor --json
 
 # 2. Generate exact MCP config snippets for Claude Code, Codex, Cursor & Antigravity
-.\skydive.cmd setup --target all --transport stdio
+.\veripane.cmd setup --target all --transport stdio
 
 # 3. Run real local latency benchmarks on your machine
-.\skydive.cmd bench --json
+.\veripane.cmd bench --json
 ```
 
 <details>
@@ -78,23 +78,23 @@ Read skills/skydive-computer-use/SKILL.md, run `skydive.cmd doctor --json`, and 
 
 **Claude Code (`.mcp.json` or CLI):**
 ```powershell
-claude mcp add skydive-win-agent -- python C:\path\to\Skydive\dist\skydive-portable.pyz mcp --transport stdio --live
+claude mcp add veripane -- python C:\path\to\VeriPane\dist\veripane-portable.pyz mcp --transport stdio --live
 ```
 
 **Codex (`~/.codex/config.toml`):**
 ```toml
-[mcp_servers.skydive-win-agent]
+[mcp_servers.veripane]
 command = "python"
-args = ["C:\\path\\to\\Skydive\\dist\\skydive-portable.pyz", "mcp", "--transport", "stdio", "--live"]
+args = ["C:\\path\\to\\VeriPane\\dist\\veripane-portable.pyz", "mcp", "--transport", "stdio", "--live"]
 ```
 
 **Cursor (`.cursor/mcp.json`) / Antigravity (`~/.gemini/config/mcp_config.json`):**
 ```json
 {
   "mcpServers": {
-    "skydive-win-agent": {
+    "veripane": {
       "command": "python",
-      "args": ["C:\\path\\to\\Skydive\\dist\\skydive-portable.pyz", "mcp", "--transport", "stdio", "--live"]
+      "args": ["C:\\path\\to\\VeriPane\\dist\\veripane-portable.pyz", "mcp", "--transport", "stdio", "--live"]
     }
   }
 }
@@ -108,7 +108,7 @@ For remote orchestrators connecting over an SSH loopback tunnel (`127.0.0.1:1876
 
 ## Measured Benchmarks
 
-Measured live on **Windows 11 Pro (`3440×1440` Ultrawide @ 96 DPI, Smart App Control Enforced)** using `python -m skydive_brain.bench --json` — every number is directly measured (zero estimates):
+Measured live on **Windows 11 Pro (`3440×1440` Ultrawide @ 96 DPI, Smart App Control Enforced)** using `python -m veripane_brain.bench --json` — every number is directly measured (zero estimates):
 
 | Benchmark (`3440×1440 → 1280×536`) | Before Optimization | After Optimization | Speedup |
 |---|---:|---:|---:|
@@ -156,9 +156,9 @@ Built-in Fast-Path + UIA/Vision Grounding requires **zero API keys**. For arbitr
 | Tier | Scope | Policy |
 |---|---|---|
 | **Tier 0 (`default_open`)** | Screen observation, UIA readback, benign clicks/typing | Allowed by default |
-| **Tier 1 (`session_grant`)** | Guarded apps (Edge/Chrome/WeChat/Outlook/Slack) & logins | Requires local user approval via topmost countdown modal (`Skydive 本地安全授权确认`) |
+| **Tier 1 (`session_grant`)** | Guarded apps (Edge/Chrome/WeChat/Outlook/Slack) & logins | Requires local user approval via topmost countdown modal (`VeriPane 本地安全授权确认`) |
 | **Tier 2 (`confirm_each`)** | Commit verbs (`Send/发送`, `Delete/删除`, `Pay/付款`, `Publish/发布`), shell/run | Halts with structured `confirmation_id` & countdown; read-only labels (`查看已发送邮件`) do not false-trigger |
-| **Tier 3 (`never_touch`)** | CAPTCHAs, payment passwords/PINs, password managers, UAC, Skydive consent & HUD windows | **Absolute HARD DENY** — cannot be overridden by any session grant |
+| **Tier 3 (`never_touch`)** | CAPTCHAs, payment passwords/PINs, password managers, UAC, VeriPane consent & HUD windows | **Absolute HARD DENY** — cannot be overridden by any session grant |
 
 **What leaves your computer?**
 - **Zero telemetry.** When running built-in Fast-Path, UIA Grounding, or local Ollama, **nothing leaves `127.0.0.1`**.
@@ -171,8 +171,8 @@ Built-in Fast-Path + UIA/Vision Grounding requires **zero API keys**. For arbitr
 
 | Artifact | Size | Cold Start (`--help`) | Windows Smart App Control (Enforced) |
 |---|---:|---:|---|
-| **`dist/skydive-portable.pyz`** (single-file zipapp) | **138.0 KB** | **~96 ms p50** | **PASS (zero unsigned binaries; uses Microsoft-signed OS DLLs)** |
-| **`dist/skydive-portable-win64.zip`** | **138.7 KB** | **~96 ms p50** | **PASS (drop-in portable bundle + `skydive.cmd` + `SKILL.md`)** |
+| **`dist/veripane-portable.pyz`** (single-file zipapp) | **138.0 KB** | **~96 ms p50** | **PASS (zero unsigned binaries; uses Microsoft-signed OS DLLs)** |
+| **`dist/veripane-portable-win64.zip`** | **138.7 KB** | **~96 ms p50** | **PASS (drop-in portable bundle + `veripane.cmd` + `SKILL.md`)** |
 | **`core/` Rust native `.exe`** (GitHub Actions CI artifact) | **~1.2 MB** | `< 20 ms` | Blocked if unsigned under Enforced SAC; requires **Azure Trusted Signing** or EV Authenticode cert for public binary releases |
 
 Build your own portable bundle locally:
@@ -184,16 +184,19 @@ python scripts/build_portable.py
 
 ## FAQ
 
-**Q: Does Skydive require disabling Windows Smart App Control or Defender?**  
-No. Unlike unsigned `.exe` wrappers or unsigned C-extension wheels (`pywin32`, `Pillow` `_imaging.pyd`), Skydive's Windows runtime uses only Microsoft-signed system DLLs (`d3d11.dll`, `dxgi.dll`, `gdiplus.dll`, `gdi32.dll`, `user32.dll`, `ole32.dll`, `UIAutomationCore.dll`, `winmm.dll`).
+**Q: Does VeriPane require disabling Windows Smart App Control or Defender?**  
+No. Unlike unsigned `.exe` wrappers or unsigned C-extension wheels (`pywin32`, `Pillow` `_imaging.pyd`), VeriPane's Windows runtime uses only Microsoft-signed system DLLs (`d3d11.dll`, `dxgi.dll`, `gdiplus.dll`, `gdi32.dll`, `user32.dll`, `ole32.dll`, `UIAutomationCore.dll`, `winmm.dll`).
 
 **Q: Can a remote AI bypass `EMERGENCY_STOP` or click its own approval dialog?**  
-No. Remote MCP `safety_reset` is permanently rejected and audited. Both the local approval modal (`Skydive 本地安全授权确认`) and the floating reset HUD (`Skydive 本地急停控制条`) are hard-blacklisted in Tier 3, and the HUD is excluded from capture frames via `WDA_EXCLUDEFROMCAPTURE`.
+No. Remote MCP `safety_reset` is permanently rejected and audited. Both the local approval modal (`VeriPane 本地安全授权确认`) and the floating reset HUD (`VeriPane 本地急停控制条`) are hard-blacklisted in Tier 3, and the HUD is excluded from capture frames via `WDA_EXCLUDEFROMCAPTURE`.
 
 **Q: How do I record my own demo GIF?**  
 ```powershell
 python scripts/record_demo_gif.py --live --seconds 5 --fps 6 --output logs/my_demo.gif
 ```
+
+**Q: Did the rename break existing MCP tool names or protocol schemas?**  
+No. All **11 MCP tool names** (`session_open`, `session_status`, `session_revoke`, `screen_observe`, `desktop_execute_goal`, `desktop_perform_actions`, `desktop_read_result`, `voice_command`, `safety_emergency_stop`, `safety_reset`, `audit_recent`) and JSON payloads remain **100% backward-compatible**. Only the Python package/CLI names (`veripane_brain`, `veripane_core_py`, `veripane.cmd`, `dist/veripane-portable.pyz`) and MCP server identifier (`veripane`) were updated.
 
 **Q: Does it work completely offline?**  
 Yes — built-in Fast-Path + UIA/Vision Grounding requires zero network access, and you can pair it with local **Ollama** (`qwen2.5vl:7b`) + offline **faster-whisper** for 100% air-gapped desktop automation.

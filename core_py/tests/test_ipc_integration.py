@@ -1,4 +1,4 @@
-"""Real cross-package integration test: `skydive_core_py` <-> `skydive_brain` over loopback WebSocket."""
+"""Real cross-package integration test: `veripane_core_py` <-> `veripane_brain` over loopback WebSocket."""
 
 from __future__ import annotations
 
@@ -14,15 +14,15 @@ BRAIN_DIR = str(Path(__file__).resolve().parents[2] / "brain")
 if BRAIN_DIR not in sys.path:
     sys.path.insert(0, BRAIN_DIR)
 
-from skydive_brain.config import BrainConfig
-from skydive_brain.ipc_client import CoreIpcClient
-from skydive_brain.models.base import CropRefinement, PlannedStep, VisionModelAdapter
-from skydive_brain.pipeline import SkydivePipeline
-from skydive_brain.protocol import ClickAction, TypeTextAction
+from veripane_brain.config import BrainConfig
+from veripane_brain.ipc_client import CoreIpcClient
+from veripane_brain.models.base import CropRefinement, PlannedStep, VisionModelAdapter
+from veripane_brain.pipeline import VeriPanePipeline
+from veripane_brain.protocol import ClickAction, TypeTextAction
 
-from skydive_core_py.config import EngineConfig
-from skydive_core_py.ipc import CoreEngineServer
-from skydive_core_py.protocol import ForegroundWindowInfo, UiaElementInfo
+from veripane_core_py.config import EngineConfig
+from veripane_core_py.ipc import CoreEngineServer
+from veripane_core_py.protocol import ForegroundWindowInfo, UiaElementInfo
 
 
 class _ScriptedAdapter(VisionModelAdapter):
@@ -43,7 +43,7 @@ class _ScriptedAdapter(VisionModelAdapter):
 async def test_core_py_rejects_bad_token_and_runs_full_brain_pipeline_dry_run(monkeypatch):
     # Ensure deterministic harmless foreground context even on CI runners focused on WindowsTerminal.exe
     monkeypatch.setattr(
-        "skydive_core_py.ipc.capture_uia_snapshot",
+        "veripane_core_py.ipc.capture_uia_snapshot",
         lambda _mon, _limit: (
             ForegroundWindowInfo(hwnd=1, pid=100, process_name="notepad.exe", window_title="Untitled - Notepad"),
             [
@@ -99,14 +99,14 @@ async def test_core_py_rejects_bad_token_and_runs_full_brain_pipeline_dry_run(mo
                 PlannedStep(
                     thought="Type Chinese greeting in dry-run",
                     confidence=0.95,
-                    actions=[TypeTextAction(text="你好 Skydive")],
+                    actions=[TypeTextAction(text="你好 VeriPane")],
                 ),
                 PlannedStep(thought="All done", confidence=0.99, done=True, done_summary="Dry-run OK"),
             ]
         )
 
         try:
-            res = await SkydivePipeline(config=brain_cfg, ipc=ipc, model=model).run("Dry-run test")
+            res = await VeriPanePipeline(config=brain_cfg, ipc=ipc, model=model).run("Dry-run test")
             assert res.completed is True
             assert model.crop_calls == 1
 

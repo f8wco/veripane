@@ -3,7 +3,7 @@
 [ipc]
 host = "127.0.0.1"
 port = 18765
-token = "skydive-local-dev-token"
+token = "veripane-local-dev-token"
 request_timeout_sec = 10.0
 
 [model]

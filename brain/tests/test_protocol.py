@@ -1,7 +1,7 @@
 import pytest
 from pydantic import ValidationError
 
-from skydive_brain.protocol import (
+from veripane_brain.protocol import (
     ACTION_ADAPTER,
     CORE_EVENT_ADAPTER,
     ClickAction,
@@ -69,9 +69,9 @@ def test_action_coordinate_bounds_validation():
     assert isinstance(ok, ClickAction)
     assert ok.clicks == 2
 
-    cn = ACTION_ADAPTER.validate_python({"kind": "type_text", "text": "你好 Skydive!"})
+    cn = ACTION_ADAPTER.validate_python({"kind": "type_text", "text": "你好 VeriPane!"})
     assert isinstance(cn, TypeTextAction)
-    assert cn.text == "你好 Skydive!"
+    assert cn.text == "你好 VeriPane!"
 
     with pytest.raises(ValidationError):
         ACTION_ADAPTER.validate_python({"kind": "click", "x": 1500, "y": 500})

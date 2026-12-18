@@ -9,25 +9,25 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from skydive_brain.auth import AuthTier, AuthorizationManager
-from skydive_brain.config import BrainConfig
-from skydive_brain.fast_path import decompose_cross_app_goal, parse_calculator_display_number
-from skydive_brain.gatekeeper import GateVerdict, PreActionGatekeeper
-from skydive_brain.image_codec import draw_filled_rect, draw_thick_line, encode_jpeg_rgb
-from skydive_brain.mcp_server import SkydivePluginRuntime, create_mcp_server
-from skydive_brain.memory import ActionMemoryStore
-from skydive_brain.protocol import (
+from veripane_brain.auth import AuthTier, AuthorizationManager
+from veripane_brain.config import BrainConfig
+from veripane_brain.fast_path import decompose_cross_app_goal, parse_calculator_display_number
+from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
+from veripane_brain.image_codec import draw_filled_rect, draw_thick_line, encode_jpeg_rgb
+from veripane_brain.mcp_server import VeriPanePluginRuntime, create_mcp_server
+from veripane_brain.memory import ActionMemoryStore
+from veripane_brain.protocol import (
     ClickAction,
     ForegroundWindowInfo,
     TypeTextAction,
     UiaElementInfo,
 )
-from skydive_brain.vision_brain import (
+from veripane_brain.vision_brain import (
     LocalVisualGroundingAdapter,
     detect_bright_canvas_box_norm,
     measure_roi_ink_ratio,
 )
-from skydive_brain.voice import VoiceCommander
+from veripane_brain.voice import VoiceCommander
 
 
 def _fg(proc: str, title: str) -> ForegroundWindowInfo:
@@ -128,10 +128,10 @@ def test_four_tier_authorization_matrix():
 
 
 def test_cross_app_decomposition_and_calculator_uia_parser():
-    specs = decompose_cross_app_goal("记事本写「你好Skydive」，再用Edge搜索OpenAI Skydive，然后用计算器算128*64并读回结果")
+    specs = decompose_cross_app_goal("记事本写「你好VeriPane」，再用Edge搜索VeriPane MCP，然后用计算器算128*64并读回结果")
     assert [s.kind for s in specs] == ["notepad_write", "edge_search", "calculator_eval"]
-    assert specs[0].params["text"] == "你好Skydive"
-    assert "OpenAI Skydive" in specs[1].params["query"]
+    assert specs[0].params["text"] == "你好VeriPane"
+    assert "VeriPane MCP" in specs[1].params["query"]
     assert specs[2].params["expr"] == "128*64"
 
     unseen = decompose_cross_app_goal("在画图软件里画一个菱形图形")
@@ -220,7 +220,7 @@ async def test_mcp_runtime_and_stdio_client_end_to_end_dry_run(tmp_path: Path):
     cfg.ipc.port = 0
     # Automated dry-run test explicitly toggles the local config switch
     cfg.safety.require_local_session_approval = False
-    rt = SkydivePluginRuntime(
+    rt = VeriPanePluginRuntime(
         config=cfg,
         embedded_core=True,
         core_live=False,
@@ -231,7 +231,7 @@ async def test_mcp_runtime_and_stdio_client_end_to_end_dry_run(tmp_path: Path):
     )
     try:
         # 1. Attempting guarded Edge search WITHOUT session must be blocked (Tier 1)
-        blocked = await rt.tool_desktop_execute_goal(goal="用Edge搜索OpenAI Skydive")
+        blocked = await rt.tool_desktop_execute_goal(goal="用Edge搜索VeriPane MCP")
         assert blocked["all_passed"] is False
         assert blocked["subtasks"][0]["auth_tier"] == AuthTier.TIER_1_SESSION_GRANT.value
 
@@ -240,7 +240,7 @@ async def test_mcp_runtime_and_stdio_client_end_to_end_dry_run(tmp_path: Path):
             client_name="external-ai-codex", allowed_apps=["msedge.exe"], allow_login=False, ttl_sec=300
         )
         res = await rt.tool_voice_command(
-            text_override="记事本写「测试成功」，用Edge搜索OpenAI Skydive，再用计算器算128*64并读回结果",
+            text_override="记事本写「测试成功」，用Edge搜索VeriPane MCP，再用计算器算128*64并读回结果",
             session_id=sess["session_id"],
         )
         assert res["execution"]["all_passed"] is True
@@ -258,7 +258,7 @@ async def test_mcp_runtime_and_stdio_client_end_to_end_dry_run(tmp_path: Path):
 
 
 async def test_mcp_real_stdio_wire_protocol_dry_run(tmp_path: Path):
-    """Spawns real `skydive_brain.mcp_server` over stdio and drives it with official MCP ClientSession."""
+    """Spawns real `veripane_brain.mcp_server` over stdio and drives it with official MCP ClientSession."""
     import os
     from mcp.client.session import ClientSession
     from mcp.client.stdio import StdioServerParameters, stdio_client
@@ -274,7 +274,7 @@ async def test_mcp_real_stdio_wire_protocol_dry_run(tmp_path: Path):
         command=sys.executable,
         args=[
             "-m",
-            "skydive_brain.mcp_server",
+            "veripane_brain.mcp_server",
             "--config",
             str(test_cfg),
             "--transport",
@@ -318,7 +318,7 @@ async def test_mcp_real_stdio_wire_protocol_dry_run(tmp_path: Path):
             exec_res = await session.call_tool(
                 "desktop_execute_goal",
                 {
-                    "goal": "记事本写「MCP协议测试」，用Edge搜索OpenAI Skydive，再用计算器算128*64",
+                    "goal": "记事本写「MCP协议测试」，用Edge搜索VeriPane MCP，再用计算器算128*64",
                     "session_id": sid,
                 },
             )

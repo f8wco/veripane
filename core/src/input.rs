@@ -684,7 +684,7 @@ mod tests {
         assert!(click.dry_run);
 
         let cn = exec.execute(&Action::TypeText {
-            text: "你好 Skydive".into(),
+            text: "你好 VeriPane".into(),
         });
         assert!(cn.ok);
 

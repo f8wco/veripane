@@ -1,7 +1,7 @@
 import ctypes
 import struct
 
-from skydive_core_py.dpi import (
+from veripane_core_py.dpi import (
     init_dpi_awareness,
     norm_box_to_monitor_local_px,
     norm_to_physical,
@@ -10,8 +10,8 @@ from skydive_core_py.dpi import (
     query_monitors,
     query_virtual_desktop,
 )
-from skydive_core_py.protocol import MonitorInfo, VirtualDesktopInfo
-from skydive_core_py.win32_types import INPUT
+from veripane_core_py.protocol import MonitorInfo, VirtualDesktopInfo
+from veripane_core_py.win32_types import INPUT
 
 
 def test_win32_input_struct_size_on_x64():

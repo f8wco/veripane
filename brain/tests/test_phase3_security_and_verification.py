@@ -12,14 +12,14 @@ from pathlib import Path
 
 import numpy as np
 
-from skydive_brain.auth import AuthTier
-from skydive_brain.config import BrainConfig
-from skydive_brain.gatekeeper import GateVerdict, PreActionGatekeeper
-from skydive_brain.image_codec import draw_filled_rect, draw_thick_line, encode_png_rgb
-from skydive_brain.local_consent import CONSENT_WINDOW_TITLE, ConsentRequest, ConsentResult
-from skydive_brain.mcp_server import SkydivePluginRuntime
-from skydive_brain.protocol import ClickAction, DragAction, ForegroundWindowInfo
-from skydive_brain.verifier import ActionExpectation, PostActionVerifier
+from veripane_brain.auth import AuthTier
+from veripane_brain.config import BrainConfig
+from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
+from veripane_brain.image_codec import draw_filled_rect, draw_thick_line, encode_png_rgb
+from veripane_brain.local_consent import CONSENT_WINDOW_TITLE, ConsentRequest, ConsentResult
+from veripane_brain.mcp_server import VeriPanePluginRuntime
+from veripane_brain.protocol import ClickAction, DragAction, ForegroundWindowInfo
+from veripane_brain.verifier import ActionExpectation, PostActionVerifier
 
 
 def _paint_canvas_image(fill_bg=(255, 255, 255), stroke=False) -> str:
@@ -39,7 +39,7 @@ async def test_session_open_requires_local_consent_approve_deny_timeout_and_conf
     async def _deny(_req: ConsentRequest) -> ConsentResult:
         return ConsentResult(approved=False, status="denied", reason="Denied by local user")
 
-    rt_deny = SkydivePluginRuntime(
+    rt_deny = VeriPanePluginRuntime(
         config=BrainConfig(),
         embedded_core=True,
         core_live=False,
@@ -61,7 +61,7 @@ async def test_session_open_requires_local_consent_approve_deny_timeout_and_conf
     async def _timeout(_req: ConsentRequest) -> ConsentResult:
         return ConsentResult(approved=False, status="timeout", reason="Timed out after 30s")
 
-    rt_to = SkydivePluginRuntime(
+    rt_to = VeriPanePluginRuntime(
         config=BrainConfig(),
         embedded_core=True,
         core_live=False,
@@ -86,7 +86,7 @@ async def test_session_open_requires_local_consent_approve_deny_timeout_and_conf
         seen_reqs.append(req)
         return ConsentResult(approved=True, status="approved", reason="Approved by local user")
 
-    rt_ok = SkydivePluginRuntime(
+    rt_ok = VeriPanePluginRuntime(
         config=BrainConfig(),
         embedded_core=True,
         core_live=False,
@@ -127,7 +127,7 @@ async def test_remote_safety_reset_denied_local_reset_works_and_stop_blocks_acti
     async def _approve_local(_req: ConsentRequest) -> ConsentResult:
         return ConsentResult(approved=True, status="approved", reason="Local operator approved")
 
-    rt = SkydivePluginRuntime(
+    rt = VeriPanePluginRuntime(
         config=cfg,
         embedded_core=True,
         core_live=False,

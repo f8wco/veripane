@@ -1,9 +1,9 @@
-"""Builds the zero-install, Smart-App-Control-safe portable Skydive distribution.
+"""Builds the zero-install, Smart-App-Control-safe portable VeriPane distribution.
 
 Outputs (inside `dist/`, gitignored):
-  - `dist/skydive-portable.pyz`  : Single-file Python zipapp bundling `skydive_core_py` + `skydive_brain`
+  - `dist/veripane-portable.pyz`  : Single-file Python zipapp bundling `veripane_core_py` + `veripane_brain`
                                    (zero unsigned `.exe`/`.pyd`; runs via Microsoft-signed `python.exe`)
-  - `dist/skydive-portable-win64.zip`: Drop-in portable archive with `.pyz`, `skydive.cmd`,
+  - `dist/veripane-portable-win64.zip`: Drop-in portable archive with `.pyz`, `veripane.cmd`,
                                        `secrets.env.example`, and `SKILL.md`
   - `dist/SHA256SUMS.txt`        : Reproducible SHA-256 checksums
 """
@@ -24,10 +24,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 
-MAIN_ENTRY = '''"""Entry point for single-file skydive-portable.pyz."""
+MAIN_ENTRY = '''"""Entry point for single-file veripane-portable.pyz."""
 from __future__ import annotations
 import sys
-from skydive_brain.setup_cli import main
+from veripane_brain.setup_cli import main
 
 if __name__ == "__main__":
     raise SystemExit(main(sys.argv[1:]))
@@ -51,14 +51,14 @@ def _copy_pkg(src: Path, dst: Path) -> None:
 
 def build_portable() -> dict:
     DIST.mkdir(parents=True, exist_ok=True)
-    pyz_path = DIST / "skydive-portable.pyz"
-    zip_path = DIST / "skydive-portable-win64.zip"
+    pyz_path = DIST / "veripane-portable.pyz"
+    zip_path = DIST / "veripane-portable-win64.zip"
     sums_path = DIST / "SHA256SUMS.txt"
 
-    with tempfile.TemporaryDirectory(prefix="skydive_pyz_stage_") as tmp:
+    with tempfile.TemporaryDirectory(prefix="veripane_pyz_stage_") as tmp:
         stage = Path(tmp)
-        _copy_pkg(ROOT / "core_py" / "skydive_core_py", stage / "skydive_core_py")
-        _copy_pkg(ROOT / "brain" / "skydive_brain", stage / "skydive_brain")
+        _copy_pkg(ROOT / "core_py" / "veripane_core_py", stage / "veripane_core_py")
+        _copy_pkg(ROOT / "brain" / "veripane_brain", stage / "veripane_brain")
         (stage / "__main__.py").write_text(MAIN_ENTRY, encoding="utf-8")
 
         if pyz_path.exists():
@@ -70,10 +70,10 @@ def build_portable() -> dict:
         )
 
     with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as zf:
-        zf.write(pyz_path, arcname="skydive-portable.pyz")
-        zf.write(ROOT / "skydive.cmd", arcname="skydive.cmd")
+        zf.write(pyz_path, arcname="veripane-portable.pyz")
+        zf.write(ROOT / "veripane.cmd", arcname="veripane.cmd")
         zf.write(ROOT / "config" / "secrets.env.example", arcname="secrets.env.example")
-        zf.write(ROOT / "skills" / "skydive-computer-use" / "SKILL.md", arcname="SKILL.md")
+        zf.write(ROOT / "skills" / "veripane-computer-use" / "SKILL.md", arcname="SKILL.md")
 
     pyz_sha = _sha256(pyz_path)
     zip_sha = _sha256(zip_path)

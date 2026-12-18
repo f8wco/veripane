@@ -6,15 +6,15 @@ use tokio::sync::{broadcast, mpsc};
 use tokio_tungstenite::connect_async;
 use tokio_tungstenite::tungstenite::Message;
 
-use skydive_core::capture::{CapturedFramePacket, FrameStore};
-use skydive_core::config::EngineConfig;
-use skydive_core::input::InputExecutor;
-use skydive_core::ipc::{run_ipc_on_listener, EngineContext};
-use skydive_core::overlay::OverlayManager;
-use skydive_core::protocol::{
+use veripane_core::capture::{CapturedFramePacket, FrameStore};
+use veripane_core::config::EngineConfig;
+use veripane_core::input::InputExecutor;
+use veripane_core::ipc::{run_ipc_on_listener, EngineContext};
+use veripane_core::overlay::OverlayManager;
+use veripane_core::protocol::{
     Action, BrainCommand, CoreEvent, MonitorInfo, MouseButton, VirtualDesktopInfo,
 };
-use skydive_core::safety::SafetyController;
+use veripane_core::safety::SafetyController;
 
 fn make_test_context(token: &str) -> Arc<EngineContext> {
     let monitor = MonitorInfo {

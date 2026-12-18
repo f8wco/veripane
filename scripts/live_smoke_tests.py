@@ -1,4 +1,4 @@
-"""First-round real-machine harmless smoke tests for `skydive-core-py` + `skydive-brain`.
+"""First-round real-machine harmless smoke tests for `veripane-core-py` + `veripane-brain`.
 
 Runs 4 verifiable checks over the real loopback WebSocket IPC with live Win32 SendInput,
 click-through Overlay (WDA_EXCLUDEFROMCAPTURE), and active WH_MOUSE_LL / WH_KEYBOARD_LL hooks:
@@ -29,9 +29,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core_py"))
 sys.path.insert(0, str(ROOT / "brain"))
 
-from skydive_brain.config import IpcConfig
-from skydive_brain.ipc_client import CoreIpcClient
-from skydive_brain.protocol import (
+from veripane_brain.config import IpcConfig
+from veripane_brain.ipc_client import CoreIpcClient
+from veripane_brain.protocol import (
     ClickAction,
     DragAction,
     HotkeyAction,
@@ -42,11 +42,11 @@ from skydive_brain.protocol import (
     WaitAction,
 )
 
-from skydive_core_py.config import EngineConfig
-from skydive_core_py.dpi import physical_to_norm
-from skydive_core_py.ipc import CoreEngineServer
-from skydive_core_py.uia import get_foreground_window_info, get_window_info, get_window_rect
-from skydive_core_py.win32_types import WNDENUMPROC, user32
+from veripane_core_py.config import EngineConfig
+from veripane_core_py.dpi import physical_to_norm
+from veripane_core_py.ipc import CoreEngineServer
+from veripane_core_py.uia import get_foreground_window_info, get_window_info, get_window_rect
+from veripane_core_py.win32_types import WNDENUMPROC, user32
 
 LOG_DIR = ROOT / "logs"
 LOG_DIR.mkdir(parents=True, exist_ok=True)
@@ -125,16 +125,16 @@ async def _wait_for_window(
 
 async def test_1_notepad_typing(server: CoreEngineServer, ipc: CoreIpcClient) -> CheckResult:
     t0 = time.perf_counter()
-    test_filename = "_skydive_smoke_notepad.txt"
+    test_filename = "_veripane_smoke_notepad.txt"
     temp_file = LOG_DIR / test_filename
     temp_file.write_text("", encoding="utf-8")
-    expected_text = "Skydive Live Test 2026 - 你好世界!"
+    expected_text = "VeriPane Live Test 2026 - 你好世界!"
     proc: subprocess.Popen | None = None
 
     try:
         logger.info("=== [Test 1/3] Notepad Unicode Typing ===")
         proc = subprocess.Popen(["notepad.exe", str(temp_file)])
-        hwnd = await _wait_for_window(title_substr="_skydive_smoke_notepad", timeout=8.0)
+        hwnd = await _wait_for_window(title_substr="_veripane_smoke_notepad", timeout=8.0)
         if hwnd is None:
             hwnd = await _wait_for_window(process_name="Notepad.exe", timeout=4.0)
         if hwnd is None:
@@ -220,9 +220,9 @@ async def test_2_browser_search(server: CoreEngineServer, ipc: CoreIpcClient) ->
     if not edge_path.exists():
         return CheckResult("browser_search", False, 0.0, error="Neither Edge nor Chrome found")
 
-    profile_dir = tempfile.mkdtemp(prefix="skydive_edge_smoke_")
+    profile_dir = tempfile.mkdtemp(prefix="veripane_edge_smoke_")
     proc: subprocess.Popen | None = None
-    query = "OpenAI Skydive Windows"
+    query = "VeriPane MCP Windows"
 
     try:
         logger.info("=== [Test 2/3] Isolated Browser Search (%s) ===", edge_path.name)
@@ -280,7 +280,7 @@ async def test_2_browser_search(server: CoreEngineServer, ipc: CoreIpcClient) ->
             r_click.ok, r_focus.ok, r_type.ok, r_enter.ok,
         )
 
-        # Wait for title to reflect search navigation (e.g. "OpenAI Skydive Windows - Search" / Bing)
+        # Wait for title to reflect search navigation (e.g. "VeriPane MCP Windows - Search" / Bing)
         final_title = initial_title
         navigated = False
         deadline = time.perf_counter() + 8.0
@@ -289,7 +289,7 @@ async def test_2_browser_search(server: CoreEngineServer, ipc: CoreIpcClient) ->
             if cur is not None:
                 final_title = cur.window_title
                 low = final_title.lower()
-                if "skydive" in low or ("about:blank" not in low and final_title != initial_title and len(final_title) > 5):
+                if "veripane" in low or ("about:blank" not in low and final_title != initial_title and len(final_title) > 5):
                     navigated = True
                     break
             await asyncio.sleep(0.25)
@@ -333,14 +333,14 @@ async def test_2_browser_search(server: CoreEngineServer, ipc: CoreIpcClient) ->
 
 async def test_3_move_and_close_window(server: CoreEngineServer, ipc: CoreIpcClient) -> CheckResult:
     t0 = time.perf_counter()
-    win_title = "Skydive Harmless Drag Test Window"
+    win_title = "VeriPane Harmless Drag Test Window"
     tk_script = (
         "import tkinter as tk\n"
         "root = tk.Tk()\n"
         f"root.title({win_title!r})\n"
         "root.geometry('520x320+260+200')\n"
         "root.configure(bg='#141B24')\n"
-        "lbl = tk.Label(root, text='Skydive Live Test 3/3\\nDrag Title Bar & Click [X]', "
+        "lbl = tk.Label(root, text='VeriPane Live Test 3/3\\nDrag Title Bar & Click [X]', "
         "fg='#00D4FF', bg='#141B24', font=('Segoe UI', 14, 'bold'))\n"
         "lbl.pack(expand=True)\n"
         "root.attributes('-topmost', True)\n"
@@ -552,7 +552,7 @@ async def main() -> int:
     try:
         hello = await ipc.connect()
         logger.info(
-            "Connected to skydive-core-py: port=%d dpi_aware=%s dry_run=%s monitor=%dx%d hooks=%s overlay_wda=%s",
+            "Connected to veripane-core-py: port=%d dpi_aware=%s dry_run=%s monitor=%dx%d hooks=%s overlay_wda=%s",
             port,
             hello.dpi_aware,
             hello.dry_run,

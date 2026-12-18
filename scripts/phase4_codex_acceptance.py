@@ -20,10 +20,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core_py"))
 sys.path.insert(0, str(ROOT / "brain"))
 
-from skydive_brain.config import BrainConfig
-from skydive_brain.local_consent import ConsentRequest, ConsentResult
-from skydive_brain.mcp_server import SkydivePluginRuntime
-from skydive_brain.vision_brain import detect_bright_canvas_box_norm
+from veripane_brain.config import BrainConfig
+from veripane_brain.local_consent import ConsentRequest, ConsentResult
+from veripane_brain.mcp_server import VeriPanePluginRuntime
+from veripane_brain.vision_brain import detect_bright_canvas_box_norm
 
 CALC_EXPRESSIONS: list[tuple[str, str]] = [
     ("128*64", "8192"),
@@ -39,7 +39,7 @@ CALC_EXPRESSIONS: list[tuple[str, str]] = [
 ]
 
 
-async def _run_paint_flood_live(rt: SkydivePluginRuntime) -> dict:
+async def _run_paint_flood_live(rt: VeriPanePluginRuntime) -> dict:
     """Reproduces a Paint flood-fill leak and confirms post-action verifier immediately aborts."""
     ipc = await rt.ensure_connected()
     proc = subprocess.Popen(["mspaint.exe"])
@@ -142,7 +142,7 @@ async def main() -> int:
     if audit_path.exists():
         audit_path.unlink()
 
-    rt = SkydivePluginRuntime(
+    rt = VeriPanePluginRuntime(
         config=cfg,
         embedded_core=True,
         core_live=True,
@@ -222,7 +222,7 @@ async def main() -> int:
         sid = sess["session_id"]
         t0 = time.perf_counter()
         three_res = await rt.tool_desktop_execute_goal(
-            goal="记事本写「SkydivePhase4验证」，用Edge搜索OpenAI Skydive，再用计算器算37+58并读回结果",
+            goal="记事本写「VeriPanePhase4验证」，用Edge搜索VeriPane MCP，再用计算器算37+58并读回结果",
             session_id=sid,
         )
         three_ms = round((time.perf_counter() - t0) * 1000, 1)

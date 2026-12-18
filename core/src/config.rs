@@ -1,6 +1,6 @@
 use serde::{Deserialize, Serialize};
 
-/// Runtime configuration for `skydive-core`.
+/// Runtime configuration for `veripane-core`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EngineConfig {
     /// Loopback bind address. Strictly defaults to 127.0.0.1 for local-only IPC security.
@@ -36,7 +36,7 @@ impl Default for EngineConfig {
         Self {
             host: "127.0.0.1".to_string(),
             port: 18765,
-            auth_token: "skydive-local-dev-token".to_string(),
+            auth_token: "veripane-local-dev-token".to_string(),
             dry_run: true,
             monitor_index: 0,
             max_fps: 10,

@@ -1,0 +1,554 @@
+from __future__ import annotations
+
+import base64
+import io
+import re
+from typing import Literal
+
+import numpy as np
+
+from veripane_brain.image_codec import decode_image_base64_rgb
+from veripane_brain.models.base import CropRefinement, PlannedStep, VisionModelAdapter
+from veripane_brain.protocol import (
+    ClickAction,
+    DragAction,
+    ForegroundWindowInfo,
+    HotkeyAction,
+    OverlayAnnotation,
+    UiaElementInfo,
+    WaitAction,
+)
+
+_READONLY_VERB_RX = re.compile(
+    r"(查看|读取|读出|读回|查询|获取|检查|观察|看下|看一下|看当前|不保存|不更改|不修改|"
+    r"\bread\b|\bcheck\b|\binspect\b|\bview\b|\bget\b|\bmeasure\b|\bobserve\b|do not save|don't modify)",
+    re.IGNORECASE,
+)
+
+_DRAW_ACTION_VERB_RX = re.compile(
+    r"(画一个|画一条|画个|画出|绘制|涂画|描画|画直线|画横线|画菱形|画方框|画正方形|画矩形|画三角形|"
+    r"\bdraw\b|\bsketch\b|\bpaint\s+a\b)",
+    re.IGNORECASE,
+)
+
+
+_CLICK_OR_MUTATE_VERB_RX = re.compile(
+    r"(点击|按下|点一下|勾选|选中|切换|展开|打开并点击|输入|写入|填入|删除|拖动|填充|"
+    r"\bclick\b|\bpress\b|\btoggle\b|\bcheck\b|\bselect\b|\btype\b|\bfill\b|\bdrag\b)",
+    re.IGNORECASE,
+)
+
+
+def is_readonly_intent(goal: str) -> bool:
+    """Distinguishes read-only inspection/readback requests from mutating draw/click actions.
+
+    Masks quoted UI control labels (e.g. `勾选「高级查看(V)」`) so words like `查看` inside
+    a button/checkbox name never misclassify a click/toggle command as read-only!
+    """
+    unquoted = re.sub(r"「[^」]*」|『[^』]*』|\"[^\"]*\"|'[^']*'", " ", goal)
+    has_draw_verb = bool(_DRAW_ACTION_VERB_RX.search(unquoted))
+    has_click_verb = bool(_CLICK_OR_MUTATE_VERB_RX.search(unquoted))
+    if has_draw_verb or has_click_verb:
+        return False
+    has_readonly = bool(_READONLY_VERB_RX.search(unquoted))
+    if has_readonly:
+        return True
+    if any(k in unquoted for k in ("尺寸", "分辨率", "缩放", "可用空间", "项目数量", "秒表时间", "状态")):
+        return True
+    return False
+
+
+def detect_bright_canvas_box_norm(
+    image_base64: str,
+    window_box_norm: tuple[int, int, int, int] | None = None,
+) -> tuple[int, int, int, int] | None:
+    """Visually locates the largest bright drawing canvas region inside a live screenshot."""
+    arr = decode_image_base64_rgb(image_base64)
+    h, w, _ = arr.shape
+    if h < 40 or w < 40:
+        return None
+
+    if window_box_norm is not None:
+        wx1 = max(0, int(window_box_norm[0] / 1000.0 * w))
+        wy1 = max(0, int(window_box_norm[1] / 1000.0 * h))
+        wx2 = min(w, int(window_box_norm[2] / 1000.0 * w))
+        wy2 = min(h, int(window_box_norm[3] / 1000.0 * h))
+        wh = max(1, wy2 - wy1)
+        ww = max(1, wx2 - wx1)
+        sy1 = min(wy2 - 1, wy1 + int(wh * 0.24))
+        sy2 = max(sy1 + 1, wy2 - int(wh * 0.08))
+        sx1 = min(wx2 - 1, wx1 + int(ww * 0.04))
+        sx2 = max(sx1 + 1, wx2 - int(ww * 0.04))
+    else:
+        sx1, sy1, sx2, sy2 = int(w * 0.05), int(h * 0.22), int(w * 0.95), int(h * 0.90)
+
+    roi = arr[sy1:sy2, sx1:sx2]
+    if roi.size == 0:
+        return None
+
+    white_mask = (roi[:, :, 0] >= 242) & (roi[:, :, 1] >= 242) & (roi[:, :, 2] >= 242)
+    row_frac = white_mask.mean(axis=1)
+    col_frac = white_mask.mean(axis=0)
+
+    valid_rows = np.where(row_frac >= 0.35)[0]
+    valid_cols = np.where(col_frac >= 0.35)[0]
+    if len(valid_rows) < 20 or len(valid_cols) < 20:
+        return None
+
+    y1 = sy1 + int(valid_rows[0])
+    y2 = sy1 + int(valid_rows[-1])
+    x1 = sx1 + int(valid_cols[0])
+    x2 = sx1 + int(valid_cols[-1])
+
+    return (
+        max(0, min(1000, int(round(x1 * 1000.0 / w)))),
+        max(0, min(1000, int(round(y1 * 1000.0 / h)))),
+        max(0, min(1000, int(round(x2 * 1000.0 / w)))),
+        max(0, min(1000, int(round(y2 * 1000.0 / h)))),
+    )
+
+
+def measure_roi_ink_ratio(image_base64: str, box_norm: tuple[int, int, int, int]) -> float:
+    """Measures fraction of non-white (drawn ink) pixels inside a normalized ROI box."""
+    arr = decode_image_base64_rgb(image_base64)
+    h, w, _ = arr.shape
+    x1 = max(0, min(w - 1, int(box_norm[0] / 1000.0 * w)))
+    y1 = max(0, min(h - 1, int(box_norm[1] / 1000.0 * h)))
+    x2 = max(x1 + 1, min(w, int(box_norm[2] / 1000.0 * w)))
+    y2 = max(y1 + 1, min(h, int(box_norm[3] / 1000.0 * h)))
+    roi = arr[y1:y2, x1:x2]
+    if roi.size == 0:
+        return 0.0
+    non_white = (roi[:, :, 0] < 210) | (roi[:, :, 1] < 210) | (roi[:, :, 2] < 210)
+    return float(np.mean(non_white))
+
+
+def _find_uia_button(uia_elements: list[UiaElementInfo], keywords: tuple[str, ...]) -> list[UiaElementInfo]:
+    matches: list[UiaElementInfo] = []
+    for kw in keywords:
+        kl = kw.strip().lower()
+        if not kl:
+            continue
+        for el in uia_elements:
+            if not el.is_enabled:
+                continue
+            name_low = (el.name or "").strip().lower()
+            aid_low = (el.automation_id or "").strip().lower()
+            if name_low == kl or aid_low == kl or kl in name_low:
+                if el not in matches:
+                    matches.append(el)
+    # Prefer exact matches first
+    matches.sort(key=lambda e: 0 if (e.name or "").strip().lower() in {k.lower() for k in keywords} else 1)
+    return matches
+
+
+def _extract_readonly_answer(goal: str, uia_elements: list[UiaElementInfo]) -> str | None:
+    """Extracts concrete readback evidence from live UIA elements for read-only inspection goals."""
+    texts = [e.name.strip() for e in uia_elements if e.name and e.name.strip()]
+    if not texts:
+        return None
+    low = goal.lower()
+
+    # Disk space (e.g. "可用 12.3 GB", "12.3 GB free")
+    if any(k in low for k in ("空间", "磁盘", "容量", "disk", "free space", "storage")):
+        for t in texts:
+            if re.search(r"\d+(?:\.\d+)?\s*(?:TB|GB|MB|KB)\b", t, re.IGNORECASE):
+                return t
+        return None
+
+    # Display resolution / DPI scale / canvas pixel dimensions
+    if any(k in low for k in ("分辨率", "缩放", "像素", "尺寸", "resolution", "scale", "dimension", "size")):
+        parts: list[str] = []
+        for t in texts:
+            if re.search(r"\d{2,5}\s*[×xX\*]\s*\d{2,5}", t) and t not in parts:
+                parts.append(t)
+            elif any(k in low for k in ("缩放", "scale")) and re.search(r"\b\d{2,3}\s*%", t) and t not in parts:
+                parts.append(t)
+        if parts:
+            return " | ".join(parts[:3])
+        return None
+
+    # Folder / file item counts in File Explorer
+    if any(k in low for k in ("项目", "文件", "目录", "文件夹", "items", "folder", "explorer")):
+        for t in texts:
+            if re.search(r"\d+\s*(?:个项目|items?)", t, re.IGNORECASE):
+                return t
+        return None
+
+    # Stopwatch / timer / clock (e.g. "00:12.34", "14:25:00")
+    if any(k in low for k in ("秒表", "计时", "时间", "stopwatch", "timer", "clock")):
+        for t in texts:
+            if re.search(r"\d{1,2}:\d{2}(?:[:\.]\d{1,2})?", t):
+                return t
+        return None
+
+    return None
+
+
+def _plan_shape_strokes(
+    goal: str, canvas: tuple[int, int, int, int]
+) -> tuple[str, list[DragAction]] | None:
+    """Maps explicit shape requests to exact multi-step DragActions inside `canvas`."""
+    low = goal.lower()
+    x1, y1, x2, y2 = canvas
+    cx = (x1 + x2) // 2
+    cy = (y1 + y2) // 2
+    rx = max(20, min(90, (x2 - x1) // 4))
+    ry = max(20, min(90, (y2 - y1) // 4))
+
+    if any(k in low for k in ("水平线", "横线", "horizontal line")):
+        return (
+            "horizontal_line",
+            [DragAction(from_x=cx - rx, from_y=cy, to_x=cx + rx, to_y=cy, duration_ms=180)],
+        )
+    if any(k in low for k in ("竖线", "垂直线", "vertical line")):
+        return (
+            "vertical_line",
+            [DragAction(from_x=cx, from_y=cy - ry, to_x=cx, to_y=cy + ry, duration_ms=180)],
+        )
+    if any(k in low for k in ("三角形", "triangle")):
+        p1 = (cx, cy - ry)
+        p2 = (cx + rx, cy + ry)
+        p3 = (cx - rx, cy + ry)
+        return (
+            "triangle",
+            [
+                DragAction(from_x=p1[0], from_y=p1[1], to_x=p2[0], to_y=p2[1], duration_ms=160),
+                DragAction(from_x=p2[0], from_y=p2[1], to_x=p3[0], to_y=p3[1], duration_ms=160),
+                DragAction(from_x=p3[0], from_y=p3[1], to_x=p1[0], to_y=p1[1], duration_ms=160),
+            ],
+        )
+    if any(k in low for k in ("方框", "正方形", "矩形", "square", "rectangle", "box")):
+        # Overlap each corner by +4 norm units so flood-fill NEVER leaks through 1px corner gaps!
+        ov = 4
+        tl = (cx - rx, cy - ry)
+        tr = (cx + rx, cy - ry)
+        br = (cx + rx, cy + ry)
+        bl = (cx - rx, cy + ry)
+        return (
+            "rectangle",
+            [
+                DragAction(from_x=tl[0] - ov, from_y=tl[1], to_x=tr[0] + ov, to_y=tr[1], duration_ms=160),
+                DragAction(from_x=tr[0], from_y=tr[1] - ov, to_x=br[0], to_y=br[1] + ov, duration_ms=160),
+                DragAction(from_x=br[0] + ov, from_y=br[1], to_x=bl[0] - ov, to_y=bl[1], duration_ms=160),
+                DragAction(from_x=bl[0], from_y=bl[1] + ov, to_x=tl[0], to_y=tl[1] - ov, duration_ms=160),
+            ],
+        )
+    if any(k in low for k in ("菱形", "diamond")):
+        pt = (cx, cy - ry)
+        pr = (cx + rx, cy)
+        pb = (cx, cy + ry)
+        pl = (cx - rx, cy)
+        return (
+            "diamond",
+            [
+                DragAction(from_x=pt[0], from_y=pt[1], to_x=pr[0], to_y=pr[1], duration_ms=160),
+                DragAction(from_x=pr[0], from_y=pr[1], to_x=pb[0], to_y=pb[1], duration_ms=160),
+                DragAction(from_x=pb[0], from_y=pb[1], to_x=pl[0], to_y=pl[1], duration_ms=160),
+                DragAction(from_x=pl[0], from_y=pl[1], to_x=pt[0], to_y=pt[1], duration_ms=160),
+            ],
+        )
+    if any(k in low for k in ("线条", "直线", "line")):
+        return (
+            "line",
+            [DragAction(from_x=cx - rx, from_y=cy, to_x=cx + rx, to_y=cy, duration_ms=180)],
+        )
+    return None
+
+
+class LocalVisualGroundingAdapter(VisionModelAdapter):
+    """Zero-key local screen-seeing Vision + UIA grounding adapter.
+
+    Strictly enforces:
+      - Per-task isolated state (`reset_task_state()`).
+      - Read-only queries NEVER emit mutating actions (0 drags, 0 clicks).
+      - Never reports fake `done=True` when no target readback or ink evidence exists!
+      - Supports Chinese click verbs with or without whitespace (`点击确定` / `点击 确定`).
+    """
+
+    def __init__(self) -> None:
+        self._active_goal: str = ""
+        self._canvas_box: tuple[int, int, int, int] | None = None
+        self._baseline_ink: float = 0.0
+        self._drew_strokes: bool = False
+        self._shape_name: str = ""
+        self._clicked_target: str = ""
+        self._before_uia_count: int = 0
+        self.last_visual_evidence: dict = {}
+
+    def reset_task_state(self) -> None:
+        self._active_goal = ""
+        self._canvas_box = None
+        self._baseline_ink = 0.0
+        self._drew_strokes = False
+        self._shape_name = ""
+        self._clicked_target = ""
+        self._before_uia_count = 0
+        self.last_visual_evidence = {}
+
+    async def plan_step(
+        self,
+        *,
+        goal: str,
+        mode: Literal["control", "guide"],
+        image_base64: str,
+        mime_type: str,
+        foreground: ForegroundWindowInfo | None,
+        uia_elements: list[UiaElementInfo],
+        history: list[str],
+    ) -> PlannedStep:
+        # Automatically isolate state if caller reuses adapter across different goals
+        if self._active_goal and self._active_goal != goal:
+            self.reset_task_state()
+        self._active_goal = goal
+        goal_low = goal.lower()
+
+        # 1. READ-ONLY INTENT GUARD: Never plan drags/clicks/writes for read/inspect queries!
+        if is_readonly_intent(goal):
+            answer = _extract_readonly_answer(goal, uia_elements)
+            if answer is not None:
+                self.last_visual_evidence["readonly_answer"] = answer
+                return PlannedStep(
+                    thought=f"Read-only goal answered from live UIA: {answer!r}",
+                    confidence=0.95,
+                    done=True,
+                    status="done",
+                    readback_value=answer,
+                    done_summary=answer,
+                )
+            return PlannedStep(
+                thought=(
+                    "Read-only goal could not find target value in current UIA tree; "
+                    "refusing to emit mutating actions or claim fake success."
+                ),
+                confidence=0.3,
+                done=False,
+                status="needs_model",
+                done_summary=(
+                    "Read-only target value not found in current UIA tree "
+                    "(configure a VLM API key or open the target screen first)"
+                ),
+            )
+
+        # 2. Explicit visual drawing goals (only when explicit draw verb present!)
+        if _DRAW_ACTION_VERB_RX.search(goal):
+            if not self._drew_strokes:
+                win_box = None
+                if uia_elements:
+                    xs = [e.bbox_norm[0] for e in uia_elements] + [e.bbox_norm[2] for e in uia_elements]
+                    ys = [e.bbox_norm[1] for e in uia_elements] + [e.bbox_norm[3] for e in uia_elements]
+                    win_box = (min(xs), min(ys), max(xs), max(ys))
+
+                try:
+                    canvas = detect_bright_canvas_box_norm(image_base64, window_box_norm=win_box)
+                except Exception:
+                    canvas = None
+
+                if canvas is None:
+                    if len(history) >= 2:
+                        return PlannedStep(
+                            thought="No bright drawing canvas detected after retries",
+                            confidence=0.3,
+                            done=False,
+                            status="failed",
+                            done_summary="Could not locate a visible drawing canvas on screen",
+                        )
+                    return PlannedStep(
+                        thought="Waiting for bright drawing canvas to become visible on screen",
+                        confidence=0.6,
+                        actions=[WaitAction(ms=300)],
+                    )
+
+                shape_plan = _plan_shape_strokes(goal, canvas)
+                if shape_plan is None:
+                    return PlannedStep(
+                        thought=f"Requested shape in {goal!r} is not supported by local heuristic planner",
+                        confidence=0.4,
+                        done=False,
+                        status="unsupported",
+                        done_summary=f"Unsupported drawing shape in local planner: {goal!r} (configure a VLM)",
+                    )
+
+                shape_name, stroke_actions = shape_plan
+                self._canvas_box = canvas
+                self._shape_name = shape_name
+                self._baseline_ink = measure_roi_ink_ratio(image_base64, canvas)
+                self._drew_strokes = True
+                self.last_visual_evidence["shape"] = shape_name
+                self.last_visual_evidence["detected_canvas_norm"] = list(canvas)
+                self.last_visual_evidence["baseline_ink_ratio"] = round(self._baseline_ink, 5)
+
+                actions_to_run: list = []
+                if shape_name == "rectangle":
+                    rect_btns = _find_uia_button(uia_elements, ("矩形", "rectangle"))
+                    if rect_btns:
+                        # Prefer the Button control in Shapes gallery (exact name "矩形" / "Rectangle")
+                        btn = next((b for b in rect_btns if b.control_type == "Button"), rect_btns[0])
+                        rx_b, ry_b = btn.center_norm
+                        cx = (canvas[0] + canvas[2]) // 2
+                        cy = (canvas[1] + canvas[3]) // 2
+                        hrx = max(25, min(95, (canvas[2] - canvas[0]) // 4))
+                        hry = max(25, min(95, (canvas[3] - canvas[1]) // 4))
+                        actions_to_run = [
+                            ClickAction(x=rx_b, y=ry_b),
+                            DragAction(
+                                from_x=cx - hrx,
+                                from_y=cy - hry,
+                                to_x=cx + hrx,
+                                to_y=cy + hry,
+                                duration_ms=220,
+                            ),
+                            ClickAction(
+                                x=max(canvas[0] + 10, cx - hrx - 28),
+                                y=max(canvas[1] + 10, cy - hry - 28),
+                            ),
+                        ]
+                        self.last_visual_evidence["used_native_shape_tool"] = btn.name
+                if not actions_to_run:
+                    actions_to_run = list(stroke_actions)
+
+                ann = [
+                    OverlayAnnotation(
+                        kind="box",
+                        box_norm=canvas,
+                        label=f"Canvas ({shape_name})",
+                        color="#34C759" if mode == "guide" else "#00D4FF",
+                    )
+                ]
+                return PlannedStep(
+                    thought=f"Visually segmented canvas at {list(canvas)}; drawing {shape_name} ({len(actions_to_run)} action(s))",
+                    confidence=0.93,
+                    target_text="Canvas",
+                    annotations=ann,
+                    actions=[] if mode == "guide" else actions_to_run,
+                )
+
+            # Verify visually on the updated live frame that NEW ink actually appeared!
+            assert self._canvas_box is not None
+            after_ink = measure_roi_ink_ratio(image_base64, self._canvas_box)
+            delta_ink = after_ink - self._baseline_ink
+            self.last_visual_evidence["after_ink_ratio"] = round(after_ink, 5)
+            self.last_visual_evidence["ink_delta"] = round(delta_ink, 5)
+
+            if delta_ink <= 0.0002:
+                return PlannedStep(
+                    thought=f"Verification failed: no new ink detected on canvas (delta={delta_ink:+.5f})",
+                    confidence=0.95,
+                    done=False,
+                    status="failed",
+                    done_summary=(
+                        f"Drawing verification failed: zero visible ink change on canvas "
+                        f"{list(self._canvas_box)} (ink_delta={delta_ink:+.5f})"
+                    ),
+                )
+
+            return PlannedStep(
+                thought=f"Visually verified drawn {self._shape_name} strokes (ink {self._baseline_ink:.4f} -> {after_ink:.4f}, delta={delta_ink:+.4f})",
+                confidence=0.96,
+                done=True,
+                status="done",
+                readback_value=f"shape={self._shape_name}, ink_delta={delta_ink:+.4f}",
+                done_summary=f"Drew {self._shape_name} on visually detected canvas {list(self._canvas_box)} (ink delta={delta_ink:+.4f})",
+            )
+
+        # 3. Dismiss unsaved dialog ("Don't save" / "不保存") discovered dynamically via UIA
+        if any(k in goal_low for k in ("don't save", "不保存", "dismiss")):
+            btns = _find_uia_button(uia_elements, ("don't save", "不保存", "secondarybutton"))
+            if btns:
+                btn = btns[0]
+                cx, cy = btn.center_norm
+                return PlannedStep(
+                    thought=f"Clicking live UIA dismiss button {btn.name!r}",
+                    confidence=0.95,
+                    target_text=btn.name,
+                    actions=[] if mode == "guide" else [ClickAction(x=cx, y=cy)],
+                    annotations=[OverlayAnnotation(kind="box", box_norm=btn.bbox_norm, label=btn.name, color="#34C759")],
+                )
+            if history:
+                return PlannedStep(thought="Dialog dismissed", confidence=0.9, done=True, status="done", done_summary="Dismissed")
+            return PlannedStep(
+                thought="No dismiss/Don't save dialog button found in UIA tree",
+                confidence=0.4,
+                done=False,
+                status="failed",
+                done_summary="No Don't save / dismiss button visible in current window",
+            )
+
+        # 4. Generic UIA button/control click (Chinese optional whitespace & quotes supported!)
+        m = re.search(
+            r"(?:click|press|toggle|check|select|点击|按下|点一下|勾选|选中|切换|展开)\s*['\"「『]?([^'\"」』,，。]+?)['\"」』]?(?:按钮|控件|复选框|选项)?$",
+            goal.strip(),
+            flags=re.IGNORECASE,
+        )
+        if m:
+            target = m.group(1).strip()
+            if self._clicked_target == target and history:
+                after_count = len(uia_elements)
+                return PlannedStep(
+                    thought=f"Completed UIA click on {target!r} (UIA elements: {self._before_uia_count} -> {after_count})",
+                    confidence=0.95,
+                    done=True,
+                    status="done",
+                    readback_value=f"clicked={target}, uia_elements={self._before_uia_count}->{after_count}",
+                    done_summary=f"Clicked UIA control {target!r} (UIA count {self._before_uia_count} -> {after_count})",
+                )
+            matches = _find_uia_button(uia_elements, (target,))
+            if matches:
+                el = matches[0]
+                cx, cy = el.center_norm
+                self._clicked_target = target
+                self._before_uia_count = len(uia_elements)
+                return PlannedStep(
+                    thought=f"Located live UIA control [{el.control_type}] {el.name!r} at ({cx},{cy})",
+                    confidence=0.95,
+                    target_text=el.name,
+                    annotations=[
+                        OverlayAnnotation(kind="box", box_norm=el.bbox_norm, label=el.name, color="#00D4FF")
+                    ],
+                    actions=[] if mode == "guide" else [ClickAction(x=cx, y=cy)],
+                )
+            return PlannedStep(
+                thought=f"UIA control matching {target!r} not found in current foreground window",
+                confidence=0.35,
+                done=False,
+                status="failed",
+                done_summary=f"Control {target!r} not found in foreground UIA tree",
+            )
+
+        # 5. Close active app
+        if any(k in goal_low for k in ("close", "关闭")):
+            btns = _find_uia_button(uia_elements, ("close", "关闭"))
+            if btns:
+                close_btn = btns[0]
+                cx, cy = close_btn.center_norm
+                return PlannedStep(
+                    thought=f"Clicking live UIA Close control {close_btn.name!r}",
+                    confidence=0.92,
+                    target_text=close_btn.name,
+                    actions=[] if mode == "guide" else [ClickAction(x=cx, y=cy)],
+                    annotations=[OverlayAnnotation(kind="box", box_norm=close_btn.bbox_norm, label=close_btn.name, color="#34C759")],
+                )
+            return PlannedStep(
+                thought="Sending Alt+F4 to close foreground window",
+                confidence=0.85,
+                actions=[] if mode == "guide" else [HotkeyAction(keys=["alt", "f4"])],
+            )
+
+        # 6. Unmatched open-ended goal -> MUST NOT report fake `done=True`!
+        return PlannedStep(
+            thought="Local heuristic planner cannot complete this open-ended goal without a configured VLM",
+            confidence=0.2,
+            done=False,
+            status="needs_model",
+            done_summary="Requires configured VLM API key (OpenAI/Gemini/Qwen-VL/UI-TARS/Ollama) for this open-ended goal",
+        )
+
+    async def refine_on_crop(
+        self,
+        *,
+        goal: str,
+        target_description: str,
+        crop_image_base64: str,
+        mime_type: str,
+    ) -> CropRefinement:
+        return CropRefinement(x=500, y=500, confidence=0.85, thought="Local crop center")

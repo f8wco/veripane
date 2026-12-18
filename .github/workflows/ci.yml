@@ -29,14 +29,14 @@ jobs:
       - name: Run Rust unit & non-invasive IPC integration tests
         run: cargo test
 
-      - name: Build release skydive-core.exe
+      - name: Build release veripane-core.exe
         run: cargo build --release --locked || cargo build --release
 
-      - name: Archive skydive-core.exe build artifact
+      - name: Archive veripane-core.exe build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: skydive-core-windows-x64
-          path: core/target/release/skydive-core.exe
+          name: veripane-core-windows-x64
+          path: core/target/release/veripane-core.exe
           retention-days: 30
 
   python-core-and-brain:
@@ -64,5 +64,5 @@ jobs:
 
       - name: Run read-only self-test CLI check
         run: |
-          skydive-core-py --self-test
-          skydive-brain check-config --config brain/config.example.toml
+          veripane-core-py --self-test
+          veripane-brain check-config --config brain/config.example.toml

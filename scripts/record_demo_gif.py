@@ -1,4 +1,4 @@
-"""SAC-safe animated GIF recorder & privacy-clean demo generator for Skydive.
+"""SAC-safe animated GIF recorder & privacy-clean demo generator for VeriPane.
 
 Zero Pillow dependency: includes a compact stdlib GIF89a LZW encoder using a 6x6x6 web-safe
 color cube (216 colors + dark UI palette) so it runs natively even under enforced Windows
@@ -6,7 +6,7 @@ Smart App Control.
 
 Usage:
   # Generate privacy-safe animated showcase GIF (safe to commit to GitHub)
-  python scripts/record_demo_gif.py --showcase --output assets/skydive-demo.gif
+  python scripts/record_demo_gif.py --showcase --output assets/veripane-demo.gif
 
   # Record real live Windows screen via DXGI Desktop Duplication
   python scripts/record_demo_gif.py --live --seconds 5 --fps 6 --output logs/live_demo.gif
@@ -25,7 +25,7 @@ import numpy as np
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "core_py"))
 
-from skydive_core_py.image_codec import draw_filled_rect, draw_thick_line, resize_rgb
+from veripane_core_py.image_codec import draw_filled_rect, draw_thick_line, resize_rgb
 
 
 # ---- Minimal pure-Python GIF89a LZW encoder (216-color 6x6x6 cube + 40 neutral grays) ----
@@ -145,7 +145,7 @@ def write_animated_gif(frames_rgb: list[np.ndarray], output_path: Path, *, delay
 
 
 def _generate_showcase_frames(w: int = 640, h: int = 360) -> list[np.ndarray]:
-    """Generates a clean privacy-safe 24-frame animation of Skydive's live control loop & Paint safety."""
+    """Generates a clean privacy-safe 24-frame animation of VeriPane's live control loop & Paint safety."""
     frames: list[np.ndarray] = []
     for step in range(24):
         img = np.full((h, w, 3), (15, 23, 42), dtype=np.uint8)
@@ -220,9 +220,9 @@ def _generate_showcase_frames(w: int = 640, h: int = 360) -> list[np.ndarray]:
 
 
 def _record_live_frames(*, seconds: float, fps: int, width: int) -> list[np.ndarray]:
-    from skydive_core_py.capture import ScreenCapturer
-    from skydive_core_py.dpi import init_dpi_awareness, query_monitors
-    from skydive_core_py.image_codec import decode_image_base64_rgb
+    from veripane_core_py.capture import ScreenCapturer
+    from veripane_core_py.dpi import init_dpi_awareness, query_monitors
+    from veripane_core_py.image_codec import decode_image_base64_rgb
 
     init_dpi_awareness()
     mon = query_monitors()[0]
@@ -249,14 +249,14 @@ def _record_live_frames(*, seconds: float, fps: int, width: int) -> list[np.ndar
 
 
 def main(argv: list[str] | None = None) -> int:
-    p = argparse.ArgumentParser(description="Record a live DXGI or privacy-safe showcase GIF for Skydive")
+    p = argparse.ArgumentParser(description="Record a live DXGI or privacy-safe showcase GIF for VeriPane")
     mode = p.add_mutually_exclusive_group(required=True)
     mode.add_argument("--showcase", action="store_true", help="Generate privacy-safe annotated showcase GIF")
     mode.add_argument("--live", action="store_true", help="Record live Windows desktop via DXGI capture")
     p.add_argument("--seconds", type=float, default=5.0)
     p.add_argument("--fps", type=int, default=6)
     p.add_argument("--width", type=int, default=640)
-    p.add_argument("--output", default=str(ROOT / "assets" / "skydive-demo.gif"))
+    p.add_argument("--output", default=str(ROOT / "assets" / "veripane-demo.gif"))
     args = p.parse_args(argv)
 
     out_path = Path(args.output)

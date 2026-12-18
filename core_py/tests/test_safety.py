@@ -1,5 +1,5 @@
-from skydive_core_py.safety import HumanOverrideDetector, SafetyController
-from skydive_core_py.win32_types import (
+from veripane_core_py.safety import HumanOverrideDetector, SafetyController
+from veripane_core_py.win32_types import (
     LLKHF_INJECTED,
     LLMHF_INJECTED,
     LLMHF_LOWER_IL_INJECTED,

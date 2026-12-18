@@ -1,5 +1,5 @@
-from skydive_brain.gatekeeper import GateVerdict, PreActionGatekeeper
-from skydive_brain.protocol import (
+from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
+from veripane_brain.protocol import (
     ClickAction,
     ForegroundWindowInfo,
     HotkeyAction,
@@ -96,7 +96,7 @@ def test_prompt_injection_shield_detects_malicious_screen_text():
 def test_harmless_notepad_and_calculator_actions_are_allowed():
     gk = PreActionGatekeeper()
     notepad = _fg("notepad.exe", "Untitled - Notepad")
-    assert gk.evaluate(action=TypeTextAction(text="Hello Skydive 你好"), foreground=notepad).verdict == GateVerdict.ALLOW
+    assert gk.evaluate(action=TypeTextAction(text="Hello VeriPane 你好"), foreground=notepad).verdict == GateVerdict.ALLOW
     assert gk.evaluate(action=HotkeyAction(keys=["ctrl", "s"]), foreground=notepad).verdict == GateVerdict.ALLOW
 
     calc = _fg("CalculatorApp.exe", "Calculator")

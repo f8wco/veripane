@@ -1,6 +1,6 @@
 # Local IPC Protocol Specification (v1)
 
-Communication between the **Rust Native Engine (`skydive-core`)** and the **Python Agent Brain (`skydive_brain`)** runs over a loopback-only WebSocket (`ws://127.0.0.1:<port>/ws?token=<auth_token>`).
+Communication between the **Rust Native Engine (`veripane-core`)** and the **Python Agent Brain (`veripane_brain`)** runs over a loopback-only WebSocket (`ws://127.0.0.1:<port>/ws?token=<auth_token>`).
 
 All coordinates in the high-level protocol use **normalized coordinates in `[0, 1000]`** relative to the active capture monitor (or virtual desktop) physical pixel dimensions. The Rust engine is strictly Per-Monitor DPI Aware v2 and performs all physical pixel and `[0, 65535]` virtual-desktop conversions.
 
@@ -143,7 +143,7 @@ Every JSON frame has a `type` discriminator field.
   - `click`: `{ "kind": "click", "x": 500, "y": 500, "button": "left"|"right"|"middle", "clicks": 1|2 }`
   - `drag`: `{ "kind": "drag", "from_x": 100, "from_y": 100, "to_x": 400, "to_y": 400, "button": "left", "duration_ms": 200 }`
   - `scroll`: `{ "kind": "scroll", "x": 500, "y": 500, "delta_x": 0, "delta_y": -360 }`
-  - `type_text`: `{ "kind": "type_text", "text": "你好 Skydive!" }` (uses `KEYEVENTF_UNICODE`)
+  - `type_text`: `{ "kind": "type_text", "text": "你好 VeriPane!" }` (uses `KEYEVENTF_UNICODE`)
   - `hotkey`: `{ "kind": "hotkey", "keys": ["ctrl", "s"] }` (uses ScanCodes + virtual key mapping)
   - `key_press`: `{ "kind": "key_press", "key": "enter" }`
   - `wait`: `{ "kind": "wait", "ms": 300 }`

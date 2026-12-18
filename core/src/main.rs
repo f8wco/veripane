@@ -6,17 +6,17 @@ use tokio::sync::{broadcast, mpsc};
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
 
-use skydive_core::capture::{CapturedFramePacket, FrameStore, ScreenCapturer};
-use skydive_core::config::EngineConfig;
-use skydive_core::dpi::{init_dpi_awareness, query_monitors, query_virtual_desktop};
-use skydive_core::input::InputExecutor;
-use skydive_core::ipc::{run_ipc_server, EngineContext};
-use skydive_core::overlay::OverlayManager;
-use skydive_core::safety::SafetyController;
+use veripane_core::capture::{CapturedFramePacket, FrameStore, ScreenCapturer};
+use veripane_core::config::EngineConfig;
+use veripane_core::dpi::{init_dpi_awareness, query_monitors, query_virtual_desktop};
+use veripane_core::input::InputExecutor;
+use veripane_core::ipc::{run_ipc_server, EngineContext};
+use veripane_core::overlay::OverlayManager;
+use veripane_core::safety::SafetyController;
 
 #[derive(Parser, Debug)]
 #[command(
-    name = "skydive-core",
+    name = "veripane-core",
     version,
     about = "Real-time Windows native screen-control engine (DXGI + LL Kill-Switch + SendInput + UIA + Click-Through Overlay)"
 )]
@@ -29,8 +29,8 @@ struct Cli {
     #[arg(long, default_value_t = 18765)]
     port: u16,
 
-    /// Shared IPC authentication token (or set SKYDIVE_IPC_TOKEN).
-    #[arg(long, env = "SKYDIVE_IPC_TOKEN", default_value = "skydive-local-dev-token")]
+    /// Shared IPC authentication token (or set VERIPANE_IPC_TOKEN).
+    #[arg(long, env = "VERIPANE_IPC_TOKEN", default_value = "veripane-local-dev-token")]
     token: String,
 
     /// Enable LIVE Win32 SendInput injection. Without this flag, runs in safe DRY-RUN mode!
@@ -115,7 +115,7 @@ async fn main() {
         selected_monitor = ?monitor,
         virtual_desktop = ?vdesk,
         dry_run = cfg.dry_run,
-        "skydive-core initialized"
+        "veripane-core initialized"
     );
 
     if cli.self_test {
@@ -159,7 +159,7 @@ async fn main() {
     let (backend_tx, backend_rx) = std::sync::mpsc::channel::<String>();
 
     std::thread::Builder::new()
-        .name("skydive-capture".into())
+        .name("veripane-capture".into())
         .spawn(move || {
             let mut capturer =
                 ScreenCapturer::new(monitor, scale_w, jpeg_q, min_dirty, capture_store);
@@ -219,7 +219,7 @@ async fn main() {
     let shutdown_tx_sig = shutdown_tx.clone();
     tokio::spawn(async move {
         if tokio::signal::ctrl_c().await.is_ok() {
-            info!("Ctrl+C received — shutting down skydive-core");
+            info!("Ctrl+C received — shutting down veripane-core");
             let _ = shutdown_tx_sig.send(());
         }
     });
@@ -233,8 +233,8 @@ async fn main() {
     safety.stop_hooks();
 }
 
-fn run_self_test(monitor: skydive_core::protocol::MonitorInfo, cfg: &EngineConfig) {
-    println!("=== skydive-core read-only self-test ===");
+fn run_self_test(monitor: veripane_core::protocol::MonitorInfo, cfg: &EngineConfig) {
+    println!("=== veripane-core read-only self-test ===");
     println!(
         "Monitor {}: {}x{} at ({},{}) DPI={}x{} ({}%)",
         monitor.index,
@@ -270,7 +270,7 @@ fn run_self_test(monitor: skydive_core::protocol::MonitorInfo, cfg: &EngineConfi
         Ok(None) => println!("Capture returned static frame"),
         Err(e) => println!("Capture error: {e}"),
     }
-    let (fg, elements) = skydive_core::uia::capture_uia_snapshot(&monitor, 25);
+    let (fg, elements) = veripane_core::uia::capture_uia_snapshot(&monitor, 25);
     println!("Foreground window: {:?}", fg);
     println!("UIA interactive elements sampled: {}", elements.len());
     println!("=== self-test complete (0 input events injected) ===");

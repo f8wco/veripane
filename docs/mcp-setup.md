@@ -1,6 +1,6 @@
 # MCP Client Integration Guide (Claude / Codex / Gemini / Antigravity / 甜豆)
 
-`skydive-win-agent` acts as a **Windows Real-Human Computer-Use MCP Plugin** — external AI tools connect over MCP (`stdio`, `sse`, or `streamable-http`) to observe the screen, inspect Windows UIA trees, and operate existing desktop software under **4-tier authorization** and a **hardware-level kill-switch**.
+`veripane` acts as a **Windows Real-Human Computer-Use MCP Plugin** — external AI tools connect over MCP (`stdio`, `sse`, or `streamable-http`) to observe the screen, inspect Windows UIA trees, and operate existing desktop software under **4-tier authorization** and a **hardware-level kill-switch**.
 
 ## 1. MCP Server Registration Example (`stdio`)
 
@@ -9,17 +9,17 @@ Add to your MCP client config (e.g. Antigravity, Claude Code, Codex, Gemini CLI,
 ```json
 {
   "mcpServers": {
-    "skydive-win-agent": {
+    "veripane": {
       "command": "python",
       "args": [
         "-m",
-        "skydive_brain.mcp_server",
+        "veripane_brain.mcp_server",
         "--transport",
         "stdio",
         "--live"
       ],
       "env": {
-        "PYTHONPATH": "C:\\Users\\Li\\Desktop\\Skydive\\core_py;C:\\Users\\Li\\Desktop\\Skydive\\brain"
+        "PYTHONPATH": "C:\\path\\to\\VeriPane\\core_py;C:\\path\\to\\VeriPane\\brain"
       }
     }
   }
@@ -34,8 +34,8 @@ Add to your MCP client config (e.g. Antigravity, Claude Code, Codex, Gemini CLI,
 For remote AI orchestrators connecting over a local SSH tunnel (never bind `0.0.0.0` or open public firewall ports):
 
 ```powershell
-$env:PYTHONPATH = "C:\Users\Li\Desktop\Skydive\core_py;C:\Users\Li\Desktop\Skydive\brain"
-python -m skydive_brain.mcp_server --transport streamable-http --host 127.0.0.1 --http-port 18766 --live
+$env:PYTHONPATH = "C:\path\to\VeriPane\core_py;C:\path\to\VeriPane\brain"
+python -m veripane_brain.mcp_server --transport streamable-http --host 127.0.0.1 --http-port 18766 --live
 ```
 
 ### Executable Streamable HTTP Handshake, Tool Call & Session Close
@@ -87,7 +87,7 @@ with urllib.request.urlopen(del_req, timeout=5.0) as resp:
   - `session_open` (waits for local desktop user confirmation, default server timeout 30 s): **45–60 s**
 - **Local Desktop Reset Entry (`EMERGENCY_STOP`)**:
   - Remote MCP `safety_reset` is always denied and audited.
-  - When `--live` runs inside the interactive desktop session, Skydive shows a compact floating bottom-right control pill titled **`Skydive 本地急停控制条`** (Tier-3 blacklisted so AI cannot click it). When `EMERGENCY_STOP` is active, click **`点此复位急停`** → confirm in the **`Skydive 本地安全授权确认`** modal (also Tier-3 blacklisted) to re-arm control.
+  - When `--live` runs inside the interactive desktop session, VeriPane shows a compact floating bottom-right control pill titled **`VeriPane 本地急停控制条`** (Tier-3 blacklisted so AI cannot click it). When `EMERGENCY_STOP` is active, click **`点此复位急停`** → confirm in the **`VeriPane 本地安全授权确认`** modal (also Tier-3 blacklisted) to re-arm control.
   - Note: invoking GUI consent dialogs from a non-interactive Windows Session 0 SSH shell cannot render on the interactive desktop; `ConsentResult` reports `windows_session_id` and `dialog_shown=false` to make this immediately diagnosable.
 - **SSH Tunnel Troubleshooting (Windows)**:
   - Keep SSH port forwarding strictly loopback (`ssh -L 127.0.0.1:18766:127.0.0.1:18766 ...`).
