@@ -48,6 +48,7 @@ _STEP_DURATION_KEYS = (
     "keyboard_state_result",
     "system_metrics_result",
     "active_menu_result",
+    "window_state_result",
     "form_result",
     "window_list_result",
     "monitors_result",

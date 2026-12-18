@@ -103,6 +103,7 @@ from veripane_brain.control_state import (
     ReadSystemMetricsSpec,
     ReadTextSelectionSpec,
     ReadTooltipSpec,
+    ReadWindowStateSpec,
     execute_read_active_dialog,
     execute_read_active_menu,
     execute_read_caret_position,
@@ -118,6 +119,7 @@ from veripane_brain.control_state import (
     execute_read_system_metrics,
     execute_read_text_selection,
     execute_read_tooltip,
+    execute_read_window_state,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
     parse_read_caret_position_spec,
@@ -133,6 +135,7 @@ from veripane_brain.control_state import (
     parse_read_system_metrics_spec,
     parse_read_text_selection_spec,
     parse_read_tooltip_spec,
+    parse_read_window_state_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -1077,6 +1080,23 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_item_enabled": {"type": "boolean", "description": "Optional enabled/disabled assertion on the item matched by expect_item_contains."},
                 "include_separators": {"type": "boolean", "default": False, "description": "Include Win32 menu separator entries in items."},
                 "max_items": {"type": "integer", "minimum": 1, "maximum": 200, "default": 80, "description": "Maximum menu items to return."},
+            },
+        },
+        {
+            "title": "ReadWindowStateAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_window_state"},
+                "hwnd": {"type": "integer", "minimum": 1, "description": "Optional target window HWND (defaults to foreground window)."},
+                "process_name": {"type": "string", "default": "", "description": "Optional target process name filter (e.g. notepad.exe)."},
+                "title_contains": {"type": "string", "default": "", "description": "Optional target window title substring filter."},
+                "expect_not_hung": {"type": "boolean", "default": False, "description": "Fail with window_hung if IsHungAppWindow reports Not Responding."},
+                "expect_not_elevated": {"type": "boolean", "default": False, "description": "Fail with window_elevated_uipi if target window runs elevated (UIPI blocks standard input)."},
+                "expect_state": {"type": "string", "enum": ["", "normal", "minimized", "maximized", "fullscreen"], "default": "", "description": "Optional window layout state assertion."},
+                "expect_visible": {"type": "boolean", "description": "Optional visibility assertion."},
+                "expect_enabled": {"type": "boolean", "description": "Optional enabled assertion (catches modal-blocked windows)."},
+                "expect_not_cloaked": {"type": "boolean", "default": False, "description": "Fail with window_cloaked if DWM-cloaked on another Virtual Desktop."},
             },
         },
     ]
@@ -2733,6 +2753,7 @@ class VeriPanePluginRuntime:
                 "read_keyboard_state",
                 "read_system_metrics",
                 "read_active_menu",
+                "read_window_state",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2808,6 +2829,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_system_metrics_spec(raw, index=idx))
                     elif kind_s == "read_active_menu":
                         parsed_actions.append(parse_read_active_menu_spec(raw, index=idx))
+                    elif kind_s == "read_window_state":
+                        parsed_actions.append(parse_read_window_state_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -3035,6 +3058,7 @@ class VeriPanePluginRuntime:
                         ReadKeyboardStateSpec,
                         ReadSystemMetricsSpec,
                         ReadActiveMenuSpec,
+                        ReadWindowStateSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -4810,6 +4834,52 @@ class VeriPanePluginRuntime:
                     top_error_code = am_out.error_code
                     top_reason = am_out.reason
                     if am_out.blocked_by_emergency_stop or am_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadWindowStateSpec):
+                dispatched_count += 1
+                ws_out = await execute_read_window_state(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_ws: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": ws_out.ok,
+                    "executed": ws_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": ws_out.blocked_by_emergency_stop,
+                    "tier": ws_out.tier,
+                    "rule_id": ws_out.rule_id,
+                    "message": ws_out.reason,
+                    "window_state_result": ws_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_window_state_{ws_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_ws)
+                if not ws_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if ws_out.status == "denied" else "read_window_state"
+                    failed_tier = ws_out.tier
+                    failed_rule_id = ws_out.rule_id
+                    top_status = ws_out.status
+                    top_error_code = ws_out.error_code
+                    top_reason = ws_out.reason
+                    if ws_out.blocked_by_emergency_stop or ws_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -6909,8 +6979,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 45 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 46 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

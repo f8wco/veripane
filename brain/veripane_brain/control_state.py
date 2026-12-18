@@ -4790,3 +4790,450 @@ async def execute_read_active_menu(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 46th Zero-Coordinate Primitive: `read_window_state`
+# ---------------------------------------------------------------------------
+
+_VALID_WINDOW_STATES = frozenset({"normal", "minimized", "maximized", "fullscreen"})
+
+
+@dataclass(frozen=True)
+class ReadWindowStateSpec:
+    hwnd: int | None = None
+    process_name: str = ""
+    title_contains: str = ""
+    expect_not_hung: bool = False
+    expect_not_elevated: bool = False
+    expect_state: str = ""
+    expect_visible: bool | None = None
+    expect_enabled: bool | None = None
+    expect_not_cloaked: bool = False
+
+
+@dataclass
+class ReadWindowStateOutcome:
+    ok: bool
+    status: str  # "ok" | "window_not_found" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
+    hwnd: int = 0
+    pid: int = 0
+    process_name: str = ""
+    exe_path: str = ""
+    window_title: str = ""
+    class_name: str = ""
+    window_state: str = ""
+    is_foreground: bool = False
+    is_visible: bool = False
+    is_enabled: bool = False
+    is_minimized: bool = False
+    is_maximized: bool = False
+    is_fullscreen: bool = False
+    is_hung: bool = False
+    is_topmost: bool = False
+    is_cloaked: bool = False
+    cloak_reason: str = ""
+    is_elevated: bool | None = None
+    working_set_mb: float | None = None
+    dpi: int = 96
+    scale_pct: int = 100
+    monitor_index: int = 0
+    rect_px: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    rect_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    dwm_rect_px: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    dwm_rect_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    client_rect_px: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = "tier0_read"
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "hwnd": self.hwnd,
+            "pid": self.pid,
+            "process_name": self.process_name,
+            "exe_path": self.exe_path,
+            "window_title": self.window_title,
+            "class_name": self.class_name,
+            "window_state": self.window_state,
+            "is_foreground": self.is_foreground,
+            "is_visible": self.is_visible,
+            "is_enabled": self.is_enabled,
+            "is_minimized": self.is_minimized,
+            "is_maximized": self.is_maximized,
+            "is_fullscreen": self.is_fullscreen,
+            "is_hung": self.is_hung,
+            "is_topmost": self.is_topmost,
+            "is_cloaked": self.is_cloaked,
+            "cloak_reason": self.cloak_reason,
+            "is_elevated": self.is_elevated,
+            "working_set_mb": self.working_set_mb,
+            "dpi": self.dpi,
+            "scale_pct": self.scale_pct,
+            "monitor_index": self.monitor_index,
+            "rect_px": list(self.rect_px),
+            "rect_norm": list(self.rect_norm),
+            "dwm_rect_px": list(self.dwm_rect_px),
+            "dwm_rect_norm": list(self.dwm_rect_norm),
+            "client_rect_px": list(self.client_rect_px),
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_WINDOW_STATE_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "hwnd",
+        "process_name",
+        "title_contains",
+        "expect_not_hung",
+        "expect_not_elevated",
+        "expect_state",
+        "expect_visible",
+        "expect_enabled",
+        "expect_not_cloaked",
+    }
+)
+
+
+def parse_read_window_state_spec(raw: dict[str, Any], *, index: int = 0) -> ReadWindowStateSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if raw.get("kind") != "read_window_state":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_window_state'")
+    extra = sorted(set(raw.keys()) - _READ_WINDOW_STATE_ALLOWED_FIELDS)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+
+    hwnd_raw = raw.get("hwnd")
+    hwnd_val: int | None = None
+    if hwnd_raw is not None:
+        if isinstance(hwnd_raw, bool) or not isinstance(hwnd_raw, int) or hwnd_raw < 1:
+            raise ValueError(f"Validation failed at '{prefix}.hwnd': positive integer required")
+        hwnd_val = int(hwnd_raw)
+
+    proc_raw = raw.get("process_name", "")
+    if proc_raw is None:
+        proc_raw = ""
+    if not isinstance(proc_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.process_name': string required")
+    proc_s = proc_raw.strip()
+
+    title_raw = raw.get("title_contains", "")
+    if title_raw is None:
+        title_raw = ""
+    if not isinstance(title_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.title_contains': string required")
+    title_s = title_raw.strip()
+
+    st_raw = raw.get("expect_state", "")
+    if st_raw is None:
+        st_raw = ""
+    if not isinstance(st_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_state': string required")
+    st_s = st_raw.strip().lower()
+    if st_s and st_s not in _VALID_WINDOW_STATES:
+        raise ValueError(f"Validation failed at '{prefix}.expect_state': must be one of {sorted(_VALID_WINDOW_STATES)}")
+
+    for bname in ("expect_not_hung", "expect_not_elevated", "expect_not_cloaked"):
+        bv = raw.get(bname, False)
+        if not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bname}': boolean required")
+
+    for obname in ("expect_visible", "expect_enabled"):
+        obv = raw.get(obname)
+        if obv is not None and not isinstance(obv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{obname}': boolean required")
+
+    return ReadWindowStateSpec(
+        hwnd=hwnd_val,
+        process_name=proc_s,
+        title_contains=title_s,
+        expect_not_hung=bool(raw.get("expect_not_hung", False)),
+        expect_not_elevated=bool(raw.get("expect_not_elevated", False)),
+        expect_state=st_s,
+        expect_visible=raw.get("expect_visible"),
+        expect_enabled=raw.get("expect_enabled"),
+        expect_not_cloaked=bool(raw.get("expect_not_cloaked", False)),
+    )
+
+
+def _default_native_window_state(hwnd: int, monitor: Any) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_window_state
+
+        return read_win32_window_state(hwnd, monitor)
+    except Exception:
+        return None
+
+
+def _default_list_windows(monitor: Any) -> list[Any]:
+    try:
+        from veripane_brain.window_manager import list_desktop_windows
+
+        return list_desktop_windows(monitor, max_windows=80)
+    except Exception:
+        return []
+
+
+async def execute_read_window_state(
+    spec: ReadWindowStateSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_window_state_fn: Callable[[int, Any], dict[str, Any] | None] | None = None,
+    window_list_fn: Callable[[Any], list[Any]] | None = None,
+) -> ReadWindowStateOutcome:
+    """Zero-screenshot Win32 + DWM window health, bounds, DPI, responsiveness & UIPI elevation reader."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowStateOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_window_state: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    target_hwnd = fg_hwnd
+    target_fg_check: Any = fg
+
+    if spec.hwnd is not None:
+        target_hwnd = spec.hwnd
+        if target_hwnd != fg_hwnd:
+            target_fg_check = None
+    elif spec.process_name or spec.title_contains:
+        lister = window_list_fn if window_list_fn is not None else _default_list_windows
+        wins = await asyncio.to_thread(lister, mon_info)
+        from veripane_brain.window_manager import FocusWindowSpec, match_window_entry
+
+        matched_win = match_window_entry(
+            FocusWindowSpec(process_name=spec.process_name, title_contains=spec.title_contains),
+            wins,
+        )
+        if matched_win is None:
+            elapsed = _ms()
+            return ReadWindowStateOutcome(
+                ok=False,
+                status="window_not_found",
+                error_code="window_not_found",
+                reason=(
+                    f"read_window_state: no window matched process={spec.process_name!r}, "
+                    f"title_contains={spec.title_contains!r} ({elapsed:.2f} ms)"
+                ),
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+        target_hwnd = int(matched_win.hwnd)
+        from veripane_brain.protocol import ForegroundWindowInfo
+
+        target_fg_check = ForegroundWindowInfo(
+            hwnd=target_hwnd,
+            pid=int(matched_win.pid),
+            process_name=str(matched_win.process_name or ""),
+            window_title=str(matched_win.window_title or ""),
+        )
+
+    # Hard-block Tier-3 windows BEFORE inspecting process/elevation metadata!
+    for chk_fg in (target_fg_check, fg):
+        if chk_fg is None:
+            continue
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=chk_fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowStateOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_window_state blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_window_state_fn if native_window_state_fn is not None else _default_native_window_state
+    raw = await asyncio.to_thread(reader, target_hwnd, mon_info)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowStateOutcome(
+            ok=False,
+            status="window_not_found",
+            error_code="window_not_found",
+            reason=f"read_window_state: HWND {target_hwnd} not found or closed ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    # Second-chance Tier-3 privacy check when caller passed a raw explicit `hwnd`
+    if spec.hwnd is not None and target_fg_check is None:
+        from veripane_brain.protocol import ForegroundWindowInfo
+
+        resolved_fg = ForegroundWindowInfo(
+            hwnd=int(raw.get("hwnd") or target_hwnd),
+            pid=int(raw.get("pid") or 0),
+            process_name=str(raw.get("process_name") or ""),
+            window_title=str(raw.get("window_title") or ""),
+        )
+        never_dec2 = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=resolved_fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec2 is not None and never_dec2.verdict == GateVerdict.DENY:
+            return ReadWindowStateOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec2.rule_id or "tier3_redacted",
+                tier=never_dec2.tier.value,
+                rule_id=never_dec2.rule_id,
+                reason=f"read_window_state blocked by Tier-3 privacy policy: {never_dec2.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    title_out = str(raw.get("window_title") or "")
+    redacted_flag = False
+    if len(title_out) >= 20 and contains_sensitive_secret(title_out):
+        title_out = "[REDACTED]"
+        redacted_flag = True
+
+    win_state = str(raw.get("window_state") or "normal").lower()
+    is_vis = bool(raw.get("is_visible", False))
+    is_en = bool(raw.get("is_enabled", False))
+    is_hung = bool(raw.get("is_hung", False))
+    is_cloaked = bool(raw.get("is_cloaked", False))
+    is_elev = raw.get("is_elevated") if isinstance(raw.get("is_elevated"), bool) else None
+    ws_mb = raw.get("working_set_mb")
+    ws_mb_f = float(ws_mb) if isinstance(ws_mb, (int, float)) and not isinstance(ws_mb, bool) else None
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "hwnd": int(raw.get("hwnd") or target_hwnd),
+        "pid": int(raw.get("pid") or 0),
+        "process_name": str(raw.get("process_name") or ""),
+        "exe_path": str(raw.get("exe_path") or ""),
+        "window_title": title_out,
+        "class_name": str(raw.get("class_name") or ""),
+        "window_state": win_state,
+        "is_foreground": bool(raw.get("is_foreground", False)),
+        "is_visible": is_vis,
+        "is_enabled": is_en,
+        "is_minimized": bool(raw.get("is_minimized", False)),
+        "is_maximized": bool(raw.get("is_maximized", False)),
+        "is_fullscreen": bool(raw.get("is_fullscreen", False)),
+        "is_hung": is_hung,
+        "is_topmost": bool(raw.get("is_topmost", False)),
+        "is_cloaked": is_cloaked,
+        "cloak_reason": str(raw.get("cloak_reason") or ""),
+        "is_elevated": is_elev,
+        "working_set_mb": ws_mb_f,
+        "dpi": int(raw.get("dpi") or 96),
+        "scale_pct": int(raw.get("scale_pct") or 100),
+        "monitor_index": int(raw.get("monitor_index") or 0),
+        "rect_px": list(raw.get("rect_px") or [0, 0, 0, 0]),
+        "rect_norm": list(raw.get("rect_norm") or [0, 0, 0, 0]),
+        "dwm_rect_px": list(raw.get("dwm_rect_px") or [0, 0, 0, 0]),
+        "dwm_rect_norm": list(raw.get("dwm_rect_norm") or [0, 0, 0, 0]),
+        "client_rect_px": list(raw.get("client_rect_px") or [0, 0, 0, 0]),
+        "redacted": redacted_flag,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_not_hung and is_hung:
+        return ReadWindowStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="window_hung",
+            reason=f"read_window_state: window {common['process_name'] or common['hwnd']} is Not Responding (hung) ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_not_elevated and is_elev is True:
+        return ReadWindowStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="window_elevated_uipi",
+            reason=f"read_window_state: window {common['process_name'] or common['hwnd']} is elevated (UIPI blocks standard input) ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_state and win_state != spec.expect_state:
+        return ReadWindowStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="window_state_mismatch",
+            reason=f"read_window_state expected window_state={spec.expect_state!r}, got {win_state!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_visible is not None and is_vis != spec.expect_visible:
+        return ReadWindowStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="window_visibility_mismatch",
+            reason=f"read_window_state expected is_visible={spec.expect_visible}, got {is_vis} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_enabled is not None and is_en != spec.expect_enabled:
+        return ReadWindowStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="window_disabled",
+            reason=f"read_window_state expected is_enabled={spec.expect_enabled}, got {is_en} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_not_cloaked and is_cloaked:
+        return ReadWindowStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="window_cloaked",
+            reason=f"read_window_state: window is DWM-cloaked ({common['cloak_reason']}) ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadWindowStateOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_window_state: {common['process_name'] or common['hwnd']} state={win_state}, "
+            f"hung={is_hung}, elevated={is_elev}, dpi={common['dpi']} ({common['scale_pct']}%) in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

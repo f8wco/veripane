@@ -26,6 +26,7 @@ from veripane_brain.protocol import (
 )
 
 logger = logging.getLogger(__name__)
+_FAST_JSON_ENCODE = json.JSONEncoder(ensure_ascii=False, separators=(",", ":")).encode
 
 
 class LatestFrameSlot:
@@ -82,6 +83,7 @@ class CoreIpcClient:
         self.emergency_stop: bool = False
         self.emergency_stop_event = asyncio.Event()
         self._hello_ready = asyncio.Event()
+        self._req_seq: int = 0
 
     async def connect(self) -> HelloEvent:
         self._ws = await websockets.connect(
@@ -156,12 +158,13 @@ class CoreIpcClient:
     async def _request(self, payload: dict[str, Any]) -> CoreEvent:
         if self._ws is None:
             raise RuntimeError("IPC client is not connected")
-        req_id = f"req-{uuid.uuid4().hex[:10]}"
+        self._req_seq += 1
+        req_id = f"req-{self._req_seq}"
         payload["request_id"] = req_id
         loop = asyncio.get_running_loop()
         fut: asyncio.Future[CoreEvent] = loop.create_future()
         self._pending[req_id] = fut
-        await self._ws.send(json.dumps(payload))
+        await self._ws.send(_FAST_JSON_ENCODE(payload))
         try:
             resp = await asyncio.wait_for(fut, timeout=self.config.request_timeout_sec)
         except Exception:

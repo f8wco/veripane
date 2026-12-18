@@ -5888,6 +5888,257 @@ def read_win32_active_menu(
         return None
 
 
+class _PROCESS_MEMORY_COUNTERS(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("PageFaultCount", wintypes.DWORD),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+    ]
+
+
+_DWM_CLOAK_REASONS: dict[int, str] = {
+    1: "app",
+    2: "shell",
+    4: "inherited",
+}
+
+
+def read_win32_window_state(
+    hwnd: int = 0,
+    monitor: MonitorInfo | None = None,
+) -> dict[str, Any] | None:
+    """Sub-millisecond pure-`ctypes` window health, DWM bounds, DPI, responsiveness & UIPI elevation reader.
+
+    Uses Microsoft-signed `user32.dll`, `dwmapi.dll`, `kernel32.dll`, and `advapi32.dll`
+    with zero screenshots and zero cursor movement.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+    try:
+        from veripane_core_py.dpi import query_monitors
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.IsWindow.argtypes = [wintypes.HWND]
+        u32.IsWindow.restype = wintypes.BOOL
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.IsWindowEnabled.argtypes = [wintypes.HWND]
+        u32.IsWindowEnabled.restype = wintypes.BOOL
+        u32.IsIconic.argtypes = [wintypes.HWND]
+        u32.IsIconic.restype = wintypes.BOOL
+        u32.IsZoomed.argtypes = [wintypes.HWND]
+        u32.IsZoomed.restype = wintypes.BOOL
+        u32.IsHungAppWindow.argtypes = [wintypes.HWND]
+        u32.IsHungAppWindow.restype = wintypes.BOOL
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+        u32.GetClientRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+        u32.GetClientRect.restype = wintypes.BOOL
+        u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        u32.ClientToScreen.restype = wintypes.BOOL
+        u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.GetWindowLongW.restype = ctypes.c_long
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
+        dwm.DwmGetWindowAttribute.restype = ctypes.c_long
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)]
+        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k32.K32GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, ctypes.POINTER(_PROCESS_MEMORY_COUNTERS), wintypes.DWORD]
+        k32.K32GetProcessMemoryInfo.restype = wintypes.BOOL
+        adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        adv.OpenProcessToken.restype = wintypes.BOOL
+        adv.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        adv.GetTokenInformation.restype = wintypes.BOOL
+
+        fg_now = int(u32.GetForegroundWindow() or 0)
+        target_h = int(hwnd or 0) or fg_now
+        if not target_h or not u32.IsWindow(wintypes.HWND(target_h)):
+            return None
+
+        h_win = wintypes.HWND(target_h)
+        pid_dw = wintypes.DWORD(0)
+        tid = int(u32.GetWindowThreadProcessId(h_win, ctypes.byref(pid_dw)) or 0)
+        pid = int(pid_dw.value)
+        title = _get_window_text(target_h)
+        cls_name = _get_class_name(target_h)
+
+        is_visible = bool(u32.IsWindowVisible(h_win))
+        is_enabled = bool(u32.IsWindowEnabled(h_win))
+        is_minimized = bool(u32.IsIconic(h_win))
+        is_maximized = bool(u32.IsZoomed(h_win))
+        is_hung = bool(u32.IsHungAppWindow(h_win))
+        ex_style = int(u32.GetWindowLongW(h_win, -20)) & 0xFFFFFFFF  # GWL_EXSTYLE
+        is_topmost = bool(ex_style & 0x00000008)  # WS_EX_TOPMOST
+
+        rc = RECT()
+        has_rc = bool(u32.GetWindowRect(h_win, ctypes.byref(rc)))
+        rect_px = [int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)] if has_rc else [0, 0, 0, 0]
+
+        dwm_rc = RECT()
+        if dwm.DwmGetWindowAttribute(h_win, 9, ctypes.byref(dwm_rc), ctypes.sizeof(dwm_rc)) == 0:  # DWMWA_EXTENDED_FRAME_BOUNDS
+            dwm_rect_px = [int(dwm_rc.left), int(dwm_rc.top), int(dwm_rc.right), int(dwm_rc.bottom)]
+        else:
+            dwm_rect_px = list(rect_px)
+
+        crc = RECT()
+        client_rect_px = [0, 0, 0, 0]
+        if u32.GetClientRect(h_win, ctypes.byref(crc)):
+            pt0 = wintypes.POINT(int(crc.left), int(crc.top))
+            pt1 = wintypes.POINT(int(crc.right), int(crc.bottom))
+            if u32.ClientToScreen(h_win, ctypes.byref(pt0)) and u32.ClientToScreen(h_win, ctypes.byref(pt1)):
+                client_rect_px = [int(pt0.x), int(pt0.y), int(pt1.x), int(pt1.y)]
+
+        cloaked_dw = wintypes.DWORD(0)
+        cloak_val = 0
+        if dwm.DwmGetWindowAttribute(h_win, 14, ctypes.byref(cloaked_dw), ctypes.sizeof(cloaked_dw)) == 0:  # DWMWA_CLOAKED
+            cloak_val = int(cloaked_dw.value)
+        is_cloaked = cloak_val != 0
+        cloak_reason = _DWM_CLOAK_REASONS.get(cloak_val, f"0x{cloak_val:X}" if cloak_val else "")
+
+        dpi = 96
+        try:
+            get_win_dpi = getattr(u32, "GetDpiForWindow", None)
+            if get_win_dpi is not None:
+                get_win_dpi.argtypes = [wintypes.HWND]
+                get_win_dpi.restype = wintypes.UINT
+                d = int(get_win_dpi(h_win) or 96)
+                if d >= 48:
+                    dpi = d
+        except Exception:
+            pass
+
+        all_mons = query_monitors()
+        mon = monitor
+        mon_idx = int(mon.index) if mon is not None else 0
+        cx_px = (dwm_rect_px[0] + dwm_rect_px[2]) // 2
+        cy_px = (dwm_rect_px[1] + dwm_rect_px[3]) // 2
+        for m in all_mons:
+            if m.left <= cx_px < (m.left + m.width) and m.top <= cy_px < (m.top + m.height):
+                mon = m
+                mon_idx = int(m.index)
+                break
+        if mon is None and all_mons:
+            mon = all_mons[0]
+            mon_idx = int(mon.index)
+
+        if mon is not None:
+            r_x1, r_y1 = physical_to_norm(rect_px[0], rect_px[1], mon)
+            r_x2, r_y2 = physical_to_norm(rect_px[2], rect_px[3], mon)
+            rect_norm = [r_x1, r_y1, r_x2, r_y2]
+            d_x1, d_y1 = physical_to_norm(dwm_rect_px[0], dwm_rect_px[1], mon)
+            d_x2, d_y2 = physical_to_norm(dwm_rect_px[2], dwm_rect_px[3], mon)
+            dwm_rect_norm = [d_x1, d_y1, d_x2, d_y2]
+        else:
+            rect_norm = [0, 0, 0, 0]
+            dwm_rect_norm = [0, 0, 0, 0]
+
+        is_fullscreen = False
+        if (not is_minimized) and is_visible and mon is not None:
+            dw = dwm_rect_px[2] - dwm_rect_px[0]
+            dh = dwm_rect_px[3] - dwm_rect_px[1]
+            if (
+                dw >= (mon.width - 4)
+                and dh >= (mon.height - 4)
+                and abs(dwm_rect_px[0] - mon.left) <= 4
+                and abs(dwm_rect_px[1] - mon.top) <= 4
+            ):
+                is_fullscreen = True
+
+        if is_minimized:
+            win_state = "minimized"
+        elif is_fullscreen and not is_maximized:
+            win_state = "fullscreen"
+        elif is_maximized:
+            win_state = "maximized"
+        else:
+            win_state = "normal"
+
+        exe_path = ""
+        proc_name = ""
+        is_elevated: bool | None = None
+        working_set_mb: float | None = None
+        if pid:
+            hproc = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if hproc:
+                try:
+                    pbuf = ctypes.create_unicode_buffer(512)
+                    psz = wintypes.DWORD(512)
+                    if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(psz)):
+                        exe_path = pbuf.value
+                        proc_name = exe_path.rsplit("\\", 1)[-1] if "\\" in exe_path else exe_path
+                    pmc = _PROCESS_MEMORY_COUNTERS(cb=ctypes.sizeof(_PROCESS_MEMORY_COUNTERS))
+                    if k32.K32GetProcessMemoryInfo(hproc, ctypes.byref(pmc), ctypes.sizeof(pmc)):
+                        working_set_mb = round(pmc.WorkingSetSize / (1024 * 1024), 1)
+                    htok = wintypes.HANDLE()
+                    if adv.OpenProcessToken(hproc, 0x0008, ctypes.byref(htok)):  # TOKEN_QUERY
+                        try:
+                            elev = wintypes.DWORD(0)
+                            rlen = wintypes.DWORD(0)
+                            if adv.GetTokenInformation(htok, 20, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(rlen)):
+                                is_elevated = bool(elev.value)
+                        finally:
+                            k32.CloseHandle(htok)
+                    else:
+                        # ERROR_ACCESS_DENIED (5) on OpenProcessToken from standard IL strongly indicates elevated target
+                        if ctypes.get_last_error() == 5:
+                            is_elevated = True
+                finally:
+                    k32.CloseHandle(hproc)
+            elif ctypes.get_last_error() == 5:
+                is_elevated = True
+
+        return {
+            "hwnd": target_h,
+            "pid": pid,
+            "thread_id": tid,
+            "process_name": proc_name,
+            "exe_path": exe_path,
+            "window_title": title,
+            "class_name": cls_name,
+            "window_state": win_state,
+            "is_foreground": target_h == fg_now,
+            "is_visible": is_visible,
+            "is_enabled": is_enabled,
+            "is_minimized": is_minimized,
+            "is_maximized": is_maximized,
+            "is_fullscreen": is_fullscreen,
+            "is_hung": is_hung,
+            "is_topmost": is_topmost,
+            "is_cloaked": is_cloaked,
+            "cloak_reason": cloak_reason,
+            "is_elevated": is_elevated,
+            "working_set_mb": working_set_mb,
+            "dpi": dpi,
+            "scale_pct": int(round(dpi * 100.0 / 96.0)),
+            "monitor_index": mon_idx,
+            "rect_px": rect_px,
+            "rect_norm": rect_norm,
+            "dwm_rect_px": dwm_rect_px,
+            "dwm_rect_norm": dwm_rect_norm,
+            "client_rect_px": client_rect_px,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_window_state failed cleanly: %s", exc)
+        return None
+
+
 def invoke_com_uia_control(
     hwnd: int,
     monitor: MonitorInfo | None = None,
