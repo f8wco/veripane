@@ -633,6 +633,10 @@ fn win32_send_key_vk(vk: u16, key_up: bool) -> Result<(), ExecError> {
 mod tests {
     use super::*;
     use crate::protocol::SafetyReason;
+    use parking_lot::Mutex;
+
+    /// Serializes unit tests that mutate the process-global `EMERGENCY_STOP` AtomicBool.
+    static TEST_ESTOP_LOCK: Mutex<()> = Mutex::new(());
 
     fn test_executor() -> (InputExecutor, Arc<SafetyController>) {
         let safety = SafetyController::new(14, 1000);
@@ -658,6 +662,7 @@ mod tests {
 
     #[test]
     fn dry_run_blocks_immediately_when_emergency_stop_is_active() {
+        let _guard = TEST_ESTOP_LOCK.lock();
         let (exec, safety) = test_executor();
         safety.trigger_stop(SafetyReason::ManualStop);
         let res = exec.execute(&Action::Click {
@@ -666,13 +671,14 @@ mod tests {
             button: MouseButton::Left,
             clicks: 1,
         });
+        safety.reset();
         assert!(!res.ok);
         assert!(res.blocked_by_emergency_stop);
-        safety.reset();
     }
 
     #[test]
     fn dry_run_simulates_click_and_unicode_and_validates_hotkeys() {
+        let _guard = TEST_ESTOP_LOCK.lock();
         let (exec, _) = test_executor();
         let click = exec.execute(&Action::Click {
             x: 500,
