@@ -1,0 +1,418 @@
+"""15th Zero-Coordinate Semantic Primitive: `clipboard_ops` (`read` / `write` / `clear` / `copy_selection`).
+
+Provides deterministic, zero-screenshot clipboard access and selection extraction with strict
+Tier-3 privacy redaction (blocks password managers, UAC, banking, VeriPane consent/HUD windows,
+and high-confidence API keys / private keys so secrets never leak to external AI callers).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+import time
+from dataclasses import dataclass
+from typing import Any, Callable
+
+from veripane_brain.auth import AuthTier
+from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
+from veripane_brain.protocol import (
+    ClickAction,
+    ForegroundWindowInfo,
+    HotkeyAction,
+    TypeTextAction,
+)
+
+_VALID_CLIPBOARD_OPS = frozenset({"read", "write", "clear", "copy_selection"})
+
+# High-confidence secret patterns redacted on clipboard read / copy_selection (zero secret leakage!)
+_SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("github_token", re.compile(r"\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}\b")),
+    ("github_pat", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("openai_like_key", re.compile(r"\bsk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{20,}\b")),
+    ("google_api_key", re.compile(r"\bAIza[0-9A-Za-z\-_]{35}\b")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("private_key_block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+)
+
+
+def contains_sensitive_secret(text: str) -> str:
+    """Returns matched secret rule name if `text` contains a high-confidence credential/key, else ''."""
+    if not text:
+        return ""
+    for rule_name, rx in _SECRET_PATTERNS:
+        if rx.search(text):
+            return rule_name
+    return ""
+
+
+@dataclass(frozen=True)
+class ClipboardOpsSpec:
+    op: str  # "read" | "write" | "clear" | "copy_selection"
+    text: str = ""
+    max_chars: int = 8000
+    timeout_ms: int = 600
+    restore_clipboard: bool = False
+
+
+@dataclass
+class ClipboardOpsOutcome:
+    ok: bool
+    status: str  # "ok" | "dry_run" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "copy_timeout" | "clipboard_failed"
+    op: str
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    danger_category: str = ""
+    countdown_ms: int = 0
+    text: str = ""
+    char_count: int = 0
+    truncated: bool = False
+    redacted: bool = False
+    restored_previous: bool = False
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "op": self.op,
+            "text": self.text,
+            "char_count": self.char_count,
+            "truncated": self.truncated,
+            "redacted": self.redacted,
+            "restored_previous": self.restored_previous,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_clipboard_ops_spec(raw: dict[str, Any], *, index: int = 0) -> ClipboardOpsSpec:
+    """Strictly validates a `clipboard_ops` action item before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {"kind", "op", "text", "max_chars", "timeout_ms", "restore_clipboard"}
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    op = raw.get("op")
+    if not isinstance(op, str) or op not in _VALID_CLIPBOARD_OPS:
+        raise ValueError(
+            f"Validation failed at '{prefix}.op': must be one of {sorted(_VALID_CLIPBOARD_OPS)}"
+        )
+
+    text_raw = raw.get("text")
+    text = ""
+    if op == "write":
+        if not isinstance(text_raw, str):
+            raise ValueError(f"Validation failed at '{prefix}.text': string required when op='write'")
+        if len(text_raw) > 200_000:
+            raise ValueError(f"Validation failed at '{prefix}.text': exceeds max length 200000 chars")
+        text = text_raw
+    elif text_raw is not None:
+        raise ValueError(f"Validation failed at '{prefix}.text': only valid when op='write'")
+
+    max_chars = raw.get("max_chars", 8000)
+    if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 1 or max_chars > 65536:
+        raise ValueError(f"Validation failed at '{prefix}.max_chars': integer in [1, 65536] required")
+
+    timeout_ms = raw.get("timeout_ms", 600)
+    if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or timeout_ms < 50 or timeout_ms > 5000:
+        raise ValueError(f"Validation failed at '{prefix}.timeout_ms': integer in [50, 5000] required")
+
+    restore_clip = raw.get("restore_clipboard", False)
+    if not isinstance(restore_clip, bool):
+        raise ValueError(f"Validation failed at '{prefix}.restore_clipboard': boolean required")
+
+    return ClipboardOpsSpec(
+        op=op,
+        text=text,
+        max_chars=int(max_chars),
+        timeout_ms=int(timeout_ms),
+        restore_clipboard=restore_clip,
+    )
+
+
+def _default_read_clipboard() -> str:
+    from veripane_core_py.uia import read_clipboard_text
+
+    return read_clipboard_text()
+
+
+def _default_write_clipboard(text: str) -> bool:
+    from veripane_core_py.uia import write_clipboard_text
+
+    return write_clipboard_text(text)
+
+
+def _default_clear_clipboard() -> bool:
+    from veripane_core_py.uia import clear_clipboard
+
+    return clear_clipboard()
+
+
+def _default_clipboard_seq() -> int:
+    from veripane_core_py.uia import get_clipboard_sequence_number
+
+    return get_clipboard_sequence_number()
+
+
+async def execute_clipboard_ops(
+    spec: ClipboardOpsSpec,
+    *,
+    ipc: Any,
+    foreground: ForegroundWindowInfo | None,
+    gatekeeper: PreActionGatekeeper,
+    session_id: str,
+    is_live: bool,
+    is_emergency_stopped: Callable[[], bool],
+    read_fn: Callable[[], str] | None = None,
+    write_fn: Callable[[str], bool] | None = None,
+    clear_fn: Callable[[], bool] | None = None,
+    seq_fn: Callable[[], int] | None = None,
+) -> ClipboardOpsOutcome:
+    """Executes `clipboard_ops` with E-Stop, Gatekeeper Tier-3 privacy guard, and secret redaction."""
+    t0 = time.perf_counter()
+    if is_emergency_stopped():
+        return ClipboardOpsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            op=spec.op,
+            error_code="emergency_stop_active",
+            reason=f"Blocked clipboard_ops({spec.op}): EMERGENCY_STOP is active",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            blocked_by_emergency_stop=True,
+        )
+
+    # Always inspect foreground window against Gatekeeper so Tier-3 apps (password managers,
+    # banking, UAC, VeriPane consent/HUD) are strictly protected from clipboard exfiltration or injection!
+    fg = foreground
+    if fg is None and ipc is not None:
+        try:
+            snap = await ipc.request_uia(max_elements=0)
+            fg = snap.foreground if snap is not None else None
+        except Exception:
+            fg = None
+
+    if spec.op == "read":
+        # Tier-3 check even on read (matches read_text privacy guarantee!)
+        dec_fg = gatekeeper.evaluate(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            session_id=session_id,
+        )
+        if dec_fg.tier == AuthTier.TIER_3_NEVER_TOUCH:
+            return ClipboardOpsOutcome(
+                ok=False,
+                status="denied",
+                op=spec.op,
+                error_code=dec_fg.rule_id or "tier3_clipboard_redacted",
+                tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+                rule_id=dec_fg.rule_id,
+                redacted=True,
+                reason=f"Redacted clipboard_ops(read) while Tier-3 sensitive window is active: {dec_fg.reason}",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            )
+
+        reader = read_fn or _default_read_clipboard
+        raw_txt = await asyncio.to_thread(reader)
+        secret_rule = contains_sensitive_secret(raw_txt)
+        if secret_rule:
+            return ClipboardOpsOutcome(
+                ok=False,
+                status="denied",
+                op=spec.op,
+                error_code="clipboard_secret_redacted",
+                tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+                rule_id=f"secret_{secret_rule}",
+                redacted=True,
+                reason=f"Redacted clipboard content matching high-confidence secret pattern ({secret_rule})",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            )
+        truncated = len(raw_txt) > spec.max_chars
+        out_txt = raw_txt[: spec.max_chars] if truncated else raw_txt
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        return ClipboardOpsOutcome(
+            ok=True,
+            status="ok",
+            op=spec.op,
+            text=out_txt,
+            char_count=len(raw_txt),
+            truncated=truncated,
+            reason=f"Read {len(raw_txt)} char(s) from clipboard in {elapsed:.1f} ms",
+            elapsed_ms=elapsed,
+        )
+
+    # Mutating / active-window operations: write, clear, copy_selection
+    probe_action = (
+        TypeTextAction(text=spec.text)
+        if spec.op == "write"
+        else (HotkeyAction(keys=["ctrl", "c"]) if spec.op == "copy_selection" else ClickAction(x=500, y=500))
+    )
+    decision = gatekeeper.evaluate(action=probe_action, foreground=fg, session_id=session_id)
+    if decision.verdict != GateVerdict.ALLOW:
+        is_confirm = decision.verdict == GateVerdict.REQUIRE_CONFIRMATION
+        return ClipboardOpsOutcome(
+            ok=False,
+            status="confirmation_required" if is_confirm else "denied",
+            op=spec.op,
+            error_code="tier2_confirmation_required" if is_confirm else (decision.rule_id or "gatekeeper_denied"),
+            tier=decision.tier.value,
+            rule_id=decision.rule_id,
+            danger_category=getattr(decision, "danger_category", ""),
+            countdown_ms=decision.countdown_ms,
+            redacted=(decision.tier == AuthTier.TIER_3_NEVER_TOUCH),
+            reason=decision.reason,
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+        )
+
+    if not is_live:
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        return ClipboardOpsOutcome(
+            ok=True,
+            status="dry_run",
+            op=spec.op,
+            tier=decision.tier.value,
+            char_count=len(spec.text) if spec.op == "write" else 0,
+            reason=f"[dry-run] Would execute clipboard_ops({spec.op})",
+            elapsed_ms=elapsed,
+        )
+
+    reader = read_fn or _default_read_clipboard
+    writer = write_fn or _default_write_clipboard
+    clearer = clear_fn or _default_clear_clipboard
+    sequencer = seq_fn or _default_clipboard_seq
+
+    if spec.op == "write":
+        ok_w = await asyncio.to_thread(writer, spec.text)
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        if not ok_w:
+            return ClipboardOpsOutcome(
+                ok=False,
+                status="clipboard_failed",
+                op=spec.op,
+                error_code="clipboard_write_failed",
+                tier=decision.tier.value,
+                reason="Win32 write_clipboard_text failed",
+                elapsed_ms=elapsed,
+            )
+        return ClipboardOpsOutcome(
+            ok=True,
+            status="ok",
+            op=spec.op,
+            tier=decision.tier.value,
+            char_count=len(spec.text),
+            reason=f"Wrote {len(spec.text)} char(s) to clipboard in {elapsed:.1f} ms",
+            elapsed_ms=elapsed,
+        )
+
+    if spec.op == "clear":
+        ok_c = await asyncio.to_thread(clearer)
+        elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+        if not ok_c:
+            return ClipboardOpsOutcome(
+                ok=False,
+                status="clipboard_failed",
+                op=spec.op,
+                error_code="clipboard_clear_failed",
+                tier=decision.tier.value,
+                reason="Win32 clear_clipboard failed",
+                elapsed_ms=elapsed,
+            )
+        return ClipboardOpsOutcome(
+            ok=True,
+            status="ok",
+            op=spec.op,
+            tier=decision.tier.value,
+            reason=f"Cleared clipboard in {elapsed:.1f} ms",
+            elapsed_ms=elapsed,
+        )
+
+    # op == "copy_selection": Ctrl+C + GetClipboardSequenceNumber polling + privacy check + optional restore
+    prev_seq = await asyncio.to_thread(sequencer)
+    prev_text = await asyncio.to_thread(reader) if spec.restore_clipboard else ""
+    res_copy = await ipc.execute_action(HotkeyAction(keys=["ctrl", "c"]))
+    if res_copy.blocked_by_emergency_stop or not res_copy.ok:
+        return ClipboardOpsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop" if res_copy.blocked_by_emergency_stop else "clipboard_failed",
+            op=spec.op,
+            error_code="emergency_stop_active" if res_copy.blocked_by_emergency_stop else "copy_hotkey_failed",
+            tier=decision.tier.value,
+            blocked_by_emergency_stop=bool(res_copy.blocked_by_emergency_stop),
+            reason=res_copy.message or "Ctrl+C failed during copy_selection",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+        )
+
+    deadline = time.perf_counter() + (spec.timeout_ms / 1000.0)
+    changed = False
+    while time.perf_counter() < deadline:
+        if is_emergency_stopped():
+            return ClipboardOpsOutcome(
+                ok=False,
+                status="blocked_by_emergency_stop",
+                op=spec.op,
+                error_code="emergency_stop_active",
+                tier=decision.tier.value,
+                blocked_by_emergency_stop=True,
+                reason="Aborted clipboard_ops(copy_selection): EMERGENCY_STOP activated",
+                elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+            )
+        cur_seq = await asyncio.to_thread(sequencer)
+        if prev_seq != 0 and cur_seq != prev_seq:
+            changed = True
+            break
+        await asyncio.sleep(0.025)
+
+    copied = await asyncio.to_thread(reader)
+    restored = False
+    if spec.restore_clipboard:
+        if prev_text:
+            restored = bool(await asyncio.to_thread(writer, prev_text))
+        else:
+            restored = bool(await asyncio.to_thread(clearer))
+
+    secret_rule = contains_sensitive_secret(copied)
+    if secret_rule:
+        return ClipboardOpsOutcome(
+            ok=False,
+            status="denied",
+            op=spec.op,
+            error_code="clipboard_secret_redacted",
+            tier=AuthTier.TIER_3_NEVER_TOUCH.value,
+            rule_id=f"secret_{secret_rule}",
+            redacted=True,
+            restored_previous=restored,
+            reason=f"Redacted copied selection matching high-confidence secret pattern ({secret_rule})",
+            elapsed_ms=round((time.perf_counter() - t0) * 1000.0, 1),
+        )
+
+    elapsed = round((time.perf_counter() - t0) * 1000.0, 1)
+    if not changed and not copied:
+        return ClipboardOpsOutcome(
+            ok=False,
+            status="copy_timeout",
+            op=spec.op,
+            error_code="copy_selection_empty",
+            tier=decision.tier.value,
+            restored_previous=restored,
+            reason=f"Clipboard did not receive text within {spec.timeout_ms} ms after Ctrl+C",
+            elapsed_ms=elapsed,
+        )
+
+    truncated = len(copied) > spec.max_chars
+    out_txt = copied[: spec.max_chars] if truncated else copied
+    return ClipboardOpsOutcome(
+        ok=True,
+        status="ok",
+        op=spec.op,
+        tier=decision.tier.value,
+        text=out_txt,
+        char_count=len(copied),
+        truncated=truncated,
+        restored_previous=restored,
+        reason=f"Copied {len(copied)} char(s) from active selection in {elapsed:.1f} ms",
+        elapsed_ms=elapsed,
+    )

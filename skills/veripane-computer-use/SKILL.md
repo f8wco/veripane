@@ -71,7 +71,7 @@ Apply **ONLY** the `veripane` server entry to your target host:
 
 ## 4. Recommended Agent Workflow — Zero-Coordinate First (Zero Image Tokens!)
 
-Prefer single-batch **`desktop_perform_actions`** with VeriPane's **14 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
+Prefer single-batch **`desktop_perform_actions`** with VeriPane's **15 zero-coordinate semantic primitives** before sending full-screen screenshots to a vision model:
 
 | Action `kind` | What it does | Grounding / Safety |
 |---|---|---|
@@ -79,6 +79,7 @@ Prefer single-batch **`desktop_perform_actions`** with VeriPane's **14 zero-coor
 | `focus_window` | Restore/focus any open window by `hwnd`, `process_name`, or `title_contains` | Full 4-tier gatekeeper + E-Stop |
 | `window_arrange` | Zero-coordinate window tiling & sizing (`snap_left`/`snap_right`/`snap_top`/`snap_bottom`/`maximize`/`minimize`/`restore`/`move_resize`) mapped onto any monitor's taskbar-free `work_area` (`monitor_index`, `rect_norm`) | Full 4-tier gatekeeper (Tier-3 hard deny) + E-Stop + live `after_rect_px` readback |
 | `close_window` | Gracefully close a target window via targeted `WM_CLOSE` (by `hwnd`, `process_name`, or `title_contains`) and wait until gone (`allow_missing` supported) | Full 4-tier gatekeeper (Tier-3 hard deny, Tier-1 session check) + E-Stop; never blind `Alt+F4` or `taskkill /F` |
+| `clipboard_ops` | Deterministic zero-screenshot clipboard `read`, `write`, `clear`, and `copy_selection` (`Ctrl+C` + `GetClipboardSequenceNumber` polling + optional clipboard restore) | Tier-3 window redaction + automatic high-confidence secret/API-key redaction + One-Time Auth write guard + E-Stop |
 | `scroll_until` | Scroll `down`/`up` until target text appears; auto-stops at page bottom (`reached_scroll_end`) | Hybrid COM UIA + Dual-Polarity OCR + Gatekeeper |
 | `click_text` | Locate & click any visible button/menu/Canvas label by text (`contains`/`exact`/`regex`) | COM UIA first (`~28 ms`), OCR fallback (`~65 ms`), full Tier-2/3 checks |
 | `hover_text` | Move cursor over any visible control/menu/tooltip label without clicking (optional `dwell_ms` for hover menus/tooltips) | Hybrid COM UIA + OCR + full 4-tier gatekeeper + E-Stop |

@@ -773,13 +773,36 @@ def _get_thread_uia() -> _ThreadUiaContext:
     return ctx
 
 
+def _open_clipboard_retry(retries: int = 4, delay_sec: float = 0.01) -> bool:
+    if not IS_WINDOWS or user32 is None:
+        return False
+    for attempt in range(max(1, retries)):
+        if user32.OpenClipboard(None):
+            return True
+        if attempt + 1 < retries:
+            time.sleep(delay_sec)
+    return False
+
+
+def get_clipboard_sequence_number() -> int:
+    """Returns Windows' monotonic clipboard sequence counter via pure ctypes (0 on non-Windows)."""
+    if not IS_WINDOWS or user32 is None:
+        return 0
+    try:
+        user32.GetClipboardSequenceNumber.argtypes = []
+        user32.GetClipboardSequenceNumber.restype = wintypes.DWORD
+        return int(user32.GetClipboardSequenceNumber())
+    except Exception:
+        return 0
+
+
 def read_clipboard_text() -> str:
     """Reads Unicode text from the Windows clipboard using pure ctypes (no pywin32)."""
     if not IS_WINDOWS or user32 is None or kernel32 is None:
         return ""
     if not user32.IsClipboardFormatAvailable(CF_UNICODETEXT):
         return ""
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard_retry():
         return ""
     try:
         handle = user32.GetClipboardData(CF_UNICODETEXT)
@@ -806,14 +829,31 @@ def write_clipboard_text(text: str) -> bool:
         return False
     ptr = kernel32.GlobalLock(hmem)
     if not ptr:
+        kernel32.GlobalFree(hmem)
         return False
     ctypes.memmove(ptr, encoded, len(encoded))
     kernel32.GlobalUnlock(hmem)
-    if not user32.OpenClipboard(None):
+    if not _open_clipboard_retry():
+        kernel32.GlobalFree(hmem)
         return False
     try:
         user32.EmptyClipboard()
-        return bool(user32.SetClipboardData(CF_UNICODETEXT, hmem))
+        ok = bool(user32.SetClipboardData(CF_UNICODETEXT, hmem))
+        if not ok:
+            kernel32.GlobalFree(hmem)
+        return ok
+    finally:
+        user32.CloseClipboard()
+
+
+def clear_clipboard() -> bool:
+    """Empties the Windows clipboard using pure ctypes."""
+    if not IS_WINDOWS or user32 is None:
+        return False
+    if not _open_clipboard_retry():
+        return False
+    try:
+        return bool(user32.EmptyClipboard())
     finally:
         user32.CloseClipboard()
 

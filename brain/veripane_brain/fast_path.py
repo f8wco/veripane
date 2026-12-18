@@ -1098,12 +1098,21 @@ class CrossAppOrchestrator:
             assert rc is not None
             fg = w32["get_window_info"](hwnd)
             initial_title = fg.window_title if fg else "about:blank"
-            # If repeating the exact same query on the warm window, open a fresh tab so title transition is genuine!
+            # If repeating the exact same query on the warm window, open a fresh tab and wait until the title flips
+            # (fixes 11s timeout when Ctrl+T took >60ms so initial_title stayed equal to the previous search title).
             if reused_warm and is_edge_search_verified("", initial_title, query):
+                prev_same = initial_title
                 await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "t"]))
-                await asyncio.sleep(0.06)
-                fg_t = w32["get_window_info"](hwnd)
-                initial_title = fg_t.window_title if fg_t else "new tab"
+                tab_dl = time.perf_counter() + 0.45
+                while time.perf_counter() < tab_dl:
+                    await asyncio.sleep(0.035)
+                    fg_t = w32["get_window_info"](hwnd)
+                    cur_t = fg_t.window_title if fg_t else ""
+                    if cur_t and cur_t != prev_same:
+                        initial_title = cur_t
+                        break
+                else:
+                    initial_title = ""
 
             x1n, y1n = w32["physical_to_norm"](rc[0], rc[1], mon)
             x2n, y2n = w32["physical_to_norm"](rc[2], rc[3], mon)

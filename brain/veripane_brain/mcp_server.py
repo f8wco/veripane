@@ -25,6 +25,11 @@ from pydantic import Field, ValidationError
 from veripane_brain import get_build_version
 from veripane_brain.audit import AuditLogger
 from veripane_brain.auth import AuthTier, AuthorizationManager
+from veripane_brain.clipboard_ops import (
+    ClipboardOpsSpec,
+    execute_clipboard_ops,
+    parse_clipboard_ops_spec,
+)
 from veripane_brain.config import BrainConfig
 from veripane_brain.fast_path import CrossAppOrchestrator, parse_calculator_display_number
 from veripane_brain.gatekeeper import DANGER_CATEGORY_LABELS, GateVerdict, PreActionGatekeeper
@@ -488,6 +493,23 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 },
             },
         },
+        {
+            "title": "ClipboardOpsAction",
+            "type": "object",
+            "required": ["kind", "op"],
+            "properties": {
+                "kind": {"const": "clipboard_ops"},
+                "op": {
+                    "type": "string",
+                    "enum": ["read", "write", "clear", "copy_selection"],
+                    "description": "Deterministic zero-coordinate clipboard operation with Tier-3 secret/privacy redaction.",
+                },
+                "text": {"type": "string", "description": "Unicode text to write (required only when op='write')."},
+                "max_chars": {"type": "integer", "minimum": 1, "maximum": 65536, "default": 8000},
+                "timeout_ms": {"type": "integer", "minimum": 50, "maximum": 5000, "default": 600},
+                "restore_clipboard": {"type": "boolean", "default": False, "description": "When op='copy_selection', restore prior clipboard text after extracting selection."},
+            },
+        },
     ]
 }
 
@@ -618,6 +640,12 @@ class VeriPanePluginRuntime:
         window_alive_fn: Any | None = None,
         window_arranger: Any | None = None,
         app_spawner: Any | None = None,
+        clipboard_reader: Any | None = None,
+        clipboard_writer: Any | None = None,
+        clipboard_clearer: Any | None = None,
+        clipboard_seq_fn: Any | None = None,
+        monitor_lister: Any | None = None,
+        monitor_capturer: Any | None = None,
     ) -> None:
         self.config = config
         self.embedded_core = embedded_core
@@ -646,6 +674,12 @@ class VeriPanePluginRuntime:
         self._window_alive_fn: Any = window_alive_fn
         self._window_arranger: Any = window_arranger
         self._app_spawner: Any = app_spawner
+        self._clipboard_reader: Any = clipboard_reader
+        self._clipboard_writer: Any = clipboard_writer
+        self._clipboard_clearer: Any = clipboard_clearer
+        self._clipboard_seq_fn: Any = clipboard_seq_fn
+        self._monitor_lister: Any = monitor_lister
+        self._monitor_capturer: Any = monitor_capturer
 
         self._embedded_server: Any = None
         self._ipc: CoreIpcClient | None = None
@@ -1462,6 +1496,9 @@ class VeriPanePluginRuntime:
         )
 
     async def _query_monitors_detailed(self, fallback_monitor: Any = None) -> list[dict[str, Any]]:
+        if self._monitor_lister is not None:
+            return list(self._monitor_lister())
+
         def _query() -> list[dict[str, Any]]:
             try:
                 from veripane_core_py.dpi import query_monitors_detailed
@@ -1492,6 +1529,49 @@ class VeriPanePluginRuntime:
 
         return await asyncio.to_thread(_query)
 
+    async def _capture_monitor_once(self, mon_dict: dict[str, Any]) -> Any:
+        """Captures a single fresh frame from a specific monitor index (for multi-monitor screen_observe)."""
+        if self._monitor_capturer is not None:
+            return self._monitor_capturer(mon_dict)
+
+        def _cap() -> Any:
+            import base64
+            from types import SimpleNamespace
+
+            from veripane_core_py.capture import ScreenCapturer
+            from veripane_core_py.protocol import MonitorInfo
+
+            mi = MonitorInfo(
+                index=int(mon_dict.get("index", 0)),
+                left=int(mon_dict.get("left", 0)),
+                top=int(mon_dict.get("top", 0)),
+                width=int(mon_dict.get("width", 1920)),
+                height=int(mon_dict.get("height", 1080)),
+                dpi_x=int(mon_dict.get("dpi_x", 96)),
+                dpi_y=int(mon_dict.get("dpi_y", 96)),
+                is_primary=bool(mon_dict.get("is_primary", False)),
+            )
+            capturer = ScreenCapturer(mi, scale_width=1280, jpeg_quality=78, min_dirty_ratio=0.0)
+            try:
+                pkt = capturer.capture_next(force=True)
+                if pkt is None:
+                    return None
+                return SimpleNamespace(
+                    frame_id=int(pkt.frame_id),
+                    timestamp_ms=int(pkt.timestamp_ms),
+                    physical_width=int(pkt.physical_width),
+                    physical_height=int(pkt.physical_height),
+                    encoded_width=int(pkt.encoded_width),
+                    encoded_height=int(pkt.encoded_height),
+                    capture_latency_ms=float(pkt.capture_latency_ms),
+                    mime_type=str(pkt.mime_type),
+                    image_base64=base64.b64encode(pkt.image_bytes).decode("ascii"),
+                )
+            finally:
+                capturer.close()
+
+        return await asyncio.to_thread(_cap)
+
     async def tool_screen_observe(
         self,
         *,
@@ -1501,6 +1581,7 @@ class VeriPanePluginRuntime:
         annotate_som: bool = False,
         include_ocr: str = "auto",
         include_windows: bool = False,
+        monitor_index: int | None = None,
     ) -> dict[str, Any]:
         t0 = time.perf_counter()
         if not isinstance(max_uia, int) or isinstance(max_uia, bool) or max_uia < 0 or max_uia > 200:
@@ -1525,12 +1606,46 @@ class VeriPanePluginRuntime:
                 "reason": f"include_ocr must be one of ['auto', 'always', 'never'], got {include_ocr!r}",
                 "duration_ms": ms,
             }
+        if monitor_index is not None and (
+            not isinstance(monitor_index, int) or isinstance(monitor_index, bool) or monitor_index < 0 or monitor_index > 16
+        ):
+            ms = round((time.perf_counter() - t0) * 1000, 1)
+            return {
+                "ok": False,
+                "status": "invalid_input",
+                "error_code": "invalid_monitor_index",
+                "field": "monitor_index",
+                "allowed_range": [0, 16],
+                "reason": f"monitor_index must be an integer in [0, 16] or null, got {monitor_index!r}",
+                "duration_ms": ms,
+            }
 
         ipc = await self.ensure_connected()
+        primary_idx = int(ipc.hello.monitor.index) if ipc.hello else 0
+        target_mon_dict: dict[str, Any] | None = None
+        prefetched_monitors: list[dict[str, Any]] | None = None
+        if monitor_index is not None:
+            prefetched_monitors = await self._query_monitors_detailed(ipc.hello.monitor if ipc.hello else None)
+            if monitor_index >= len(prefetched_monitors):
+                ms = round((time.perf_counter() - t0) * 1000, 1)
+                return {
+                    "ok": False,
+                    "status": "invalid_input",
+                    "error_code": "monitor_index_out_of_range",
+                    "field": "monitor_index",
+                    "available_monitors": len(prefetched_monitors),
+                    "reason": f"monitor_index={monitor_index} out of range (only {len(prefetched_monitors)} monitor(s) connected)",
+                    "duration_ms": ms,
+                }
+            target_mon_dict = prefetched_monitors[monitor_index]
+
         prev_f = ipc.frames.peek()
         prev_fid = prev_f.frame_id if prev_f is not None else 0
 
         async def _fetch_frame() -> tuple[Any, bool]:
+            if target_mon_dict is not None and (monitor_index != primary_idx or self._monitor_capturer is not None):
+                f_alt = await self._capture_monitor_once(target_mon_dict)
+                return f_alt, (f_alt is not None)
             await ipc.request_frame()
             f = await ipc.frames.wait_next(
                 timeout=2.0, min_frame_id=prev_fid if require_fresh else 0
@@ -1552,6 +1667,8 @@ class VeriPanePluginRuntime:
             return await self._list_open_windows(mon_info_w, max_windows=30)
 
         async def _fetch_monitors() -> list[dict[str, Any]]:
+            if prefetched_monitors is not None:
+                return prefetched_monitors
             if not include_windows:
                 return []
             mon_info_w = ipc.hello.monitor if ipc.hello else None
@@ -1676,7 +1793,8 @@ class VeriPanePluginRuntime:
             "status": "ok",
             "emergency_stop": estop,
             "dry_run": ipc.hello.dry_run if ipc.hello else True,
-            "monitor": ipc.hello.monitor.model_dump() if ipc.hello else None,
+            "observed_monitor_index": int(monitor_index) if monitor_index is not None else primary_idx,
+            "monitor": target_mon_dict if target_mon_dict is not None else (ipc.hello.monitor.model_dump() if ipc.hello else None),
             "foreground": uia.foreground.model_dump() if uia.foreground else None,
             "uia_sampled_at_ms": uia_sampled_at_ms,
             "uia_element_count": len(elements),
@@ -1998,6 +2116,7 @@ class VeriPanePluginRuntime:
             | AssertScreenSpec
             | FocusWindowSpec
             | WindowArrangeSpec
+            | ClipboardOpsSpec
             | LaunchAppSpec
             | CloseWindowSpec
             | ClickTextSpec
@@ -2016,6 +2135,7 @@ class VeriPanePluginRuntime:
                 "assert_screen",
                 "focus_window",
                 "window_arrange",
+                "clipboard_ops",
                 "launch_app",
                 "close_window",
                 "click_text",
@@ -2037,6 +2157,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_focus_window_spec(raw, index=idx))
                     elif kind_s == "window_arrange":
                         parsed_actions.append(parse_window_arrange_spec(raw, index=idx))
+                    elif kind_s == "clipboard_ops":
+                        parsed_actions.append(parse_clipboard_ops_spec(raw, index=idx))
                     elif kind_s == "launch_app":
                         parsed_actions.append(parse_launch_app_spec(raw, index=idx))
                     elif kind_s == "close_window":
@@ -2225,7 +2347,10 @@ class VeriPanePluginRuntime:
                 }
 
         batch_has_writes = any(
-            not isinstance(a, (WaitUntilSpec, AssertScreenSpec, ReadTextSpec))
+            not (
+                isinstance(a, (WaitUntilSpec, AssertScreenSpec, ReadTextSpec))
+                or (isinstance(a, ClipboardOpsSpec) and a.op == "read")
+            )
             for a in parsed_actions
         )
         ota_block = await self._ensure_one_time_auth_if_needed(
@@ -2266,6 +2391,7 @@ class VeriPanePluginRuntime:
             AssertScreenSpec,
             FocusWindowSpec,
             WindowArrangeSpec,
+            ClipboardOpsSpec,
             LaunchAppSpec,
             CloseWindowSpec,
             ClickTextSpec,
@@ -2783,6 +2909,87 @@ class VeriPanePluginRuntime:
                     uia = await ipc.request_uia(max_elements=60)
                 else:
                     uia = None
+                continue
+
+            if isinstance(act, ClipboardOpsSpec):
+                dispatched_count += 1
+                fg_clip = uia.foreground if (uia is not None and uia.foreground is not None) else None
+                clip_out = await execute_clipboard_ops(
+                    act,
+                    ipc=ipc,
+                    foreground=fg_clip,
+                    gatekeeper=self.gatekeeper,
+                    session_id=session_id,
+                    is_live=is_live,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                    read_fn=self._clipboard_reader,
+                    write_fn=self._clipboard_writer,
+                    clear_fn=self._clipboard_clearer,
+                    seq_fn=self._clipboard_seq_fn,
+                )
+                step_rec_cl: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": clip_out.ok,
+                    "executed": clip_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": clip_out.blocked_by_emergency_stop,
+                    "tier": clip_out.tier,
+                    "rule_id": clip_out.rule_id,
+                    "message": clip_out.reason,
+                    "clipboard_result": clip_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"clipboard_ops_{clip_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                if clip_out.status == "confirmation_required":
+                    approved_cl, cl_meta = await self._maybe_confirm_danger_action(
+                        danger_category=clip_out.danger_category or "system_security",
+                        reason=clip_out.reason,
+                        action_summary=f"clipboard_ops(op={act.op!r})",
+                        foreground_app=fg_clip.process_name if fg_clip else "",
+                    )
+                    confirmation_required = True
+                    confirmation_status = str(
+                        cl_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                    )
+                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                    confirmation_countdown_ms = clip_out.countdown_ms
+                    step_rec_cl["danger_category"] = clip_out.danger_category
+                    step_rec_cl["confirmation_required"] = True
+                    step_rec_cl["confirmation_status"] = confirmation_status
+                    step_rec_cl["confirmation_id"] = confirmation_id
+                    step_rec_cl["countdown_ms"] = confirmation_countdown_ms
+                    if "dialog_shown" in cl_meta:
+                        step_rec_cl["dialog_shown"] = cl_meta["dialog_shown"]
+                    if not approved_cl and cl_meta.get("reason"):
+                        step_rec_cl["message"] = cl_meta["reason"]
+                        clip_out.reason = cl_meta["reason"]
+                results.append(step_rec_cl)
+                if not clip_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if clip_out.status in ("denied", "confirmation_required")
+                        else "clipboard_ops"
+                    )
+                    failed_tier = clip_out.tier
+                    failed_rule_id = clip_out.rule_id
+                    top_status = clip_out.status
+                    top_error_code = clip_out.error_code
+                    top_reason = clip_out.reason
+                    if clip_out.blocked_by_emergency_stop or clip_out.status in ("denied", "confirmation_required"):
+                        blocked_count += 1
+                    break
+                executed_count += 1
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -4364,8 +4571,18 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
                 )
             ),
         ] = False,
+        monitor_index: Annotated[
+            int | None,
+            Field(
+                description=(
+                    "Optional 0-based target monitor index to capture (from `screen_observe(include_windows=True).monitors`). "
+                    "Omit or pass null to capture the primary monitor via the live DXGI stream."
+                ),
+                json_schema_extra={"minimum": 0, "maximum": 16},
+            ),
+        ] = None,
     ):
-        """Observe the live Windows screen (foreground window, UIA tree, optional Set-of-Mark, OCR & open windows)."""
+        """Observe the live Windows screen (foreground window, UIA tree, optional Set-of-Mark, OCR, open windows & per-monitor capture)."""
         res = await runtime.tool_screen_observe(
             include_image=include_image,
             max_uia=max_uia,
@@ -4373,6 +4590,7 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             annotate_som=annotate_som,
             include_ocr=include_ocr,
             include_windows=include_windows,
+            monitor_index=monitor_index,
         )
         img_b64 = res.pop("image_base64", None)
         mime_type = res.pop("mime_type", None)
@@ -4418,8 +4636,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 14 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 15 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
