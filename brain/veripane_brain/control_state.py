@@ -2655,3 +2655,339 @@ async def execute_read_pixel_color(
         elapsed_ms=elapsed,
         last_uia=uia0,
     )
+
+
+# ---------------------------------------------------------------------------
+# 39th Zero-Coordinate Primitive: `read_progress_bar` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadProgressBarSpec:
+    target: str = ""
+    match_mode: str = "contains"
+    max_items: int = 16
+    require_found: bool = False
+    expect_min_percent: float | None = None
+    expect_max_percent: float | None = None
+
+
+@dataclass
+class ReadProgressBarOutcome:
+    ok: bool
+    status: str  # "ok" | "not_found" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
+    found: bool = False
+    count: int = 0
+    primary_percent: float | None = None
+    any_indeterminate: bool = False
+    items: list[dict[str, Any]] = field(default_factory=list)
+    foreground: dict[str, Any] = field(default_factory=dict)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "status": self.status,
+            "found": self.found,
+            "count": self.count,
+            "primary_percent": self.primary_percent,
+            "any_indeterminate": self.any_indeterminate,
+            "items": self.items,
+            "foreground": self.foreground,
+            "redacted": self.redacted,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_progress_bar_spec(raw: dict[str, Any], *, index: int = 0) -> ReadProgressBarSpec:
+    """Strictly validates a `read_progress_bar` action dict before batch step 1 executes."""
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "target",
+        "match_mode",
+        "max_items",
+        "require_found",
+        "expect_min_percent",
+        "expect_max_percent",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    tgt_raw = raw.get("target", "")
+    if tgt_raw is None:
+        tgt_raw = ""
+    if not isinstance(tgt_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.target': string required")
+    target = tgt_raw.strip()
+
+    mm = raw.get("match_mode", "contains")
+    if not isinstance(mm, str) or mm not in VALID_MATCH_MODES:
+        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}")
+    if mm == "regex" and target:
+        try:
+            re.compile(target, re.IGNORECASE)
+        except re.error as exc:
+            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex: {exc}") from exc
+
+    max_it = raw.get("max_items", 16)
+    if not isinstance(max_it, int) or isinstance(max_it, bool) or max_it < 1 or max_it > 40:
+        raise ValueError(f"Validation failed at '{prefix}.max_items': integer in [1, 40] required")
+
+    req_f = raw.get("require_found", False)
+    if not isinstance(req_f, bool):
+        raise ValueError(f"Validation failed at '{prefix}.require_found': boolean required")
+
+    min_p_raw = raw.get("expect_min_percent")
+    min_p: float | None = None
+    if min_p_raw is not None:
+        if isinstance(min_p_raw, bool) or not isinstance(min_p_raw, (int, float)) or not (0.0 <= float(min_p_raw) <= 100.0):
+            raise ValueError(f"Validation failed at '{prefix}.expect_min_percent': number in [0, 100] required")
+        min_p = float(min_p_raw)
+
+    max_p_raw = raw.get("expect_max_percent")
+    max_p: float | None = None
+    if max_p_raw is not None:
+        if isinstance(max_p_raw, bool) or not isinstance(max_p_raw, (int, float)) or not (0.0 <= float(max_p_raw) <= 100.0):
+            raise ValueError(f"Validation failed at '{prefix}.expect_max_percent': number in [0, 100] required")
+        max_p = float(max_p_raw)
+
+    if min_p is not None and max_p is not None and min_p > max_p:
+        raise ValueError(f"Validation failed at '{prefix}': expect_min_percent must be <= expect_max_percent")
+
+    return ReadProgressBarSpec(
+        target=target,
+        match_mode=mm,
+        max_items=int(max_it),
+        require_found=req_f,
+        expect_min_percent=min_p,
+        expect_max_percent=max_p,
+    )
+
+
+def _default_native_progress_bars(fg_hwnd: int, monitor: Any, spec: ReadProgressBarSpec) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_com_uia_progress_bars
+
+        return read_com_uia_progress_bars(fg_hwnd, monitor, max_items=spec.max_items)
+    except Exception:
+        return None
+
+
+def _matches_progress_target(item: dict[str, Any], target: str, match_mode: str, rx: re.Pattern[str] | None) -> bool:
+    cands = (
+        str(item.get("name") or ""),
+        str(item.get("automation_id") or ""),
+        str(item.get("value_text") or ""),
+    )
+    t_low = target.lower()
+    for c in cands:
+        if not c:
+            continue
+        if match_mode == "contains":
+            if t_low in c.lower():
+                return True
+        elif match_mode == "exact":
+            if c.strip().lower() == t_low:
+                return True
+        elif rx is not None and rx.search(c):
+            return True
+    return False
+
+
+async def execute_read_progress_bar(
+    spec: ReadProgressBarSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_progress_bar_fn: Callable[[int, Any, ReadProgressBarSpec], dict[str, Any] | None] | None = None,
+) -> ReadProgressBarOutcome:
+    """Zero-screenshot COM UIA + Win32 ProgressBar inspector with Tier-3 shield & % assertions."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadProgressBarOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_progress_bar: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    fg_hwnd = int(getattr(fg, "hwnd", 0) or 0) if fg is not None else 0
+    mon_info = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+
+    # 1. Hard-block Tier-3 foreground windows BEFORE touching COM UIA or Win32 child handles!
+    never_dec = gatekeeper._check_never_touch(
+        action=ClickAction(x=500, y=500),
+        foreground=fg,
+        matched_uia=None,
+        target_text=spec.target,
+        screen_uia=None,
+    )
+    if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+        return ReadProgressBarOutcome(
+            ok=False,
+            status="denied",
+            redacted=True,
+            error_code=never_dec.rule_id or "tier3_redacted",
+            tier=never_dec.tier.value,
+            rule_id=never_dec.rule_id,
+            reason=f"read_progress_bar blocked by Tier-3 privacy policy: {never_dec.reason}",
+            elapsed_ms=_ms(),
+            last_uia=uia0,
+        )
+
+    fg_dict: dict[str, Any] = {}
+    if fg is not None:
+        fg_dict = {
+            "hwnd": fg_hwnd,
+            "pid": int(getattr(fg, "pid", 0) or 0),
+            "process_name": str(getattr(fg, "process_name", "") or ""),
+            "window_title": str(getattr(fg, "window_title", "") or ""),
+        }
+
+    if not fg_hwnd:
+        elapsed = _ms()
+        return ReadProgressBarOutcome(
+            ok=not spec.require_found,
+            status="not_found",
+            found=False,
+            foreground=fg_dict,
+            error_code="progress_bar_not_found" if spec.require_found else "",
+            reason=f"read_progress_bar: no active foreground window ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    reader = native_progress_bar_fn if native_progress_bar_fn is not None else _default_native_progress_bars
+    raw_res = await asyncio.to_thread(reader, fg_hwnd, mon_info, spec)
+    raw_items = list(raw_res.get("items") or []) if isinstance(raw_res, dict) else []
+
+    # Scrub any high-confidence secret patterns in name / value_text
+    scrubbed_items: list[dict[str, Any]] = []
+    any_redacted = False
+    for it in raw_items:
+        nm_s = str(it.get("name") or "")
+        vt_s = str(it.get("value_text") or "")
+        if nm_s and contains_sensitive_secret(nm_s):
+            nm_s = "[REDACTED]"
+            any_redacted = True
+        if vt_s and contains_sensitive_secret(vt_s):
+            vt_s = "[REDACTED]"
+            any_redacted = True
+        item_out = dict(it)
+        item_out["name"] = nm_s
+        item_out["value_text"] = vt_s
+        scrubbed_items.append(item_out)
+
+    if spec.target:
+        rx = re.compile(spec.target, re.IGNORECASE) if spec.match_mode == "regex" else None
+        filtered = [it for it in scrubbed_items if _matches_progress_target(it, spec.target, spec.match_mode, rx)]
+    else:
+        filtered = scrubbed_items
+
+    filtered = filtered[: spec.max_items]
+    found = len(filtered) > 0
+    primary_pct: float | None = None
+    for it in filtered:
+        if it.get("percent") is not None:
+            primary_pct = float(it["percent"])
+            break
+    any_indet = any(bool(it.get("is_indeterminate")) for it in filtered)
+    elapsed = _ms()
+
+    if not found:
+        need_fail = bool(spec.require_found or spec.expect_min_percent is not None or spec.expect_max_percent is not None)
+        return ReadProgressBarOutcome(
+            ok=not need_fail,
+            status="not_found",
+            found=False,
+            count=0,
+            primary_percent=None,
+            any_indeterminate=False,
+            items=[],
+            foreground=fg_dict,
+            redacted=any_redacted,
+            error_code="progress_bar_not_found" if need_fail else "",
+            reason=f"read_progress_bar found 0 matching progress bars ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    if spec.expect_min_percent is not None:
+        if primary_pct is None or primary_pct < spec.expect_min_percent:
+            return ReadProgressBarOutcome(
+                ok=False,
+                status="assertion_failed",
+                found=True,
+                count=len(filtered),
+                primary_percent=primary_pct,
+                any_indeterminate=any_indet,
+                items=filtered,
+                foreground=fg_dict,
+                redacted=any_redacted,
+                error_code="progress_bar_assertion_failed",
+                reason=(
+                    f"read_progress_bar expected >= {spec.expect_min_percent}%, "
+                    f"got {primary_pct!r} ({elapsed:.2f} ms)"
+                ),
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+
+    if spec.expect_max_percent is not None:
+        if primary_pct is None or primary_pct > spec.expect_max_percent:
+            return ReadProgressBarOutcome(
+                ok=False,
+                status="assertion_failed",
+                found=True,
+                count=len(filtered),
+                primary_percent=primary_pct,
+                any_indeterminate=any_indet,
+                items=filtered,
+                foreground=fg_dict,
+                redacted=any_redacted,
+                error_code="progress_bar_assertion_failed",
+                reason=(
+                    f"read_progress_bar expected <= {spec.expect_max_percent}%, "
+                    f"got {primary_pct!r} ({elapsed:.2f} ms)"
+                ),
+                elapsed_ms=elapsed,
+                last_uia=uia0,
+            )
+
+    return ReadProgressBarOutcome(
+        ok=True,
+        status="ok",
+        found=True,
+        count=len(filtered),
+        primary_percent=primary_pct,
+        any_indeterminate=any_indet,
+        items=filtered,
+        foreground=fg_dict,
+        redacted=any_redacted,
+        reason=(
+            f"read_progress_bar found {len(filtered)} bar(s) "
+            f"(primary_percent={primary_pct}, any_indeterminate={any_indet}) in {elapsed:.2f} ms"
+        ),
+        elapsed_ms=elapsed,
+        last_uia=uia0,
+    )

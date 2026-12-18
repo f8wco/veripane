@@ -41,6 +41,7 @@ _STEP_DURATION_KEYS = (
     "caret_position_result",
     "status_bar_result",
     "pixel_color_result",
+    "progress_bar_result",
     "form_result",
     "window_list_result",
     "monitors_result",

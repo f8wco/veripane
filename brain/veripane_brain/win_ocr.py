@@ -185,7 +185,7 @@ while ($true) {
 """
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class OcrBox:
     text: str
     raw_text: str
@@ -193,7 +193,12 @@ class OcrBox:
     bbox_px: tuple[int, int, int, int]
 
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return {
+            "text": self.text,
+            "raw_text": self.raw_text,
+            "bbox_norm": self.bbox_norm,
+            "bbox_px": self.bbox_px,
+        }
 
 
 @dataclass
@@ -210,18 +215,35 @@ class OcrResult:
 
 def normalize_ocr_text(text: str) -> str:
     """Normalizes WinRT OCR spacing (collapses inter-CJK gaps, preserves Latin word spaces)."""
-    s = (text or "").strip()
+    if not text:
+        return ""
+    s = text.strip() if (text[0] <= " " or text[-1] <= " " or text[0] == "\u3000" or text[-1] == "\u3000") else text
     if not s:
         return ""
-    if " " not in s and "\t" not in s and "\n" not in s and "\r" not in s:
+    if " " not in s and "\t" not in s and "\n" not in s and "\r" not in s and "\u3000" not in s:
         return s
     if s.isascii():
         return " ".join(s.split()) if ("  " in s or "\t" in s or "\n" in s or "\r" in s) else s
-    s = _MULTI_SPACE_RX.sub(" ", s)
-    # Run twice for consecutive CJK pairs separated by single spaces
-    s = _CJK_SPACE_RX.sub("", s)
-    s = _CJK_SPACE_RX.sub("", s)
-    return s.strip()
+    parts = s.split()
+    n = len(parts)
+    if n <= 1:
+        return parts[0] if n else ""
+    res = parts[0]
+    prev_c = res[-1]
+    prev_cjk = ("\u4e00" <= prev_c <= "\u9fff") or ("\u3000" <= prev_c <= "\u303f") or ("\uff00" <= prev_c <= "\uffef")
+    for tok in parts[1:]:
+        c0 = tok[0]
+        cur_cjk = ("\u4e00" <= c0 <= "\u9fff") or ("\u3000" <= c0 <= "\u303f") or ("\uff00" <= c0 <= "\uffef")
+        if prev_cjk and cur_cjk:
+            res += tok
+        else:
+            res += " " + tok
+        if len(tok) == 1:
+            prev_cjk = cur_cjk
+        else:
+            c1 = tok[-1]
+            prev_cjk = ("\u4e00" <= c1 <= "\u9fff") or ("\u3000" <= c1 <= "\u303f") or ("\uff00" <= c1 <= "\uffef")
+    return res
 
 
 def cluster_ocr_lines_to_boxes(
@@ -250,102 +272,190 @@ def cluster_ocr_lines_to_boxes(
     scale_x = 1000.0 / norm_w
     scale_y = 1000.0 / norm_h
     boxes: list[OcrBox] = []
+    boxes_append = boxes.append
+    box_cls = OcrBox
     norm_fn = normalize_ocr_text
+    round_fn = round
 
     def _emit_cluster(gx1: int, gy1: int, gx2: int, gy2: int, parts: list[str]) -> bool:
         if not parts or (gx2 - gx1) < 4 or (gy2 - gy1) < 6:
             return False
-        raw_joined = parts[0] if len(parts) == 1 else " ".join(parts)
-        clean_text = norm_fn(raw_joined)
+        n_parts = len(parts)
+        if n_parts == 1:
+            raw_joined = parts[0]
+            clean_text = (
+                raw_joined
+                if (" " not in raw_joined and "\t" not in raw_joined and "\n" not in raw_joined and "\r" not in raw_joined and "\u3000" not in raw_joined)
+                else norm_fn(raw_joined)
+            )
+        else:
+            raw_joined = " ".join(parts)
+            if raw_joined.isascii():
+                clean_text = raw_joined if ("  " not in raw_joined and "\t" not in raw_joined and "\n" not in raw_joined and "\r" not in raw_joined) else " ".join(raw_joined.split())
+            else:
+                res_t = parts[0]
+                has_inner_ws = (" " in res_t or "\t" in res_t or "\n" in res_t or "\u3000" in res_t)
+                if not has_inner_ws:
+                    pc = res_t[-1]
+                    p_cjk = ("\u4e00" <= pc <= "\u9fff") or ("\u3000" <= pc <= "\u303f") or ("\uff00" <= pc <= "\uffef")
+                    for tk in parts[1:]:
+                        if " " in tk or "\t" in tk or "\n" in tk or "\u3000" in tk:
+                            has_inner_ws = True
+                            break
+                        c0 = tk[0]
+                        c_cjk = ("\u4e00" <= c0 <= "\u9fff") or ("\u3000" <= c0 <= "\u303f") or ("\uff00" <= c0 <= "\uffef")
+                        if p_cjk and c_cjk:
+                            res_t += tk
+                        else:
+                            res_t += " " + tk
+                        if len(tk) == 1:
+                            p_cjk = c_cjk
+                        else:
+                            c1 = tk[-1]
+                            p_cjk = ("\u4e00" <= c1 <= "\u9fff") or ("\u3000" <= c1 <= "\u303f") or ("\uff00" <= c1 <= "\uffef")
+                clean_text = norm_fn(raw_joined) if has_inner_ws else res_t
         if not clean_text:
             return False
-        px1 = off_x + gx1
-        py1 = off_y + gy1
-        px2 = off_x + gx2
-        py2 = off_y + gy2
-        nx1 = int(round(px1 * scale_x))
+        px1 = int(off_x + gx1)
+        py1 = int(off_y + gy1)
+        px2 = int(off_x + gx2)
+        py2 = int(off_y + gy2)
+        nx1 = round_fn(px1 * scale_x)
         if nx1 < 0:
             nx1 = 0
         elif nx1 > 1000:
             nx1 = 1000
-        ny1 = int(round(py1 * scale_y))
+        ny1 = round_fn(py1 * scale_y)
         if ny1 < 0:
             ny1 = 0
         elif ny1 > 1000:
             ny1 = 1000
-        nx2 = int(round(px2 * scale_x))
+        nx2 = round_fn(px2 * scale_x)
         if nx2 < nx1 + 1:
             nx2 = nx1 + 1
         if nx2 > 1000:
             nx2 = 1000
-        ny2 = int(round(py2 * scale_y))
+        ny2 = round_fn(py2 * scale_y)
         if ny2 < ny1 + 1:
             ny2 = ny1 + 1
         if ny2 > 1000:
             ny2 = 1000
-        boxes.append(
-            OcrBox(
-                text=clean_text,
-                raw_text=raw_joined,
-                bbox_norm=(nx1, ny1, nx2, ny2),
-                bbox_px=(px1, py1, px2, py2),
-            )
-        )
+        boxes_append(box_cls(clean_text, raw_joined, (nx1, ny1, nx2, ny2), (px1, py1, px2, py2)))
         return len(boxes) >= max_boxes
 
     for ln in lines:
         words = ln.get("words")
         if not words:
             continue
-        # Unpack each word dict once into flat tuples; skip sort when already left-to-right!
-        unpacked: list[tuple[int, int, int, int, int, str]] = []
-        prev_x_chk = -1000000
-        need_sort = False
-        for w in words:
-            wx = int(w.get("x", 0))
-            wy = int(w.get("y", 0))
-            ww = int(w.get("w", 1))
-            wh = int(w.get("h", 12))
-            wt = str(w.get("t", "")).strip()
-            if wx < prev_x_chk:
-                need_sort = True
-            prev_x_chk = wx
-            unpacked.append((wx, wy, wx + (ww if ww > 1 else 1), wy + (wh if wh > 1 else 1), wh, wt))
-        if need_sort:
-            unpacked.sort(key=lambda item: item[0])
+        # Single-pass streaming on already-sorted WinRT words; re-runs sorted only if an out-of-order x appears
+        for _pass in range(2):
+            boxes_mark = len(boxes)
+            out_of_order = False
+            try:
+                w0 = words[0]
+                gx1 = w0["x"]
+                gy1 = w0["y"]
+                ww0 = w0["w"]
+                wh0 = w0["h"]
+                t0 = w0["t"]
+                if t0 and (t0[0] <= " " or t0[-1] <= " "):
+                    t0 = t0.strip()
+                gx2 = gx1 + (ww0 if ww0 > 1 else 1)
+                gy2 = gy1 + (wh0 if wh0 > 1 else 1)
+                prev_x = gx1
+                prev_r = gx2
+                prev_h = wh0
+                parts: list[str] = [t0] if t0 else []
 
-        gx1, gy1, gx2, gy2, prev_h, t0 = unpacked[0]
-        prev_r = gx2
-        parts: list[str] = [t0] if t0 else []
+                for w in words[1:]:
+                    wx = w["x"]
+                    if wx < prev_x:
+                        out_of_order = True
+                        break
+                    prev_x = wx
+                    wy = w["y"]
+                    ww = w["w"]
+                    wh = w["h"]
+                    wt = w["t"]
+                    if wt and (wt[0] <= " " or wt[-1] <= " "):
+                        wt = wt.strip()
+                    wx2 = wx + (ww if ww > 1 else 1)
+                    wy2 = wy + (wh if wh > 1 else 1)
 
-        for wx, wy, wx2, wy2, wh, wt in unpacked[1:]:
-            avg_h = (prev_h + wh) * 0.5
-            if avg_h < 10.0:
-                avg_h = 10.0
-            thresh = avg_h * 1.8
-            if thresh < 22.0:
-                thresh = 22.0
-            if (wx - prev_r) > thresh:
-                if _emit_cluster(gx1, gy1, gx2, gy2, parts):
-                    return boxes
-                gx1, gy1, gx2, gy2 = wx, wy, wx2, wy2
-                parts = [wt] if wt else []
-            else:
-                if wx < gx1:
-                    gx1 = wx
-                if wy < gy1:
-                    gy1 = wy
-                if wx2 > gx2:
-                    gx2 = wx2
-                if wy2 > gy2:
-                    gy2 = wy2
-                if wt:
-                    parts.append(wt)
-            prev_r = wx2
-            prev_h = wh
+                    thresh = (prev_h + wh) * 0.9
+                    if thresh < 22.0:
+                        thresh = 22.0
+                    if (wx - prev_r) > thresh:
+                        if _emit_cluster(gx1, gy1, gx2, gy2, parts):
+                            return boxes
+                        gx1, gy1, gx2, gy2 = wx, wy, wx2, wy2
+                        parts = [wt] if wt else []
+                    else:
+                        if wx < gx1:
+                            gx1 = wx
+                        if wy < gy1:
+                            gy1 = wy
+                        if wx2 > gx2:
+                            gx2 = wx2
+                        if wy2 > gy2:
+                            gy2 = wy2
+                        if wt:
+                            parts.append(wt)
+                    prev_r = wx2
+                    prev_h = wh
+            except (KeyError, TypeError, AttributeError):
+                # Fallback for partial/non-int synthetic dicts
+                del boxes[boxes_mark:]
+                sorted_w = sorted(words, key=lambda item: int(item.get("x", 0)))
+                w0 = sorted_w[0]
+                gx1 = int(w0.get("x", 0))
+                gy1 = int(w0.get("y", 0))
+                ww0 = int(w0.get("w", 1))
+                wh0 = int(w0.get("h", 12))
+                t0 = str(w0.get("t", "")).strip()
+                gx2 = gx1 + (ww0 if ww0 > 1 else 1)
+                gy2 = gy1 + (wh0 if wh0 > 1 else 1)
+                prev_r = gx2
+                prev_h = wh0
+                parts = [t0] if t0 else []
+                for w in sorted_w[1:]:
+                    wx = int(w.get("x", 0))
+                    wy = int(w.get("y", 0))
+                    ww = int(w.get("w", 1))
+                    wh = int(w.get("h", 12))
+                    wt = str(w.get("t", "")).strip()
+                    wx2 = wx + (ww if ww > 1 else 1)
+                    wy2 = wy + (wh if wh > 1 else 1)
+                    thresh = (prev_h + wh) * 0.9
+                    if thresh < 22.0:
+                        thresh = 22.0
+                    if (wx - prev_r) > thresh:
+                        if _emit_cluster(gx1, gy1, gx2, gy2, parts):
+                            return boxes
+                        gx1, gy1, gx2, gy2 = wx, wy, wx2, wy2
+                        parts = [wt] if wt else []
+                    else:
+                        if wx < gx1:
+                            gx1 = wx
+                        if wy < gy1:
+                            gy1 = wy
+                        if wx2 > gx2:
+                            gx2 = wx2
+                        if wy2 > gy2:
+                            gy2 = wy2
+                        if wt:
+                            parts.append(wt)
+                    prev_r = wx2
+                    prev_h = wh
+                out_of_order = False
 
-        if _emit_cluster(gx1, gy1, gx2, gy2, parts):
-            return boxes
+            if out_of_order and _pass == 0:
+                del boxes[boxes_mark:]
+                words = sorted(words, key=lambda item: int(item.get("x", 0)))
+                continue
+            if _emit_cluster(gx1, gy1, gx2, gy2, parts):
+                return boxes
+            break
     return boxes
 
 
@@ -733,8 +843,9 @@ def capture_hwnd_native_png_base64(
 
 def ocr_boxes_to_uia_elements(boxes: list[OcrBox]) -> list[UiaElementInfo]:
     """Converts OCR boxes into `UiaElementInfo` records for unified hybrid UIA+OCR SoM grounding."""
+    cls = UiaElementInfo
     return [
-        UiaElementInfo(
+        cls(
             name=b.text,
             control_type="OcrText",
             automation_id="win_ocr",

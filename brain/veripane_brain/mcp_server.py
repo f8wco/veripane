@@ -94,6 +94,7 @@ from veripane_brain.control_state import (
     ReadControlTreeSpec,
     ReadFocusedControlSpec,
     ReadPixelColorSpec,
+    ReadProgressBarSpec,
     ReadStatusBarSpec,
     ReadTextSelectionSpec,
     execute_read_active_dialog,
@@ -102,6 +103,7 @@ from veripane_brain.control_state import (
     execute_read_control_tree,
     execute_read_focused_control,
     execute_read_pixel_color,
+    execute_read_progress_bar,
     execute_read_status_bar,
     execute_read_text_selection,
     parse_read_active_dialog_spec,
@@ -110,6 +112,7 @@ from veripane_brain.control_state import (
     parse_read_control_tree_spec,
     parse_read_focused_control_spec,
     parse_read_pixel_color_spec,
+    parse_read_progress_bar_spec,
     parse_read_status_bar_spec,
     parse_read_text_selection_spec,
 )
@@ -957,6 +960,20 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_hex": {"type": "string", "default": "", "description": "Optional '#RRGGBB' color assertion."},
                 "expect_color_name": {"type": "string", "enum": ["", "white", "black", "gray", "red", "orange", "yellow", "green", "cyan", "blue", "purple", "pink", "brown"], "default": ""},
                 "tolerance": {"type": "integer", "minimum": 0, "maximum": 255, "default": 16, "description": "Maximum per-channel delta allowed when asserting 'expect_hex'."},
+            },
+        },
+        {
+            "title": "ReadProgressBarAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_progress_bar"},
+                "target": {"type": "string", "default": "", "description": "Optional filter matching progress bar name, automation_id, or value_text."},
+                "match_mode": {"type": "string", "enum": ["contains", "exact", "regex"], "default": "contains"},
+                "max_items": {"type": "integer", "minimum": 1, "maximum": 40, "default": 16},
+                "require_found": {"type": "boolean", "default": False, "description": "Fail if no matching progress bar is found."},
+                "expect_min_percent": {"type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Optional lower bound assertion on primary progress percentage."},
+                "expect_max_percent": {"type": "number", "minimum": 0.0, "maximum": 100.0, "description": "Optional upper bound assertion on primary progress percentage."},
             },
         },
     ]
@@ -2606,6 +2623,7 @@ class VeriPanePluginRuntime:
                 "read_caret_position",
                 "read_status_bar",
                 "read_pixel_color",
+                "read_progress_bar",
                 "fill_form",
                 "read_window_list",
                 "read_monitors",
@@ -2667,6 +2685,8 @@ class VeriPanePluginRuntime:
                         parsed_actions.append(parse_read_status_bar_spec(raw, index=idx))
                     elif kind_s == "read_pixel_color":
                         parsed_actions.append(parse_read_pixel_color_spec(raw, index=idx))
+                    elif kind_s == "read_progress_bar":
+                        parsed_actions.append(parse_read_progress_bar_spec(raw, index=idx))
                     elif kind_s == "fill_form":
                         parsed_actions.append(parse_fill_form_spec(raw, index=idx))
                     elif kind_s == "read_window_list":
@@ -2887,6 +2907,7 @@ class VeriPanePluginRuntime:
                         ReadCaretPositionSpec,
                         ReadStatusBarSpec,
                         ReadPixelColorSpec,
+                        ReadProgressBarSpec,
                         ReadWindowListSpec,
                         ReadMonitorsSpec,
                     ),
@@ -4340,6 +4361,52 @@ class VeriPanePluginRuntime:
                     top_error_code = px_out.error_code
                     top_reason = px_out.reason
                     if px_out.blocked_by_emergency_stop or px_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
+            if isinstance(act, ReadProgressBarSpec):
+                dispatched_count += 1
+                pb_out = await execute_read_progress_bar(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_pb: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": pb_out.ok,
+                    "executed": pb_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": pb_out.blocked_by_emergency_stop,
+                    "tier": pb_out.tier,
+                    "rule_id": pb_out.rule_id,
+                    "message": pb_out.reason,
+                    "progress_bar_result": pb_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_progress_bar_{pb_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_pb)
+                if not pb_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if pb_out.status == "denied" else "read_progress_bar"
+                    failed_tier = pb_out.tier
+                    failed_rule_id = pb_out.rule_id
+                    top_status = pb_out.status
+                    top_error_code = pb_out.error_code
+                    top_reason = pb_out.reason
+                    if pb_out.blocked_by_emergency_stop or pb_out.status == "denied":
                         blocked_count += 1
                     break
                 executed_count += 1
@@ -6439,8 +6506,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 38 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 39 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

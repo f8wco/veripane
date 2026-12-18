@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import ctypes
 import logging
+import re
 import threading
 import time
 from collections import deque
@@ -3969,6 +3970,350 @@ def sample_screen_pixel_color(
     except Exception as exc:
         logger.debug("sample_screen_pixel_color failed cleanly: %s", exc)
         return None
+
+
+class _PBRANGE(ctypes.Structure):
+    _fields_ = [("iLow", ctypes.c_int), ("iHigh", ctypes.c_int)]
+
+
+_PCT_TEXT_RX = re.compile(r"(\d+(?:\.\d+)?)\s*%")
+
+
+def _enum_win32_progress_bars(fg_hwnd: int, mon: MonitorInfo) -> list[dict[str, Any]]:
+    """Collects native Win32 `msctls_progress32` child progress bars (including `PBS_MARQUEE` detection)."""
+    if not IS_WINDOWS or user32 is None or not fg_hwnd:
+        return []
+    found: list[dict[str, Any]] = []
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.IsWindowEnabled.argtypes = [wintypes.HWND]
+        u32.IsWindowEnabled.restype = wintypes.BOOL
+        u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.GetWindowLongW.restype = ctypes.c_long
+        u32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+
+        GWL_STYLE = -16
+        PBS_MARQUEE = 0x0008
+        PBM_GETRANGE = 0x0407
+        PBM_GETPOS = 0x0408
+        SMTO_ABORTIFHUNG = 0x0002
+
+        @WNDENUMPROC
+        def _cb(child_hwnd, _lparam):
+            if len(found) >= 32:
+                return False
+            ch = int(child_hwnd)
+            if not u32.IsWindowVisible(ch):
+                return True
+            cls_low = _get_class_name(ch).lower()
+            if "msctls_progress" not in cls_low:
+                return True
+            rc = RECT()
+            if not user32.GetWindowRect(ch, ctypes.byref(rc)):
+                return True
+            if (rc.right - rc.left) < 2 or (rc.bottom - rc.top) < 2:
+                return True
+            style = int(u32.GetWindowLongW(ch, GWL_STYLE))
+            is_marquee = bool(style & PBS_MARQUEE)
+            pos_out = ctypes.c_size_t(0)
+            low_out = ctypes.c_size_t(0)
+            high_out = ctypes.c_size_t(0)
+            ok_pos = bool(u32.SendMessageTimeoutW(ch, PBM_GETPOS, 0, 0, SMTO_ABORTIFHUNG, 60, ctypes.byref(pos_out)))
+            ok_lo = bool(u32.SendMessageTimeoutW(ch, PBM_GETRANGE, 1, 0, SMTO_ABORTIFHUNG, 60, ctypes.byref(low_out)))
+            ok_hi = bool(u32.SendMessageTimeoutW(ch, PBM_GETRANGE, 0, 0, SMTO_ABORTIFHUNG, 60, ctypes.byref(high_out)))
+            val = float(ctypes.c_long(pos_out.value).value) if ok_pos else None
+            lo = float(ctypes.c_long(low_out.value).value) if ok_lo else 0.0
+            hi = float(ctypes.c_long(high_out.value).value) if ok_hi else 100.0
+            pct: float | None = None
+            if (not is_marquee) and val is not None and hi > lo:
+                pct = round(max(0.0, min(100.0, ((val - lo) / (hi - lo)) * 100.0)), 2)
+            x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), mon)
+            x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), mon)
+            found.append(
+                {
+                    "hwnd": ch,
+                    "name": _get_window_text(ch)[:120],
+                    "rect_px": (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
+                    "bbox_norm": [x1n, y1n, x2n, y2n],
+                    "is_enabled": bool(u32.IsWindowEnabled(ch)),
+                    "is_marquee": is_marquee,
+                    "value": val if not is_marquee else None,
+                    "minimum": lo,
+                    "maximum": hi,
+                    "percent": pct,
+                }
+            )
+            return True
+
+        user32.EnumChildWindows(int(fg_hwnd), _cb, 0)
+    except Exception:
+        pass
+    return found
+
+
+def read_com_uia_progress_bars(
+    fg_hwnd: int,
+    monitor: MonitorInfo | None = None,
+    *,
+    max_items: int = 16,
+) -> dict[str, Any] | None:
+    """Zero-screenshot Windows ProgressBar reader combining COM UIA `50012` + `RangeValuePattern` + Win32 `PBS_MARQUEE`.
+
+    Covers WinUI 3, WPF, Electron/Chromium (`role="progressbar"`), WinForms, and classic Win32
+    `msctls_progress32` bars (both determinate percentage and indeterminate marquee bars) in ~3-12 ms.
+    """
+    if not IS_WINDOWS or user32 is None or not fg_hwnd:
+        return None
+
+    to_release: list[ctypes.c_void_p] = []
+    try:
+        mon = monitor
+        if mon is None:
+            from veripane_core_py.dpi import get_primary_monitor_info
+
+            mon = get_primary_monitor_info()
+
+        cap = max(1, min(40, int(max_items)))
+        win32_bars = _enum_win32_progress_bars(int(fg_hwnd), mon)
+        used_w32: set[int] = set()
+        items: list[dict[str, Any]] = []
+
+        ctx = _get_thread_uia()
+        if ctx.ready:
+            root = ctypes.c_void_p()
+            if (
+                _vcall(
+                    ctx.uia,
+                    _VT_UIA_ELEMENT_FROM_HANDLE,
+                    ctypes.c_long,
+                    [wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)],
+                    int(fg_hwnd),
+                    ctypes.byref(root),
+                )
+                >= 0
+                and root.value
+            ):
+                to_release.append(root)
+                prop_cond = ctypes.c_void_p()
+                var_ct = _COM_VARIANT()
+                var_ct.vt = 3  # VT_I4
+                var_ct.lVal = 50012  # UIA_ProgressBarControlTypeId
+                if (
+                    _vcall(
+                        ctx.uia,
+                        23,  # CreatePropertyCondition
+                        ctypes.c_long,
+                        [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)],
+                        _UIA_PROP_CONTROL_TYPE,
+                        var_ct,
+                        ctypes.byref(prop_cond),
+                    )
+                    >= 0
+                    and prop_cond.value
+                ):
+                    to_release.append(prop_cond)
+                    pb_arr = ctypes.c_void_p()
+                    if (
+                        _vcall(
+                            root,
+                            6,  # FindAll
+                            ctypes.c_long,
+                            [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                            4,  # TreeScope_Descendants
+                            prop_cond,
+                            ctypes.byref(pb_arr),
+                        )
+                        >= 0
+                        and pb_arr.value
+                    ):
+                        to_release.append(pb_arr)
+                        pb_len = ctypes.c_int(0)
+                        if (
+                            _vcall(pb_arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)], ctypes.byref(pb_len)) >= 0
+                            and pb_len.value > 0
+                        ):
+                            for i in range(min(int(pb_len.value), cap * 2)):
+                                if len(items) >= cap:
+                                    break
+                                el = ctypes.c_void_p()
+                                if (
+                                    _vcall(
+                                        pb_arr,
+                                        _VT_ARR_GET_ELEMENT,
+                                        ctypes.c_long,
+                                        [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+                                        i,
+                                        ctypes.byref(el),
+                                    )
+                                    < 0
+                                    or not el.value
+                                ):
+                                    continue
+                                to_release.append(el)
+
+                                off_b = wintypes.BOOL(0)
+                                _vcall(el, _VT_ELEM_CURRENT_IS_OFFSCREEN, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(off_b))
+                                if off_b.value:
+                                    continue
+
+                                rc = RECT()
+                                if _vcall(el, _VT_ELEM_CURRENT_BOUNDING_RECT, ctypes.c_long, [ctypes.POINTER(RECT)], ctypes.byref(rc)) < 0:
+                                    continue
+                                if (rc.right - rc.left) < 2 or (rc.bottom - rc.top) < 2:
+                                    continue
+
+                                b_nm = ctypes.c_void_p()
+                                name = ""
+                                if _vcall(el, _VT_ELEM_CURRENT_NAME, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(b_nm)) >= 0 and b_nm.value:
+                                    name = ctypes.wstring_at(b_nm).strip()[:160]
+                                    oleaut32.SysFreeString(b_nm)
+
+                                b_aid = ctypes.c_void_p()
+                                aid = ""
+                                if _vcall(el, _VT_ELEM_CURRENT_AUTOMATION_ID, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(b_aid)) >= 0 and b_aid.value:
+                                    aid = ctypes.wstring_at(b_aid).strip()[:80]
+                                    oleaut32.SysFreeString(b_aid)
+
+                                en_b = wintypes.BOOL(1)
+                                _vcall(el, _VT_ELEM_CURRENT_IS_ENABLED, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(en_b))
+
+                                fn_get_pat = _bind_vfn(
+                                    el,
+                                    _VT_ELEM_GET_CURRENT_PATTERN_AS,
+                                    ctypes.c_long,
+                                    [ctypes.c_int, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+                                )
+
+                                r_val: float | None = None
+                                r_min: float | None = None
+                                r_max: float | None = None
+                                percent: float | None = None
+                                value_text = ""
+                                src = "com_uia_progress_bar"
+
+                                rp = ctypes.c_void_p()
+                                if fn_get_pat(el, _UIA_PATTERN_RANGE_VALUE, ctypes.byref(_IID_RANGE_VALUE_PATTERN), ctypes.byref(rp)) >= 0 and rp.value:
+                                    to_release.append(rp)
+                                    dv = ctypes.c_double(0.0)
+                                    dmin = ctypes.c_double(0.0)
+                                    dmax = ctypes.c_double(0.0)
+                                    if _vcall(rp, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)], ctypes.byref(dv)) >= 0:
+                                        r_val = round(float(dv.value), 4)
+                                    if _vcall(rp, 7, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)], ctypes.byref(dmin)) >= 0:
+                                        r_min = round(float(dmin.value), 4)
+                                    if _vcall(rp, 6, ctypes.c_long, [ctypes.POINTER(ctypes.c_double)], ctypes.byref(dmax)) >= 0:
+                                        r_max = round(float(dmax.value), 4)
+                                    if r_val is not None and r_min is not None and r_max is not None and r_max > r_min:
+                                        percent = round(max(0.0, min(100.0, ((r_val - r_min) / (r_max - r_min)) * 100.0)), 2)
+                                        src = "com_uia_range_value"
+
+                                vp = ctypes.c_void_p()
+                                if fn_get_pat(el, _UIA_PATTERN_VALUE, ctypes.byref(_IID_VALUE_PATTERN), ctypes.byref(vp)) >= 0 and vp.value:
+                                    to_release.append(vp)
+                                    b_v = ctypes.c_void_p()
+                                    if _vcall(vp, 4, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)], ctypes.byref(b_v)) >= 0 and b_v.value:
+                                        value_text = ctypes.wstring_at(b_v).strip()[:160]
+                                        oleaut32.SysFreeString(b_v)
+                                    if percent is None and value_text:
+                                        m_pct = _PCT_TEXT_RX.search(value_text)
+                                        if m_pct:
+                                            percent = round(max(0.0, min(100.0, float(m_pct.group(1)))), 2)
+                                            src = "com_uia_value"
+
+                                # Cross-match against native Win32 msctls_progress32 for exact PBS_MARQUEE & PBM_GETPOS
+                                is_marquee = False
+                                el_rc = (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom))
+                                for wi, wb in enumerate(win32_bars):
+                                    wrc = wb["rect_px"]
+                                    if (
+                                        abs(wrc[0] - el_rc[0]) <= 6
+                                        and abs(wrc[1] - el_rc[1]) <= 6
+                                        and abs(wrc[2] - el_rc[2]) <= 6
+                                        and abs(wrc[3] - el_rc[3]) <= 6
+                                    ):
+                                        used_w32.add(wi)
+                                        if wb["is_marquee"]:
+                                            is_marquee = True
+                                            percent = None
+                                            r_val = None
+                                            src = "win32_marquee"
+                                        elif percent is None and wb["percent"] is not None:
+                                            r_val = wb["value"]
+                                            r_min = wb["minimum"]
+                                            r_max = wb["maximum"]
+                                            percent = wb["percent"]
+                                            src = "win32_pbm"
+                                        break
+
+                                is_indeterminate = bool(
+                                    is_marquee
+                                    or (percent is None)
+                                    or (r_min is not None and r_max is not None and r_max <= r_min)
+                                )
+                                x1n, y1n = physical_to_norm(el_rc[0], el_rc[1], mon)
+                                x2n, y2n = physical_to_norm(el_rc[2], el_rc[3], mon)
+                                items.append(
+                                    {
+                                        "name": name,
+                                        "automation_id": aid,
+                                        "control_type": "ProgressBar",
+                                        "value": r_val,
+                                        "minimum": r_min,
+                                        "maximum": r_max,
+                                        "percent": percent,
+                                        "value_text": value_text,
+                                        "is_indeterminate": is_indeterminate,
+                                        "is_enabled": bool(en_b.value),
+                                        "bbox_norm": [x1n, y1n, x2n, y2n],
+                                        "source": src,
+                                    }
+                                )
+
+        # Append any unmatched Win32 msctls_progress32 child bars (legacy dialogs without UIA proxy)
+        for wi, wb in enumerate(win32_bars):
+            if wi in used_w32 or len(items) >= cap:
+                continue
+            is_ind = bool(wb["is_marquee"] or wb["percent"] is None)
+            items.append(
+                {
+                    "name": wb["name"],
+                    "automation_id": "",
+                    "control_type": "ProgressBar",
+                    "value": wb["value"],
+                    "minimum": wb["minimum"],
+                    "maximum": wb["maximum"],
+                    "percent": wb["percent"],
+                    "value_text": "",
+                    "is_indeterminate": is_ind,
+                    "is_enabled": wb["is_enabled"],
+                    "bbox_norm": wb["bbox_norm"],
+                    "source": "win32_marquee" if wb["is_marquee"] else "win32_pbm",
+                }
+            )
+
+        items.sort(key=lambda it: (it["bbox_norm"][1], it["bbox_norm"][0]))
+        return {
+            "found": len(items) > 0,
+            "items": items,
+        }
+    except Exception as exc:
+        logger.debug("read_com_uia_progress_bars failed cleanly: %s", exc)
+        return None
+    finally:
+        for p in reversed(to_release):
+            if p.value:
+                _com_release(p)
 
 
 def invoke_com_uia_control(
