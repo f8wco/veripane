@@ -9964,3 +9964,340 @@ async def execute_read_virtual_desktop(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 60th Zero-Coordinate Semantic Primitive Milestone: `kind: "read_notification_dnd"`
+# ---------------------------------------------------------------------------
+
+_VALID_NOTIFICATION_STATES = frozenset(
+    {
+        "not_present",
+        "busy",
+        "running_d3d_full_screen",
+        "presentation_mode",
+        "accepts_notifications",
+        "quiet_time",
+        "app",
+        "unknown",
+    }
+)
+_VALID_FOCUS_ASSIST_MODES = frozenset({"off", "priority_only", "alarms_only", "unknown"})
+
+
+@dataclass(frozen=True)
+class ReadNotificationDndSpec:
+    """Zero-screenshot, zero-PII Windows Focus Assist / DND & Presentation-Mode sentinel."""
+
+    expect_notification_state: str = ""
+    expect_focus_assist_mode: str = ""
+    expect_accepts_notifications: bool | None = None
+    expect_dnd_active: bool | None = None
+    expect_fullscreen_or_presentation: bool | None = None
+    expect_screensaver_running: bool | None = None
+    expect_toasts_enabled: bool | None = None
+
+
+@dataclass
+class ReadNotificationDndOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    notification_state: str = "unknown"
+    focus_assist_mode: str = "unknown"
+    accepts_notifications: bool = False
+    dnd_active: bool = False
+    is_fullscreen_or_presentation: bool = False
+    screensaver_running: bool = False
+    toasts_enabled: bool = True
+    notification_sound_enabled: bool = True
+    toast_duration_seconds: int = 5
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "notification_state": self.notification_state,
+            "focus_assist_mode": self.focus_assist_mode,
+            "accepts_notifications": self.accepts_notifications,
+            "dnd_active": self.dnd_active,
+            "is_fullscreen_or_presentation": self.is_fullscreen_or_presentation,
+            "screensaver_running": self.screensaver_running,
+            "toasts_enabled": self.toasts_enabled,
+            "notification_sound_enabled": self.notification_sound_enabled,
+            "toast_duration_seconds": self.toast_duration_seconds,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_NOTIFICATION_DND_ALLOWED = frozenset(
+    {
+        "kind",
+        "expect_notification_state",
+        "expect_focus_assist_mode",
+        "expect_accepts_notifications",
+        "expect_dnd_active",
+        "expect_fullscreen_or_presentation",
+        "expect_screensaver_running",
+        "expect_toasts_enabled",
+    }
+)
+
+
+def parse_read_notification_dnd_spec(raw: dict[str, Any], *, index: int = 0) -> ReadNotificationDndSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if raw.get("kind") != "read_notification_dnd":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_notification_dnd'")
+    extra = sorted(set(raw.keys()) - _READ_NOTIFICATION_DND_ALLOWED)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    ns_raw = raw.get("expect_notification_state", "")
+    if ns_raw is None:
+        exp_ns = ""
+    elif not isinstance(ns_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_notification_state': string required")
+    else:
+        exp_ns = ns_raw.strip().lower()
+        if exp_ns and exp_ns not in _VALID_NOTIFICATION_STATES:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_notification_state': must be one of {sorted(_VALID_NOTIFICATION_STATES)}"
+            )
+
+    fa_raw = raw.get("expect_focus_assist_mode", "")
+    if fa_raw is None:
+        exp_fa = ""
+    elif not isinstance(fa_raw, str):
+        raise ValueError(f"Validation failed at '{prefix}.expect_focus_assist_mode': string required")
+    else:
+        exp_fa = fa_raw.strip().lower()
+        if exp_fa and exp_fa not in _VALID_FOCUS_ASSIST_MODES:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_focus_assist_mode': must be one of {sorted(_VALID_FOCUS_ASSIST_MODES)}"
+            )
+
+    opt_bools: dict[str, bool | None] = {}
+    for bk in (
+        "expect_accepts_notifications",
+        "expect_dnd_active",
+        "expect_fullscreen_or_presentation",
+        "expect_screensaver_running",
+        "expect_toasts_enabled",
+    ):
+        bv = raw.get(bk)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
+        opt_bools[bk] = bv
+
+    return ReadNotificationDndSpec(
+        expect_notification_state=exp_ns,
+        expect_focus_assist_mode=exp_fa,
+        expect_accepts_notifications=opt_bools["expect_accepts_notifications"],
+        expect_dnd_active=opt_bools["expect_dnd_active"],
+        expect_fullscreen_or_presentation=opt_bools["expect_fullscreen_or_presentation"],
+        expect_screensaver_running=opt_bools["expect_screensaver_running"],
+        expect_toasts_enabled=opt_bools["expect_toasts_enabled"],
+    )
+
+
+def _default_native_notification_dnd() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_notification_dnd
+
+        return read_win32_notification_dnd()
+    except Exception:
+        return None
+
+
+async def execute_read_notification_dnd(
+    spec: ReadNotificationDndSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_notification_dnd_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadNotificationDndOutcome:
+    """Zero-screenshot, zero-PII Windows Focus Assist / DND & Presentation-Mode sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadNotificationDndOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_notification_dnd: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadNotificationDndOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_notification_dnd blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_notification_dnd_fn
+        if native_notification_dnd_fn is not None
+        else _default_native_notification_dnd
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadNotificationDndOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="notification_dnd_unavailable",
+            reason=f"read_notification_dnd: Windows notification state unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    n_state = str(raw.get("notification_state") or "unknown").strip().lower()
+    if n_state not in _VALID_NOTIFICATION_STATES:
+        n_state = "unknown"
+    fa_mode = str(raw.get("focus_assist_mode") or "unknown").strip().lower()
+    if fa_mode not in _VALID_FOCUS_ASSIST_MODES:
+        fa_mode = "unknown"
+    accepts = bool(raw.get("accepts_notifications", n_state == "accepts_notifications"))
+    fs_pres = bool(
+        raw.get(
+            "is_fullscreen_or_presentation",
+            n_state in ("running_d3d_full_screen", "presentation_mode", "busy"),
+        )
+    )
+    ss_run = bool(raw.get("screensaver_running", False))
+    toasts_on = bool(raw.get("toasts_enabled", True))
+    sound_on = bool(raw.get("notification_sound_enabled", True))
+    toast_dur = max(0, int(raw.get("toast_duration_seconds") if raw.get("toast_duration_seconds") is not None else 5))
+    dnd = bool(
+        raw.get(
+            "dnd_active",
+            fa_mode in ("priority_only", "alarms_only")
+            or n_state in ("quiet_time", "presentation_mode", "running_d3d_full_screen", "busy")
+            or (not toasts_on),
+        )
+    )
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "notification_state": n_state,
+        "focus_assist_mode": fa_mode,
+        "accepts_notifications": accepts,
+        "dnd_active": dnd,
+        "is_fullscreen_or_presentation": fs_pres,
+        "screensaver_running": ss_run,
+        "toasts_enabled": toasts_on,
+        "notification_sound_enabled": sound_on,
+        "toast_duration_seconds": toast_dur,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_notification_state and n_state != spec.expect_notification_state:
+        return ReadNotificationDndOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="notification_state_mismatch",
+            reason=f"read_notification_dnd expected notification_state={spec.expect_notification_state!r}, got {n_state!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_focus_assist_mode and fa_mode != spec.expect_focus_assist_mode:
+        return ReadNotificationDndOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="focus_assist_mode_mismatch",
+            reason=f"read_notification_dnd expected focus_assist_mode={spec.expect_focus_assist_mode!r}, got {fa_mode!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_accepts_notifications is not None and accepts != spec.expect_accepts_notifications:
+        return ReadNotificationDndOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="accepts_notifications_mismatch",
+            reason=f"read_notification_dnd expected accepts_notifications={spec.expect_accepts_notifications}, got {accepts} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_dnd_active is not None and dnd != spec.expect_dnd_active:
+        return ReadNotificationDndOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="dnd_active_mismatch",
+            reason=f"read_notification_dnd expected dnd_active={spec.expect_dnd_active}, got {dnd} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_fullscreen_or_presentation is not None and fs_pres != spec.expect_fullscreen_or_presentation:
+        return ReadNotificationDndOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="fullscreen_presentation_mismatch",
+            reason=f"read_notification_dnd expected is_fullscreen_or_presentation={spec.expect_fullscreen_or_presentation}, got {fs_pres} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_screensaver_running is not None and ss_run != spec.expect_screensaver_running:
+        return ReadNotificationDndOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="screensaver_running_mismatch",
+            reason=f"read_notification_dnd expected screensaver_running={spec.expect_screensaver_running}, got {ss_run} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    if spec.expect_toasts_enabled is not None and toasts_on != spec.expect_toasts_enabled:
+        return ReadNotificationDndOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="toasts_enabled_mismatch",
+            reason=f"read_notification_dnd expected toasts_enabled={spec.expect_toasts_enabled}, got {toasts_on} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadNotificationDndOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_notification_dnd: state={n_state}, focus_assist={fa_mode}, "
+            f"dnd={dnd}, toasts={toasts_on}, screensaver={ss_run} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

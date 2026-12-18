@@ -63,6 +63,7 @@ _STEP_DURATION_KEYS = (
     "window_zorder_result",
     "power_profile_result",
     "virtual_desktop_result",
+    "notification_dnd_result",
     "form_result",
     "window_list_result",
     "monitors_result",

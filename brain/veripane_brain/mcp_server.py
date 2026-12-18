@@ -102,6 +102,7 @@ from veripane_brain.control_state import (
     ReadInputDevicesSpec,
     ReadKeyboardStateSpec,
     ReadNetworkStateSpec,
+    ReadNotificationDndSpec,
     ReadPixelColorSpec,
     ReadPowerProfileSpec,
     ReadProcessListSpec,
@@ -131,6 +132,7 @@ from veripane_brain.control_state import (
     execute_read_input_devices,
     execute_read_keyboard_state,
     execute_read_network_state,
+    execute_read_notification_dnd,
     execute_read_pixel_color,
     execute_read_power_profile,
     execute_read_process_list,
@@ -160,6 +162,7 @@ from veripane_brain.control_state import (
     parse_read_input_devices_spec,
     parse_read_keyboard_state_spec,
     parse_read_network_state_spec,
+    parse_read_notification_dnd_spec,
     parse_read_pixel_color_spec,
     parse_read_power_profile_spec,
     parse_read_process_list_spec,
@@ -315,6 +318,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_window_zorder": parse_read_window_zorder_spec,
     "read_power_profile": parse_read_power_profile_spec,
     "read_virtual_desktop": parse_read_virtual_desktop_spec,
+    "read_notification_dnd": parse_read_notification_dnd_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -369,6 +373,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowZOrderSpec,
     ReadPowerProfileSpec,
     ReadVirtualDesktopSpec,
+    ReadNotificationDndSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -409,6 +414,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowZOrderSpec,
     ReadPowerProfileSpec,
     ReadVirtualDesktopSpec,
+    ReadNotificationDndSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -1496,6 +1502,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_foreground_on_current_desktop": {"type": "boolean", "description": "Optional assertion on whether the foreground window resides on the current virtual desktop."},
                 "expect_target_on_current_desktop": {"type": "boolean", "description": "Optional assertion on whether the matched target window is on the current virtual desktop (requires target_process or target_title)."},
                 "expect_max_other_desktop_windows": {"type": "integer", "minimum": 0, "maximum": 500, "description": "Optional upper bound on visible top-level windows located on other virtual desktops."},
+            },
+        },
+        {
+            "title": "ReadNotificationDndAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_notification_dnd"},
+                "expect_notification_state": {"type": "string", "enum": ["not_present", "busy", "running_d3d_full_screen", "presentation_mode", "accepts_notifications", "quiet_time", "app", "unknown"], "description": "Optional assertion on Windows SHQueryUserNotificationState status."},
+                "expect_focus_assist_mode": {"type": "string", "enum": ["off", "priority_only", "alarms_only", "unknown"], "description": "Optional assertion on Windows Focus Assist / Do-Not-Disturb mode (zero notification text/app PII)."},
+                "expect_accepts_notifications": {"type": "boolean", "description": "Optional assertion on whether Windows currently accepts user notifications."},
+                "expect_dnd_active": {"type": "boolean", "description": "Optional assertion on whether Focus Assist / Quiet Time / Presentation Mode / Fullscreen DND is active."},
+                "expect_fullscreen_or_presentation": {"type": "boolean", "description": "Optional assertion on whether a fullscreen D3D app or presentation mode is active."},
+                "expect_screensaver_running": {"type": "boolean", "description": "Optional assertion on SPI_GETSCREENSAVERRUNNING state."},
+                "expect_toasts_enabled": {"type": "boolean", "description": "Optional assertion on global Windows toast notifications enabled flag."},
             },
         },
     ]
@@ -5674,6 +5695,52 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
+            if isinstance(act, ReadNotificationDndSpec):
+                dispatched_count += 1
+                nd_out = await execute_read_notification_dnd(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_nd: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": nd_out.ok,
+                    "executed": nd_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": nd_out.blocked_by_emergency_stop,
+                    "tier": nd_out.tier,
+                    "rule_id": nd_out.rule_id,
+                    "message": nd_out.reason,
+                    "notification_dnd_result": nd_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_notification_dnd_{nd_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_nd)
+                if not nd_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = "gatekeeper" if nd_out.status == "denied" else "read_notification_dnd"
+                    failed_tier = nd_out.tier
+                    failed_rule_id = nd_out.rule_id
+                    top_status = nd_out.status
+                    top_error_code = nd_out.error_code
+                    top_reason = nd_out.reason
+                    if nd_out.blocked_by_emergency_stop or nd_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
             if isinstance(act, FillFormSpec):
                 dispatched_count += 1
 
@@ -7768,8 +7835,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 59 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 60 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
