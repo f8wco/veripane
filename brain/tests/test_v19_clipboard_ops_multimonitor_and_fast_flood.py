@@ -224,7 +224,55 @@ def test_clipboard_ops_secret_redaction_tier3_and_copy_restore() -> None:
     assert r_cp_sec.restored_previous is True
     assert clip_store["text"] == "sentinel-before"
 
-    # 6. E-Stop blocks all clipboard ops
+    # 6. Terminal foreground (`powershell.exe`): safe clipboard `write` is NOT falsely blocked by `terminal_input`,
+    # dangerous shell payloads still trigger Tier-2 confirmation, and Tier-3 `1password.exe` stays hard-denied!
+    fg_ps = ForegroundWindowInfo(hwnd=55, pid=66, process_name="powershell.exe", window_title="Windows PowerShell")
+    r_ps_write = asyncio.run(
+        execute_clipboard_ops(
+            parse_clipboard_ops_spec({"kind": "clipboard_ops", "op": "write", "text": "sentinel-before"}),
+            ipc=None,
+            foreground=fg_ps,
+            gatekeeper=gk,
+            session_id="",
+            is_live=True,
+            is_emergency_stopped=lambda: False,
+            write_fn=_write,
+        )
+    )
+    assert r_ps_write.ok is True
+
+    r_danger_write = asyncio.run(
+        execute_clipboard_ops(
+            parse_clipboard_ops_spec({"kind": "clipboard_ops", "op": "write", "text": "rm -rf /important"}),
+            ipc=None,
+            foreground=fg_ok,
+            gatekeeper=gk,
+            session_id="",
+            is_live=True,
+            is_emergency_stopped=lambda: False,
+            write_fn=_write,
+        )
+    )
+    assert r_danger_write.ok is False
+    assert r_danger_write.status == "confirmation_required"
+
+    r_t3_write = asyncio.run(
+        execute_clipboard_ops(
+            parse_clipboard_ops_spec({"kind": "clipboard_ops", "op": "write", "text": "blocked"}),
+            ipc=None,
+            foreground=fg_t3,
+            gatekeeper=gk,
+            session_id="",
+            is_live=True,
+            is_emergency_stopped=lambda: False,
+            write_fn=_write,
+        )
+    )
+    assert r_t3_write.ok is False
+    assert r_t3_write.status == "denied"
+    assert r_t3_write.tier == AuthTier.TIER_3_NEVER_TOUCH.value
+
+    # 7. E-Stop blocks all clipboard ops
     r_es = asyncio.run(
         execute_clipboard_ops(
             parse_clipboard_ops_spec({"kind": "clipboard_ops", "op": "clear"}),

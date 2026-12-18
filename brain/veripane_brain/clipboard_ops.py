@@ -246,12 +246,28 @@ async def execute_clipboard_ops(
         )
 
     # Mutating / active-window operations: write, clear, copy_selection
-    probe_action = (
-        TypeTextAction(text=spec.text)
-        if spec.op == "write"
-        else (HotkeyAction(keys=["ctrl", "c"]) if spec.op == "copy_selection" else ClickAction(x=500, y=500))
-    )
-    decision = gatekeeper.evaluate(action=probe_action, foreground=fg, session_id=session_id)
+    # - `copy_selection` injects Ctrl+C into the foreground window (in terminals Ctrl+C is SIGINT!),
+    #   so it undergoes full foreground Gatekeeper checks (including Tier-2 terminal_input).
+    # - `write` / `clear` only touch the Windows clipboard without sending keystrokes to the
+    #   foreground window: always enforce Tier-3 foreground hard-deny (password managers / UAC /
+    #   banking / VeriPane HUD) and Tier-1 session/One-Time Auth checks, without falsely tripping
+    #   `terminal_input` merely because a terminal window happens to be focused.
+    if spec.op == "copy_selection":
+        decision = gatekeeper.evaluate(
+            action=HotkeyAction(keys=["ctrl", "c"]), foreground=fg, session_id=session_id
+        )
+    else:
+        fg_dec = gatekeeper.evaluate(action=ClickAction(x=500, y=500), foreground=fg, session_id=session_id)
+        if fg_dec.tier == AuthTier.TIER_3_NEVER_TOUCH:
+            decision = fg_dec
+        elif spec.op == "write":
+            decision = gatekeeper.evaluate(
+                action=TypeTextAction(text=spec.text), foreground=None, session_id=session_id
+            )
+        else:
+            decision = gatekeeper.evaluate(
+                action=ClickAction(x=500, y=500), foreground=None, session_id=session_id
+            )
     if decision.verdict != GateVerdict.ALLOW:
         is_confirm = decision.verdict == GateVerdict.REQUIRE_CONFIRMATION
         return ClipboardOpsOutcome(
