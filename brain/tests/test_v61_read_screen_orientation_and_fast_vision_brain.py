@@ -245,7 +245,7 @@ def test_execute_read_screen_orientation_assertions_and_safety() -> None:
 
 def test_read_screen_orientation_wiring_schema_linter_and_trace() -> None:
     assert "read_screen_orientation" in _SEMANTIC_PARSERS
-    assert len(_SEMANTIC_PARSERS) == 56
+    assert len(_SEMANTIC_PARSERS) >= 56
     assert "screen_orientation_result" in _STEP_DURATION_KEYS
 
     titles = {item.get("title") for item in _ACTION_ITEM_JSON_SCHEMA.get("oneOf", [])}

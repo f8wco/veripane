@@ -62,6 +62,7 @@ from veripane_brain.control_state import (
     parse_read_tooltip_spec,
     parse_read_tray_icons_spec,
     parse_read_window_state_spec,
+    parse_read_window_zorder_spec,
 )
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -148,6 +149,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_system_locale": parse_read_system_locale_spec,
     "read_input_devices": parse_read_input_devices_spec,
     "read_screen_orientation": parse_read_screen_orientation_spec,
+    "read_window_zorder": parse_read_window_zorder_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,

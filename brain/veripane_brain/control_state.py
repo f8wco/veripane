@@ -31,7 +31,7 @@ from typing import Any, Callable
 from veripane_brain.auth import AuthTier
 from veripane_brain.clipboard_ops import contains_sensitive_secret
 from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
-from veripane_brain.protocol import ClickAction, UiaElementInfo
+from veripane_brain.protocol import ClickAction, ForegroundWindowInfo, UiaElementInfo
 from veripane_brain.text_grounding import VALID_MATCH_MODES
 
 _VALID_TOGGLE_EXPECT = frozenset({"on", "off", "indeterminate"})
@@ -8459,6 +8459,554 @@ async def execute_read_screen_orientation(
         reason=(
             f"read_screen_orientation: {mon_cnt} monitor(s), primary={pri_w}x{pri_h}@{pri_hz}Hz "
             f"{pri_orient}({pri_deg}deg, {pri_bpp}bpp), remote={is_remote} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 57th Zero-Coordinate Semantic Primitive: `read_window_zorder`
+# ---------------------------------------------------------------------------
+
+
+def _zorder_rect_union_area(rects: list[tuple[int, int, int, int]]) -> int:
+    """Exact 2D union area of clipped axis-aligned rectangles `(x1, y1, x2, y2)` via vertical sweep."""
+    if not rects:
+        return 0
+    if len(rects) == 1:
+        x1, y1, x2, y2 = rects[0]
+        return max(0, x2 - x1) * max(0, y2 - y1)
+    xs = sorted({x for r in rects for x in (r[0], r[2])})
+    total = 0
+    for i in range(len(xs) - 1):
+        xa = xs[i]
+        xb = xs[i + 1]
+        dx = xb - xa
+        if dx <= 0:
+            continue
+        ys = [(r[1], r[3]) for r in rects if r[0] <= xa and r[2] >= xb and r[3] > r[1]]
+        if not ys:
+            continue
+        ys.sort()
+        cur_s, cur_e = ys[0]
+        covered_y = 0
+        for s, e in ys[1:]:
+            if s <= cur_e:
+                if e > cur_e:
+                    cur_e = e
+            else:
+                covered_y += cur_e - cur_s
+                cur_s, cur_e = s, e
+        covered_y += cur_e - cur_s
+        total += dx * covered_y
+    return total
+
+
+def _proc_stem_eq(have: str, want: str) -> bool:
+    h = have.strip().lower()
+    w = want.strip().lower()
+    if not h or not w:
+        return False
+    if h == w:
+        return True
+    hs = h[:-4] if h.endswith(".exe") else h
+    ws = w[:-4] if w.endswith(".exe") else w
+    return hs == ws
+
+
+@dataclass(frozen=True)
+class ReadWindowZOrderSpec:
+    target_process: str = ""
+    target_title: str = ""
+    at_x: int | None = None
+    at_y: int | None = None
+    max_windows: int = 25
+    expect_target_unoccluded: bool | None = None
+    expect_max_occluded_ratio: float | None = None
+    expect_target_is_top: bool | None = None
+    expect_point_process: str = ""
+    expect_max_topmost_count: int | None = None
+
+
+@dataclass
+class ReadWindowZOrderOutcome:
+    ok: bool
+    status: str  # "ok" | "target_not_found" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    window_count: int = 0
+    topmost_count: int = 0
+    foreground_hwnd: int = 0
+    target_hwnd: int = 0
+    target_process: str = ""
+    target_title: str = ""
+    target_z_index: int = -1
+    target_is_topmost: bool = False
+    target_occluded: bool = False
+    target_occluded_by_topmost: bool = False
+    target_occluded_ratio: float = 0.0
+    occluding_windows: list[dict[str, Any]] = field(default_factory=list)
+    window_at_point: dict[str, Any] | None = None
+    windows: list[dict[str, Any]] = field(default_factory=list)
+    redacted_window_count: int = 0
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "window_count": self.window_count,
+            "topmost_count": self.topmost_count,
+            "foreground_hwnd": self.foreground_hwnd,
+            "target_hwnd": self.target_hwnd,
+            "target_process": self.target_process,
+            "target_title": self.target_title,
+            "target_z_index": self.target_z_index,
+            "target_is_topmost": self.target_is_topmost,
+            "target_occluded": self.target_occluded,
+            "target_occluded_by_topmost": self.target_occluded_by_topmost,
+            "target_occluded_ratio": self.target_occluded_ratio,
+            "occluding_windows": self.occluding_windows,
+            "window_at_point": self.window_at_point,
+            "windows": self.windows,
+            "redacted_window_count": self.redacted_window_count,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+def parse_read_window_zorder_spec(
+    raw: dict[str, Any], *, index: int = 0
+) -> ReadWindowZOrderSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': expected object")
+
+    allowed = {
+        "kind",
+        "target_process",
+        "target_title",
+        "at_x",
+        "at_y",
+        "max_windows",
+        "expect_target_unoccluded",
+        "expect_max_occluded_ratio",
+        "expect_target_is_top",
+        "expect_point_process",
+        "expect_max_topmost_count",
+    }
+    extra = sorted(set(raw.keys()) - allowed)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _opt_str(key: str) -> str:
+        v = raw.get(key, "")
+        if v is None:
+            return ""
+        if not isinstance(v, str):
+            raise ValueError(f"Validation failed at '{prefix}.{key}': string required")
+        return v.strip()
+
+    t_proc = _opt_str("target_process")
+    t_title = _opt_str("target_title")
+    exp_pt_proc = _opt_str("expect_point_process")
+
+    def _opt_int(key: str, lo: int, hi: int) -> int | None:
+        v = raw.get(key)
+        if v is None:
+            return None
+        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
+        return int(v)
+
+    at_x = _opt_int("at_x", 0, 1000)
+    at_y = _opt_int("at_y", 0, 1000)
+    if (at_x is None) != (at_y is None):
+        raise ValueError(f"Validation failed at '{prefix}': 'at_x' and 'at_y' must be specified together")
+    if exp_pt_proc and at_x is None:
+        raise ValueError(
+            f"Validation failed at '{prefix}.expect_point_process': requires 'at_x' and 'at_y'"
+        )
+
+    max_w_raw = raw.get("max_windows", 25)
+    if not isinstance(max_w_raw, int) or isinstance(max_w_raw, bool) or max_w_raw < 1 or max_w_raw > 80:
+        raise ValueError(f"Validation failed at '{prefix}.max_windows': integer in [1, 80] required")
+
+    max_tm = _opt_int("expect_max_topmost_count", 0, 100)
+
+    exp_unocc = raw.get("expect_target_unoccluded")
+    if exp_unocc is not None and not isinstance(exp_unocc, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_target_unoccluded': boolean required")
+
+    exp_top = raw.get("expect_target_is_top")
+    if exp_top is not None and not isinstance(exp_top, bool):
+        raise ValueError(f"Validation failed at '{prefix}.expect_target_is_top': boolean required")
+
+    exp_max_ratio_raw = raw.get("expect_max_occluded_ratio")
+    exp_max_ratio: float | None = None
+    if exp_max_ratio_raw is not None:
+        if (
+            isinstance(exp_max_ratio_raw, bool)
+            or not isinstance(exp_max_ratio_raw, (int, float))
+            or float(exp_max_ratio_raw) < 0.0
+            or float(exp_max_ratio_raw) > 1.0
+        ):
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_max_occluded_ratio': number in [0.0, 1.0] required"
+            )
+        exp_max_ratio = float(exp_max_ratio_raw)
+
+    return ReadWindowZOrderSpec(
+        target_process=t_proc,
+        target_title=t_title,
+        at_x=at_x,
+        at_y=at_y,
+        max_windows=int(max_w_raw),
+        expect_target_unoccluded=exp_unocc,
+        expect_max_occluded_ratio=exp_max_ratio,
+        expect_target_is_top=exp_top,
+        expect_point_process=exp_pt_proc,
+        expect_max_topmost_count=max_tm,
+    )
+
+
+def _default_native_window_zorder(max_windows: int = 40) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_window_zorder
+
+        return read_win32_window_zorder(max_windows=max_windows)
+    except Exception:
+        return None
+
+
+async def execute_read_window_zorder(
+    spec: ReadWindowZOrderSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_window_zorder_fn: Callable[[int], dict[str, Any] | None] | None = None,
+) -> ReadWindowZOrderOutcome:
+    """Zero-screenshot true Z-order stack, exact occlusion ratio, and point-ownership sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowZOrderOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_window_zorder: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+    dummy_click = ClickAction(x=500, y=500)
+
+    # Hard-block Tier-3 foreground windows BEFORE walking the OS Z-order stack!
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=dummy_click,
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowZOrderOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_window_zorder blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_window_zorder_fn
+        if native_window_zorder_fn is not None
+        else _default_native_window_zorder
+    )
+    fetch_cap = min(80, max(spec.max_windows + 15, 40))
+    raw = await asyncio.to_thread(reader, fetch_cap)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowZOrderOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="window_zorder_unavailable",
+            reason=f"read_window_zorder: Windows Z-order enumeration unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    fg_hwnd = int(raw.get("foreground_hwnd") or (fg.hwnd if fg is not None else 0))
+    mon_w = max(1, int(raw.get("primary_width_px") or 1920))
+    mon_h = max(1, int(raw.get("primary_height_px") or 1080))
+    raw_wins = raw.get("windows") or []
+
+    # Sanitize & Tier-3 redact EVERY window in the Z-order stack (preserving exact geometry for occlusion!)
+    sanitized: list[dict[str, Any]] = []
+    redacted_cnt = 0
+    for idx_w, w in enumerate(raw_wins):
+        if not isinstance(w, dict):
+            continue
+        whwnd = int(w.get("hwnd") or 0)
+        wpid = int(w.get("pid") or 0)
+        wproc = str(w.get("process_name") or "").strip()
+        wtitle_raw = str(w.get("window_title") or "").strip()
+        wfg_shim = ForegroundWindowInfo(hwnd=whwnd, pid=wpid, process_name=wproc, window_title=wtitle_raw)
+        w_dec = gatekeeper._check_never_touch(
+            action=dummy_click,
+            foreground=wfg_shim,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        is_t3 = bool(w_dec is not None and w_dec.verdict == GateVerdict.DENY)
+        pub_title = "[REDACTED_TIER3]" if is_t3 else wtitle_raw[:160]
+        if is_t3:
+            redacted_cnt += 1
+        r_px = w.get("rect_px") or [0, 0, 0, 0]
+        if len(r_px) != 4:
+            r_px = [0, 0, 0, 0]
+        rx1, ry1, rx2, ry2 = int(r_px[0]), int(r_px[1]), int(r_px[2]), int(r_px[3])
+        b_norm = w.get("bbox_norm")
+        if not b_norm or len(b_norm) != 4:
+            b_norm = [
+                max(0, min(1000, int(round(rx1 * 1000.0 / mon_w)))),
+                max(0, min(1000, int(round(ry1 * 1000.0 / mon_h)))),
+                max(0, min(1000, int(round(rx2 * 1000.0 / mon_w)))),
+                max(0, min(1000, int(round(ry2 * 1000.0 / mon_h)))),
+            ]
+        sanitized.append(
+            {
+                "z_index": idx_w,
+                "hwnd": whwnd,
+                "pid": wpid,
+                "process_name": wproc,
+                "window_title": pub_title,
+                "is_foreground": bool(w.get("is_foreground", whwnd == fg_hwnd and fg_hwnd != 0)),
+                "is_topmost": bool(w.get("is_topmost", False)),
+                "blocked_tier3": is_t3,
+                "rect_px": [rx1, ry1, rx2, ry2],
+                "bbox_norm": [int(b_norm[0]), int(b_norm[1]), int(b_norm[2]), int(b_norm[3])],
+            }
+        )
+
+    topmost_cnt = sum(1 for w in sanitized if w["is_topmost"])
+
+    # Locate target window (explicit filter OR foreground window)
+    explicit_target = bool(spec.target_process or spec.target_title)
+    target_entry: dict[str, Any] | None = None
+    if explicit_target:
+        t_title_low = spec.target_title.lower()
+        for w in sanitized:
+            if spec.target_process and not _proc_stem_eq(w["process_name"], spec.target_process):
+                continue
+            if t_title_low:
+                if w["blocked_tier3"] or t_title_low not in w["window_title"].lower():
+                    continue
+            target_entry = w
+            break
+    else:
+        for w in sanitized:
+            if w["is_foreground"] or (fg_hwnd and w["hwnd"] == fg_hwnd):
+                target_entry = w
+                break
+        if target_entry is None and sanitized:
+            target_entry = sanitized[0]
+
+    # Point-ownership hit-test at normalized (at_x, at_y)
+    win_at_pt: dict[str, Any] | None = None
+    if spec.at_x is not None and spec.at_y is not None:
+        px_pt = int(round((spec.at_x / 1000.0) * mon_w))
+        py_pt = int(round((spec.at_y / 1000.0) * mon_h))
+        for w in sanitized:
+            rx1, ry1, rx2, ry2 = w["rect_px"]
+            if rx1 <= px_pt < rx2 and ry1 <= py_pt < ry2:
+                win_at_pt = {
+                    "z_index": w["z_index"],
+                    "hwnd": w["hwnd"],
+                    "process_name": w["process_name"],
+                    "window_title": w["window_title"],
+                    "is_topmost": w["is_topmost"],
+                    "blocked_tier3": w["blocked_tier3"],
+                    "bbox_norm": w["bbox_norm"],
+                }
+                break
+
+    # Exact 2D rectangle-union occlusion ratio against all windows strictly above target_entry in Z-order
+    occluders: list[dict[str, Any]] = []
+    occluded_ratio = 0.0
+    occluded_by_topmost = False
+    if target_entry is not None:
+        tx1, ty1, tx2, ty2 = target_entry["rect_px"]
+        t_area = max(0, tx2 - tx1) * max(0, ty2 - ty1)
+        t_z = int(target_entry["z_index"])
+        clipped: list[tuple[int, int, int, int]] = []
+        if t_area > 0:
+            for w in sanitized[:t_z]:
+                wx1, wy1, wx2, wy2 = w["rect_px"]
+                ix1 = tx1 if tx1 > wx1 else wx1
+                iy1 = ty1 if ty1 > wy1 else wy1
+                ix2 = tx2 if tx2 < wx2 else wx2
+                iy2 = ty2 if ty2 < wy2 else wy2
+                if ix2 > ix1 and iy2 > iy1:
+                    clipped.append((ix1, iy1, ix2, iy2))
+                    if w["is_topmost"]:
+                        occluded_by_topmost = True
+                    occluders.append(
+                        {
+                            "z_index": w["z_index"],
+                            "hwnd": w["hwnd"],
+                            "process_name": w["process_name"],
+                            "window_title": w["window_title"],
+                            "is_topmost": w["is_topmost"],
+                            "blocked_tier3": w["blocked_tier3"],
+                            "overlap_ratio": round(((ix2 - ix1) * (iy2 - iy1)) / t_area, 4),
+                        }
+                    )
+            if clipped:
+                occluded_ratio = round(min(1.0, _zorder_rect_union_area(clipped) / t_area), 4)
+
+    pub_windows = [
+        {
+            "z_index": w["z_index"],
+            "hwnd": w["hwnd"],
+            "pid": w["pid"],
+            "process_name": w["process_name"],
+            "window_title": w["window_title"],
+            "is_foreground": w["is_foreground"],
+            "is_topmost": w["is_topmost"],
+            "blocked_tier3": w["blocked_tier3"],
+            "bbox_norm": w["bbox_norm"],
+        }
+        for w in sanitized[: spec.max_windows]
+    ]
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "window_count": len(sanitized),
+        "topmost_count": topmost_cnt,
+        "foreground_hwnd": fg_hwnd,
+        "target_hwnd": int(target_entry["hwnd"]) if target_entry else 0,
+        "target_process": str(target_entry["process_name"]) if target_entry else "",
+        "target_title": str(target_entry["window_title"]) if target_entry else "",
+        "target_z_index": int(target_entry["z_index"]) if target_entry else -1,
+        "target_is_topmost": bool(target_entry["is_topmost"]) if target_entry else False,
+        "target_occluded": bool(len(occluders) > 0),
+        "target_occluded_by_topmost": occluded_by_topmost,
+        "target_occluded_ratio": occluded_ratio,
+        "occluding_windows": occluders,
+        "window_at_point": win_at_pt,
+        "windows": pub_windows,
+        "redacted_window_count": redacted_cnt,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if explicit_target and target_entry is None:
+        return ReadWindowZOrderOutcome(
+            ok=False,
+            status="target_not_found",
+            error_code="window_zorder_target_not_found",
+            reason=(
+                f"read_window_zorder: target window (process={spec.target_process!r}, "
+                f"title={spec.target_title!r}) not found in visible Z-stack ({len(sanitized)} windows, {elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_target_unoccluded is not None:
+        is_unocc = len(occluders) == 0
+        if is_unocc != spec.expect_target_unoccluded:
+            return ReadWindowZOrderOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="window_zorder_occlusion_mismatch",
+                reason=(
+                    f"read_window_zorder expected target_unoccluded={spec.expect_target_unoccluded}, "
+                    f"got unoccluded={is_unocc} (ratio={occluded_ratio}, occluders={len(occluders)}, {elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_max_occluded_ratio is not None and occluded_ratio > spec.expect_max_occluded_ratio:
+        return ReadWindowZOrderOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="window_zorder_occluded_ratio_exceeded",
+            reason=(
+                f"read_window_zorder expected occluded_ratio <= {spec.expect_max_occluded_ratio}, "
+                f"got {occluded_ratio} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_target_is_top is not None:
+        is_top = bool(target_entry is not None and int(target_entry["z_index"]) == 0)
+        if is_top != spec.expect_target_is_top:
+            return ReadWindowZOrderOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="window_zorder_top_mismatch",
+                reason=(
+                    f"read_window_zorder expected target_is_top={spec.expect_target_is_top}, "
+                    f"got z_index={common['target_z_index']} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_point_process:
+        pt_proc = str(win_at_pt["process_name"]) if win_at_pt else ""
+        if not _proc_stem_eq(pt_proc, spec.expect_point_process):
+            return ReadWindowZOrderOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="window_zorder_point_process_mismatch",
+                reason=(
+                    f"read_window_zorder expected window_at_point({spec.at_x},{spec.at_y}) process "
+                    f"{spec.expect_point_process!r}, got {pt_proc!r} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_max_topmost_count is not None and topmost_cnt > spec.expect_max_topmost_count:
+        return ReadWindowZOrderOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="window_zorder_topmost_exceeded",
+            reason=(
+                f"read_window_zorder expected topmost_count <= {spec.expect_max_topmost_count}, "
+                f"got {topmost_cnt} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadWindowZOrderOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_window_zorder: {len(sanitized)} visible window(s), topmost={topmost_cnt}, "
+            f"target={common['target_process']!r}@z={common['target_z_index']} "
+            f"occluded={occluded_ratio:.2%} in {elapsed:.2f} ms"
         ),
         **common,
     )

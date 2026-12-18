@@ -10358,3 +10358,234 @@ def read_win32_screen_orientation(*, max_monitors: int = 16) -> dict[str, Any] |
     except Exception as exc:
         logger.debug("read_win32_screen_orientation failed: %s", exc)
         return None
+
+
+_ZORDER_INTERNAL_TITLES = (
+    "veripane overlay",
+    "veripane 本地急停控制条",
+    "veripane 本地安全授权确认",
+)
+
+
+def _rect_union_area(rects: list[tuple[int, int, int, int]]) -> int:
+    """Computes exact 2D union area of axis-aligned rectangles `(x1, y1, x2, y2)` via vertical sweep."""
+    if not rects:
+        return 0
+    if len(rects) == 1:
+        x1, y1, x2, y2 = rects[0]
+        return max(0, x2 - x1) * max(0, y2 - y1)
+    xs = sorted({x for r in rects for x in (r[0], r[2])})
+    total = 0
+    for i in range(len(xs) - 1):
+        xa = xs[i]
+        xb = xs[i + 1]
+        dx = xb - xa
+        if dx <= 0:
+            continue
+        ys = [(r[1], r[3]) for r in rects if r[0] <= xa and r[2] >= xb and r[3] > r[1]]
+        if not ys:
+            continue
+        ys.sort()
+        cur_s, cur_e = ys[0]
+        covered_y = 0
+        for s, e in ys[1:]:
+            if s <= cur_e:
+                if e > cur_e:
+                    cur_e = e
+            else:
+                covered_y += cur_e - cur_s
+                cur_s, cur_e = s, e
+        covered_y += cur_e - cur_s
+        total += dx * covered_y
+    return total
+
+
+def read_win32_window_zorder(*, max_windows: int = 40) -> dict[str, Any] | None:
+    """Zero-screenshot true top-to-bottom Windows Z-order stack & exact geometry inspector.
+
+    Uses only Microsoft-signed `user32.dll` (`GetTopWindow` + `GetWindow(GW_HWNDNEXT)` +
+    `IsWindowVisible` + `IsIconic` + `GetWindowLongW` + `GetWindowRect` + `GetWindowThreadProcessId`),
+    `dwmapi.dll` (`DwmGetWindowAttribute` for cloaking & shadow-free bounds), and `kernel32.dll`
+    (`OpenProcess` + `QueryFullProcessImageNameW`). Never sends input or moves the cursor.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        try:
+            dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+            dwm.DwmGetWindowAttribute.argtypes = [
+                wintypes.HWND,
+                wintypes.DWORD,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+            ]
+            dwm.DwmGetWindowAttribute.restype = ctypes.c_long
+        except Exception:
+            dwm = None
+
+        u32.GetForegroundWindow.argtypes = []
+        u32.GetForegroundWindow.restype = wintypes.HWND
+        u32.GetTopWindow.argtypes = [wintypes.HWND]
+        u32.GetTopWindow.restype = wintypes.HWND
+        u32.GetWindow.argtypes = [wintypes.HWND, wintypes.UINT]
+        u32.GetWindow.restype = wintypes.HWND
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.IsIconic.argtypes = [wintypes.HWND]
+        u32.IsIconic.restype = wintypes.BOOL
+        u32.GetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int]
+        u32.GetWindowLongW.restype = ctypes.c_long
+        u32.GetWindowTextLengthW.argtypes = [wintypes.HWND]
+        u32.GetWindowTextLengthW.restype = ctypes.c_int
+        u32.GetWindowTextW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetWindowTextW.restype = ctypes.c_int
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+
+        k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        k32.OpenProcess.restype = wintypes.HANDLE
+        k32.QueryFullProcessImageNameW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        fg_hwnd = int(u32.GetForegroundWindow() or 0)
+        mon_w = max(1, int(u32.GetSystemMetrics(0)))  # SM_CXSCREEN
+        mon_h = max(1, int(u32.GetSystemMetrics(1)))  # SM_CYSCREEN
+
+        limit = max(1, min(120, int(max_windows)))
+        windows: list[dict[str, Any]] = []
+        pid_cache: dict[int, str] = {}
+        seen_hwnds: set[int] = set()
+        tbuf = ctypes.create_unicode_buffer(256)
+        pbuf = ctypes.create_unicode_buffer(512)
+        rc = wintypes.RECT()
+        cloaked_val = wintypes.DWORD(0)
+        pid_out = wintypes.DWORD(0)
+
+        hwnd = u32.GetTopWindow(None)
+        steps = 0
+        while hwnd and steps < 4096 and len(windows) < limit:
+            steps += 1
+            h_int = int(hwnd)
+            if h_int in seen_hwnds:
+                break
+            seen_hwnds.add(h_int)
+
+            next_hwnd = u32.GetWindow(hwnd, 2)  # GW_HWNDNEXT
+
+            if not u32.IsWindowVisible(hwnd) or u32.IsIconic(hwnd):
+                hwnd = next_hwnd
+                continue
+
+            ex_style = int(u32.GetWindowLongW(hwnd, -20))  # GWL_EXSTYLE
+            is_topmost = bool(ex_style & 0x00000008)  # WS_EX_TOPMOST
+            is_tool = bool(ex_style & 0x00000080) and not bool(ex_style & 0x00040000)
+            if is_tool and not is_topmost:
+                hwnd = next_hwnd
+                continue
+
+            tlen = int(u32.GetWindowTextLengthW(hwnd))
+            if tlen <= 0:
+                hwnd = next_hwnd
+                continue
+
+            if dwm is not None:
+                cloaked_val.value = 0
+                if dwm.DwmGetWindowAttribute(hwnd, 14, ctypes.byref(cloaked_val), 4) == 0 and cloaked_val.value != 0:
+                    hwnd = next_hwnd
+                    continue
+
+            got_rc = False
+            if dwm is not None:
+                if dwm.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(rc), ctypes.sizeof(rc)) == 0:
+                    got_rc = True
+            if not got_rc:
+                got_rc = bool(u32.GetWindowRect(hwnd, ctypes.byref(rc)))
+            if not got_rc:
+                hwnd = next_hwnd
+                continue
+
+            x1, y1, x2, y2 = int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)
+            rw, rh = x2 - x1, y2 - y1
+            if rw < 40 or rh < 30:
+                hwnd = next_hwnd
+                continue
+
+            if tlen < 255:
+                u32.GetWindowTextW(hwnd, tbuf, tlen + 1)
+                title = tbuf.value[:tlen].strip()
+            else:
+                big = ctypes.create_unicode_buffer(tlen + 2)
+                u32.GetWindowTextW(hwnd, big, tlen + 1)
+                title = big.value[:tlen].strip()
+            if not title:
+                hwnd = next_hwnd
+                continue
+            title_low = title.lower()
+            if any(tok in title_low for tok in _ZORDER_INTERNAL_TITLES):
+                hwnd = next_hwnd
+                continue
+
+            pid_out.value = 0
+            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_out))
+            pid_i = int(pid_out.value)
+            proc_name = pid_cache.get(pid_i)
+            if proc_name is None:
+                proc_name = ""
+                if pid_i:
+                    hproc = k32.OpenProcess(0x1000, False, pid_i)
+                    if hproc:
+                        try:
+                            psz = wintypes.DWORD(512)
+                            if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(psz)):
+                                full = pbuf.value[: psz.value]
+                                proc_name = full.replace("/", "\\").rsplit("\\", 1)[-1]
+                        finally:
+                            k32.CloseHandle(hproc)
+                pid_cache[pid_i] = proc_name
+
+            if proc_name.lower() in ("textinputhost.exe", "shellexperiencehost.exe"):
+                hwnd = next_hwnd
+                continue
+
+            bx1 = max(0, min(1000, int(round(x1 * 1000.0 / mon_w))))
+            by1 = max(0, min(1000, int(round(y1 * 1000.0 / mon_h))))
+            bx2 = max(0, min(1000, int(round(x2 * 1000.0 / mon_w))))
+            by2 = max(0, min(1000, int(round(y2 * 1000.0 / mon_h))))
+
+            windows.append(
+                {
+                    "z_index": len(windows),
+                    "hwnd": h_int,
+                    "pid": pid_i,
+                    "process_name": proc_name,
+                    "window_title": title[:160],
+                    "is_foreground": h_int == fg_hwnd,
+                    "is_topmost": is_topmost,
+                    "rect_px": [x1, y1, x2, y2],
+                    "bbox_norm": [bx1, by1, bx2, by2],
+                }
+            )
+            hwnd = next_hwnd
+
+        return {
+            "foreground_hwnd": fg_hwnd,
+            "primary_width_px": mon_w,
+            "primary_height_px": mon_h,
+            "windows": windows,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_window_zorder failed: %s", exc)
+        return None

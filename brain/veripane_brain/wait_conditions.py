@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import threading
 import time
 from dataclasses import dataclass, field
 from typing import Any, Callable
@@ -39,6 +40,71 @@ VALID_ASSERT_CONDITIONS = frozenset(
     }
 )
 VALID_MATCH_MODES = frozenset({"contains", "exact", "regex"})
+
+_WAIT_ALLOWED_KEYS = frozenset(
+    {
+        "kind",
+        "condition",
+        "value",
+        "match_mode",
+        "timeout_ms",
+        "poll_ms",
+        "stable_ms",
+        "min_change_ratio",
+        "max_change_ratio",
+        "negate",
+    }
+)
+_ASSERT_ALLOWED_KEYS = frozenset({"kind", "condition", "value", "match_mode", "negate", "message"})
+_U32_RGB_MASK = np.uint32(0x00FFFFFF)
+_WC_SCRATCH_PX = 65536
+_WC_TLS = threading.local()
+
+
+def _get_wc_scratch(n_px: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    bufs = getattr(_WC_TLS, "bufs", None)
+    if bufs is None or bufs[0].size < n_px:
+        cap = max(_WC_SCRATCH_PX, n_px)
+        bufs = (
+            np.empty(cap, dtype=np.uint32),
+            np.empty(cap, dtype=np.uint32),
+            np.empty(cap * 4, dtype=np.uint8),
+            np.empty(cap * 4, dtype=np.uint8),
+            np.empty(cap * 4, dtype=np.bool_),
+        )
+        _WC_TLS.bufs = bufs
+    return bufs
+_SAFE_ASCII_PROBE_RANK: dict[str, int] = {
+    ch: rank for rank, ch in enumerate("zqxjvbpfgwymucldrhsnoate")
+}
+
+
+def _pick_wait_probe(compact_lower: str) -> tuple[str, str]:
+    """Mathematically lossless zero-allocation prefilter probe `(p_lo, p_hi)` for `compact_lower`.
+
+    Only 'i' (from U+0130 'İ') and 'k' (from U+212A 'K') can arise from `.lower()` of non-ASCII chars;
+    all other 24 ASCII letters satisfy `(c in s.lower()) <=> (c in s or c.upper() in s)` and all CJK
+    ideographs / ASCII non-letters are strictly `.lower()`-invariant.
+    """
+    if not compact_lower:
+        return ("", "")
+    inv_char = ""
+    best_letter = ""
+    best_rank = 999
+    for ch in compact_lower:
+        o = ord(ch)
+        if ("\u4e00" <= ch <= "\u9fff") or (o < 128 and not (97 <= o <= 122)):
+            inv_char = ch
+        else:
+            r = _SAFE_ASCII_PROBE_RANK.get(ch)
+            if r is not None and r < best_rank:
+                best_rank = r
+                best_letter = ch
+    if inv_char:
+        return (inv_char, "")
+    if best_letter:
+        return (best_letter, best_letter.upper())
+    return ("", "")
 
 
 @dataclass(frozen=True)
@@ -87,20 +153,8 @@ def parse_wait_until_spec(raw: dict[str, Any], *, index: int = 0) -> WaitUntilSp
     if not isinstance(raw, dict):
         raise ValueError(f"Validation failed at '{prefix}': expected object")
 
-    allowed_keys = {
-        "kind",
-        "condition",
-        "value",
-        "match_mode",
-        "timeout_ms",
-        "poll_ms",
-        "stable_ms",
-        "min_change_ratio",
-        "max_change_ratio",
-        "negate",
-    }
-    extra = sorted(set(raw.keys()) - allowed_keys)
-    if extra:
+    if not (raw.keys() <= _WAIT_ALLOWED_KEYS):
+        extra = sorted(set(raw.keys()) - _WAIT_ALLOWED_KEYS)
         raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
 
     cond = raw.get("condition")
@@ -233,12 +287,61 @@ def _match_uia_elements(elements: list[UiaElementInfo], spec: WaitUntilSpec) -> 
         return None
 
     low_v = spec.value.strip().lower()
+    low_v_len = len(low_v)
     ct = low_v.replace(" ", "") if ("\t" not in low_v and "\n" not in low_v and "\r" not in low_v) else "".join(low_v.split())
     ct_len = len(ct)
     has_space_v = ct != low_v
+    p_lo, p_hi = _pick_wait_probe(ct) if ct_len else ("", "")
 
     if mode == "contains":
         do_compact = ct_len >= 4
+        min_len = ct_len if do_compact else low_v_len
+        if p_lo and not p_hi:
+            for el in elements:
+                nm = el.name
+                if nm and p_lo in nm and len(nm) >= min_len:
+                    low_c = nm.strip().lower()
+                    if low_c:
+                        if low_v in low_c:
+                            return nm
+                        if do_compact and len(low_c) >= ct_len and (has_space_v or " " in low_c):
+                            cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                            if ct in cc:
+                                return nm
+                aid = el.automation_id
+                if aid and p_lo in aid and len(aid) >= min_len:
+                    low_a = aid.strip().lower()
+                    if low_a:
+                        if low_v in low_a:
+                            return aid
+                        if do_compact and len(low_a) >= ct_len and (has_space_v or " " in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                return aid
+            return None
+        if p_lo:
+            for el in elements:
+                nm = el.name
+                if nm and (p_lo in nm or p_hi in nm) and len(nm) >= min_len:
+                    low_c = nm.strip().lower()
+                    if low_c:
+                        if low_v in low_c:
+                            return nm
+                        if do_compact and len(low_c) >= ct_len and (has_space_v or " " in low_c):
+                            cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                            if ct in cc:
+                                return nm
+                aid = el.automation_id
+                if aid and (p_lo in aid or p_hi in aid) and len(aid) >= min_len:
+                    low_a = aid.strip().lower()
+                    if low_a:
+                        if low_v in low_a:
+                            return aid
+                        if do_compact and len(low_a) >= ct_len and (has_space_v or " " in low_a):
+                            ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                            if ct in ca:
+                                return aid
+            return None
         for el in elements:
             nm = el.name
             if nm:
@@ -264,6 +367,49 @@ def _match_uia_elements(elements: list[UiaElementInfo], spec: WaitUntilSpec) -> 
 
     # mode == "exact"
     do_compact_ex = ct_len >= 2
+    min_len_ex = ct_len if do_compact_ex else low_v_len
+    if p_lo and not p_hi:
+        for el in elements:
+            nm = el.name
+            if nm and p_lo in nm and len(nm) >= min_len_ex:
+                low_c = nm.strip().lower()
+                if low_c == low_v:
+                    return nm
+                if do_compact_ex and len(low_c) >= ct_len and (has_space_v or " " in low_c):
+                    cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                    if cc == ct:
+                        return nm
+            aid = el.automation_id
+            if aid and p_lo in aid and len(aid) >= min_len_ex:
+                low_a = aid.strip().lower()
+                if low_a == low_v:
+                    return aid
+                if do_compact_ex and len(low_a) >= ct_len and (has_space_v or " " in low_a):
+                    ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                    if ca == ct:
+                        return aid
+        return None
+    if p_lo:
+        for el in elements:
+            nm = el.name
+            if nm and (p_lo in nm or p_hi in nm) and len(nm) >= min_len_ex:
+                low_c = nm.strip().lower()
+                if low_c == low_v:
+                    return nm
+                if do_compact_ex and len(low_c) >= ct_len and (has_space_v or " " in low_c):
+                    cc = low_c.replace(" ", "") if ("\t" not in low_c and "\n" not in low_c) else "".join(low_c.split())
+                    if cc == ct:
+                        return nm
+            aid = el.automation_id
+            if aid and (p_lo in aid or p_hi in aid) and len(aid) >= min_len_ex:
+                low_a = aid.strip().lower()
+                if low_a == low_v:
+                    return aid
+                if do_compact_ex and len(low_a) >= ct_len and (has_space_v or " " in low_a):
+                    ca = low_a.replace(" ", "") if ("\t" not in low_a and "\n" not in low_a) else "".join(low_a.split())
+                    if ca == ct:
+                        return aid
+        return None
     for el in elements:
         nm = el.name
         if nm:
@@ -299,41 +445,73 @@ def _diff_ratio_3ch(arr_a: np.ndarray, arr_b: np.ndarray, *, stride: int = 4, ch
         and (arr_a.ctypes.data & 3) == 0
         and (arr_b.ctypes.data & 3) == 0
     ):
-        # Single-instruction uint32 SIMD pixel inequality + contiguous 1D sparse byte extraction!
+        # Single-instruction uint32 SIMD inequality + L2-cache-resident TLS scratch AVX2 uint8 diff!
         au = arr_a.view(np.uint32)[::stride, ::stride, 0]
         bu = arr_b.view(np.uint32)[::stride, ::stride, 0]
-        neq = au != bu
-        neq_cnt = int(np.count_nonzero(neq))
-        if neq_cnt == 0:
-            return 0.0
         total = max(1, au.size)
-        if neq_cnt < (total // 3):
-            av = au[neq].view(np.uint8).reshape(-1, 4)
-            bv = bu[neq].view(np.uint8).reshape(-1, 4)
-        else:
-            av = np.ascontiguousarray(au).view(np.uint8).reshape(-1, 4)
-            bv = np.ascontiguousarray(bu).view(np.uint8).reshape(-1, 4)
-        a0, a1, a2 = av[:, 0], av[:, 1], av[:, 2]
-        b0, b1, b2 = bv[:, 0], bv[:, 1], bv[:, 2]
-        changed = (
-            ((np.maximum(a0, b0) - np.minimum(a0, b0)) > channel_tol)
-            | ((np.maximum(a1, b1) - np.minimum(a1, b1)) > channel_tol)
-            | ((np.maximum(a2, b2) - np.minimum(a2, b2)) > channel_tol)
+        sh, sw = au.shape
+        t_au, t_bu, t_hi, t_lo, t_gt = _get_wc_scratch(total)
+        # Exact 3-point density hint (zero approximation: both branches compute exact diff over all pixels!)
+        q1h, q2h, q3h = sh >> 2, sh >> 1, (sh * 3) >> 2
+        q1w, q2w, q3w = sw >> 2, sw >> 1, (sw * 3) >> 2
+        dense_hint = (
+            (au[q2h, q2w] != bu[q2h, q2w])
+            and ((au[q1h, q1w] != bu[q1h, q1w]) or (au[q3h, q3w] != bu[q3h, q3w]))
         )
-        return float(np.count_nonzero(changed) / total)
+        if dense_hint:
+            au_c = t_au[:total].reshape(sh, sw)
+            bu_c = t_bu[:total].reshape(sh, sw)
+            np.copyto(au_c, au)
+            np.copyto(bu_c, bu)
+            m = total * 4
+            av = au_c.view(np.uint8).ravel()
+            bv = bu_c.view(np.uint8).ravel()
+        else:
+            neq = au != bu
+            neq_cnt = int(np.count_nonzero(neq))
+            if neq_cnt == 0:
+                return 0.0
+            if neq_cnt < (total // 3):
+                av = au[neq].view(np.uint8)
+                bv = bu[neq].view(np.uint8)
+                m = av.size
+            else:
+                au_c = t_au[:total].reshape(sh, sw)
+                bu_c = t_bu[:total].reshape(sh, sw)
+                np.copyto(au_c, au)
+                np.copyto(bu_c, bu)
+                m = total * 4
+                av = au_c.view(np.uint8).ravel()
+                bv = bu_c.view(np.uint8).ravel()
+        hi = t_hi[:m]
+        lo = t_lo[:m]
+        gt = t_gt[:m]
+        np.maximum(av, bv, out=hi)
+        np.minimum(av, bv, out=lo)
+        hi -= lo
+        np.greater(hi, channel_tol, out=gt)
+        gt32 = gt.view(np.uint32)
+        gt32 &= _U32_RGB_MASK
+        return float(np.count_nonzero(gt32) / total)
 
     sub_a = arr_a[::stride, ::stride, :3]
     sub_b = arr_b[::stride, ::stride, :3]
-    if np.array_equal(sub_a, sub_b):
+    mh, mw = sub_a.shape[0] >> 1, sub_a.shape[1] >> 1
+    if (
+        sub_a[mh, mw, 0] == sub_b[mh, mw, 0]
+        and sub_a[0, 0, 0] == sub_b[0, 0, 0]
+        and np.array_equal(sub_a, sub_b)
+    ):
         return 0.0
-    a0, a1, a2 = sub_a[:, :, 0], sub_a[:, :, 1], sub_a[:, :, 2]
-    b0, b1, b2 = sub_b[:, :, 0], sub_b[:, :, 1], sub_b[:, :, 2]
-    changed = (
-        ((np.maximum(a0, b0) - np.minimum(a0, b0)) > channel_tol)
-        | ((np.maximum(a1, b1) - np.minimum(a1, b1)) > channel_tol)
-        | ((np.maximum(a2, b2) - np.minimum(a2, b2)) > channel_tol)
+    a_c = np.ascontiguousarray(sub_a)
+    b_c = np.ascontiguousarray(sub_b)
+    hi = np.maximum(a_c, b_c)
+    hi -= np.minimum(a_c, b_c)
+    dm = hi > channel_tol
+    return float(
+        np.count_nonzero(dm[:, :, 0] | dm[:, :, 1] | dm[:, :, 2])
+        / max(1, dm.shape[0] * dm.shape[1])
     )
-    return float(np.count_nonzero(changed) / max(1, changed.size))
 
 
 def compute_frame_diff_ratio_b64(
@@ -595,9 +773,8 @@ def parse_assert_screen_spec(raw: dict[str, Any], *, index: int = 0) -> AssertSc
     if not isinstance(raw, dict):
         raise ValueError(f"Validation failed at '{prefix}': expected object")
 
-    allowed_keys = {"kind", "condition", "value", "match_mode", "negate", "message"}
-    extra = sorted(set(raw.keys()) - allowed_keys)
-    if extra:
+    if not (raw.keys() <= _ASSERT_ALLOWED_KEYS):
+        extra = sorted(set(raw.keys()) - _ASSERT_ALLOWED_KEYS)
         raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
 
     cond = raw.get("condition")
