@@ -162,7 +162,7 @@ def _new_menu_bar_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class MenuBarOutcome:
     ok: bool
     status: str  # "invoked" | "opened" | "dry_run" | "menu_bar_not_found" | "menu_item_not_found" | "menu_item_disabled" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"

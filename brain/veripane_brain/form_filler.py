@@ -139,7 +139,7 @@ def _new_fill_form_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class FillFormOutcome:
     ok: bool
     status: str  # "filled" | "dry_run" | "partial_failure" | "field_failed" | "submit_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"

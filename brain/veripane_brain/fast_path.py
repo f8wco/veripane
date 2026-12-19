@@ -41,7 +41,7 @@ from veripane_brain.vision_brain import LocalVisualGroundingAdapter
 logger = logging.getLogger(__name__)
 
 
-@dataclass
+@dataclass(slots=True)
 class SubTaskOutcome:
     kind: str
     goal: str

@@ -164,7 +164,7 @@ def _new_file_dialog_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class FileDialogOutcome:
     ok: bool
     status: str  # "saved" | "opened" | "dry_run" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "file_not_found" | "parent_dir_not_found" | "file_exists" | "dialog_not_found" | "verify_failed"

@@ -85,7 +85,7 @@ def _new_set_slider_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class SetSliderOutcome:
     ok: bool
     status: str  # "set" | "already_at_value" | "dry_run" | "slider_not_found" | "slider_read_only" | "out_of_range" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"

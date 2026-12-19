@@ -160,7 +160,7 @@ def _new_wait_until_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class WaitUntilOutcome:
     matched: bool
     condition: str
@@ -834,7 +834,7 @@ def _new_assert_screen_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class AssertScreenOutcome:
     passed: bool
     condition: str

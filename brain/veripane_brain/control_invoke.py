@@ -100,7 +100,7 @@ def _new_invoke_control_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class InvokeControlOutcome:
     ok: bool
     status: str  # "invoked" | "invoked_via_click" | "dry_run" | "not_found" | "control_disabled" | "pattern_unsupported" | "invoke_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
@@ -606,7 +606,7 @@ def _new_focus_control_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class FocusControlOutcome:
     ok: bool
     status: str  # "focused" | "already_focused" | "focused_via_click" | "dry_run" | "not_found" | "control_disabled" | "not_focusable" | "focus_not_verified" | "focus_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
@@ -1164,7 +1164,7 @@ def _new_set_value_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class SetValueOutcome:
     ok: bool
     status: str  # "set" | "already_at_value" | "dry_run" | "not_found" | "control_disabled" | "control_read_only" | "pattern_unsupported" | "value_mismatch" | "set_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
@@ -1675,7 +1675,7 @@ def _new_scroll_control_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ScrollControlOutcome:
     ok: bool
     status: str  # "scrolled" | "scrolled_into_view" | "already_at_position" | "already_in_view" | "dry_run" | "not_found" | "control_disabled" | "not_scrollable" | "pattern_unsupported" | "scroll_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
@@ -2210,7 +2210,7 @@ def _new_select_list_item_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class SelectListItemOutcome:
     ok: bool
     status: str  # "selected" | "added_to_selection" | "removed_from_selection" | "already_selected" | "already_unselected" | "dry_run" | "not_found" | "control_disabled" | "pattern_unsupported" | "selection_not_verified" | "select_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"

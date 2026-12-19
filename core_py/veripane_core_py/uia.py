@@ -17369,5 +17369,188 @@ def read_win32_windows_tls_and_proxy_posture() -> dict[str, Any] | None:
         return None
 
 
+_TPM_TBS_LOCK = threading.Lock()
+_TPM_TBS_FN: Any = None
+_TPM_TBS_TLS = threading.local()
+
+_TPM_VERSION_MAP: dict[int, str] = {
+    0: "none",
+    1: "1.2",
+    2: "2.0",
+}
+
+_TPM_IFTYPE_MAP: dict[int, str] = {
+    1: "tis_1_2",
+    2: "trustzone",
+    3: "crb_or_hw",
+    4: "emulator",
+    5: "spb",
+}
+
+_SVC_START_MAP: dict[int, str] = {
+    0: "boot",
+    1: "system",
+    2: "auto",
+    3: "manual",
+    4: "disabled",
+}
+
+_CRED_GUARD_MAP: dict[int, str] = {
+    0: "disabled",
+    1: "uefi_lock",
+    2: "without_uefi_lock",
+}
+
+_DMA_POLICY_MAP: dict[int, str] = {
+    0: "block_all",
+    1: "only_while_logged_in",
+    2: "allow_all",
+}
+
+
+class _TPM_DEVICE_INFO(ctypes.Structure):
+    _fields_ = [
+        ("structVersion", ctypes.c_uint32),
+        ("tpmVersion", ctypes.c_uint32),
+        ("tpmInterfaceType", ctypes.c_uint32),
+        ("tpmImpRevision", ctypes.c_uint32),
+    ]
+
+
+def _get_tbs_device_info_fn() -> Any:
+    global _TPM_TBS_FN
+    if _TPM_TBS_FN is not None:
+        return _TPM_TBS_FN
+    with _TPM_TBS_LOCK:
+        if _TPM_TBS_FN is not None:
+            return _TPM_TBS_FN
+        try:
+            tbs = ctypes.WinDLL("tbs", use_last_error=True)
+            fn = tbs.Tbsi_GetDeviceInfo
+            fn.argtypes = [ctypes.c_uint32, ctypes.c_void_p]
+            fn.restype = ctypes.c_uint32
+            _TPM_TBS_FN = fn
+        except Exception:
+            _TPM_TBS_FN = False
+    return _TPM_TBS_FN
+
+
+def read_win32_windows_device_encryption_and_tpm_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-elevation, zero-PII Windows TPM 2.0, Secure Boot, VBS/HVCI & BitLocker/FVE policy reader.
+
+    Uses only pre-bound Microsoft-signed `tbs.dll` (`Tbsi_GetDeviceInfo`) and non-elevated HKLM `winreg`.
+    Strictly zero PII: never reads BitLocker recovery keys, TPM Endorsement Keys, volume GUIDs, hardware serials,
+    or user identities.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        tpm_present = False
+        tpm_version = "none"
+        tpm_iftype = "none"
+        tbs_fn = _get_tbs_device_info_fn()
+        if tbs_fn:
+            buf = getattr(_TPM_TBS_TLS, "buf", None)
+            if buf is None:
+                info = _TPM_DEVICE_INFO()
+                buf = (info, ctypes.byref(info), ctypes.sizeof(info))
+                _TPM_TBS_TLS.buf = buf
+            info, p_info, sz_info = buf
+            info.structVersion = 0
+            info.tpmVersion = 0
+            info.tpmInterfaceType = 0
+            info.tpmImpRevision = 0
+            rc = int(tbs_fn(sz_info, p_info))
+            if rc == 0:
+                tv = int(info.tpmVersion)
+                tpm_version = _TPM_VERSION_MAP.get(tv, "unknown")
+                tpm_present = tv in (1, 2)
+                tpm_iftype = _TPM_IFTYPE_MAP.get(int(info.tpmInterfaceType), "unknown") if tpm_present else "none"
+            elif rc == 0x8028400F:  # TBS_E_TPM_NOT_FOUND
+                tpm_present = False
+                tpm_version = "none"
+                tpm_iftype = "none"
+            else:
+                tpm_version = "unknown"
+                tpm_iftype = "unknown"
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        kread = winreg.KEY_READ
+
+        def _q(subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(hklm, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        def _exists(subkey: str) -> bool:
+            try:
+                with winreg.OpenKey(hklm, subkey, 0, kread):
+                    return True
+            except OSError:
+                return False
+
+        sb_v = _q(r"SYSTEM\CurrentControlSet\Control\SecureBoot\State", "UEFISecureBootEnabled")
+        secure_boot_en: bool | None = (bool(sb_v == 1) if isinstance(sb_v, int) else None)
+
+        tpm_svc_v = _q(r"SYSTEM\CurrentControlSet\Services\TPM", "Start")
+        tpm_svc_start = _SVC_START_MAP.get(tpm_svc_v, "unknown") if isinstance(tpm_svc_v, int) else "unknown"
+
+        bde_svc_v = _q(r"SYSTEM\CurrentControlSet\Services\BDESVC", "Start")
+        bde_svc_start = _SVC_START_MAP.get(bde_svc_v, "unknown") if isinstance(bde_svc_v, int) else "unknown"
+
+        vbs_v = _q(r"SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity")
+        vbs_en = bool(isinstance(vbs_v, int) and vbs_v == 1)
+
+        hvci_v = _q(
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
+            "Enabled",
+        )
+        hvci_en = bool(isinstance(hvci_v, int) and hvci_v == 1)
+
+        lsa_v = _q(r"SYSTEM\CurrentControlSet\Control\Lsa", "LsaCfgFlags")
+        cred_guard_mode = _CRED_GUARD_MAP.get(lsa_v, "default") if isinstance(lsa_v, int) else "default"
+
+        dma_v = _q(r"SOFTWARE\Policies\Microsoft\Windows\Kernel DMA Protection", "DeviceEnumerationPolicy")
+        dma_policy = _DMA_POLICY_MAP.get(dma_v, "default") if isinstance(dma_v, int) else "default"
+
+        pde_v = _q(r"SYSTEM\CurrentControlSet\Control\BitLocker", "PreventDeviceEncryption")
+        auto_enc_prev = bool(isinstance(pde_v, int) and pde_v == 1)
+
+        fve_pol_cfg = _exists(r"SOFTWARE\Policies\Microsoft\FVE")
+
+        bio_v = _q(r"SOFTWARE\Policies\Microsoft\Biometrics", "Enabled")
+        bio_allowed = not (isinstance(bio_v, int) and bio_v == 0)
+
+        whfb_pol_cfg = _exists(r"SOFTWARE\Policies\Microsoft\PassportForWork")
+        hw_root_ready = bool(tpm_present and tpm_version == "2.0")
+
+        return {
+            "tpm_present": tpm_present,
+            "tpm_version": tpm_version,
+            "tpm_interface_type": tpm_iftype,
+            "tpm_service_start_type": tpm_svc_start,
+            "bdesvc_start_type": bde_svc_start,
+            "secure_boot_enabled": secure_boot_en,
+            "vbs_enabled": vbs_en,
+            "hvci_enabled": hvci_en,
+            "credential_guard_mode": cred_guard_mode,
+            "kernel_dma_protection_policy": dma_policy,
+            "auto_device_encryption_prevented": auto_enc_prev,
+            "bitlocker_fve_policy_configured": fve_pol_cfg,
+            "biometrics_policy_allowed": bio_allowed,
+            "windows_hello_for_business_policy_configured": whfb_pol_cfg,
+            "hardware_root_of_trust_ready": hw_root_ready,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_device_encryption_and_tpm_posture failed: %s", exc)
+        return None
+
+
+
 
 

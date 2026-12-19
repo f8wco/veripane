@@ -118,7 +118,7 @@ def _new_read_table_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadTableOutcome:
     ok: bool
     status: str  # "ok" | "no_match" | "denied" | "blocked_by_emergency_stop"

@@ -78,7 +78,7 @@ def _new_expand_tree_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ExpandTreeOutcome:
     ok: bool
     status: str  # "expanded" | "collapsed" | "selected" | "already_in_state" | "leaf_node" | "dry_run" | "node_not_found" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"

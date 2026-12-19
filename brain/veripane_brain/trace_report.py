@@ -90,6 +90,7 @@ _STEP_DURATION_KEYS = (
     "filesystem_codepage_result",
     "dwm_composition_result",
     "tls_proxy_posture_result",
+    "tpm_encryption_posture_result",
     "form_result",
     "window_list_result",
     "monitors_result",

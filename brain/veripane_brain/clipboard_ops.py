@@ -118,7 +118,7 @@ def _new_clipboard_ops_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ClipboardOpsOutcome:
     ok: bool
     status: str  # "ok" | "dry_run" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "copy_timeout" | "clipboard_failed"

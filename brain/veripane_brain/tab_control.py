@@ -63,7 +63,7 @@ def _new_select_tab_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class SelectTabOutcome:
     ok: bool
     status: str  # "selected" | "already_selected" | "dry_run" | "tab_not_found" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"

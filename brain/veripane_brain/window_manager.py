@@ -179,7 +179,7 @@ def _new_launch_app_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class LaunchAppOutcome:
     ok: bool
     status: str  # "launched" | "reused_existing" | "dry_run" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "launch_failed" | "launch_timeout"
@@ -273,7 +273,7 @@ def _new_focus_window_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class FocusWindowOutcome:
     ok: bool
     status: str  # "focused" | "window_not_found" | "denied" | "blocked_by_emergency_stop" | "focus_timeout"
@@ -1278,7 +1278,7 @@ def _new_close_window_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class CloseWindowOutcome:
     ok: bool
     status: str  # "closed" | "already_closed" | "dry_run" | "window_not_found" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "close_failed" | "close_timeout"
@@ -1630,7 +1630,7 @@ def _new_window_arrange_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class WindowArrangeOutcome:
     ok: bool
     status: str  # "arranged" | "dry_run" | "window_not_found" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "arrange_failed"
@@ -1918,7 +1918,7 @@ def _new_read_window_list_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWindowListOutcome:
     ok: bool
     status: str  # "ok" | "no_match" | "blocked_by_emergency_stop"
@@ -2164,7 +2164,7 @@ def _new_read_monitors_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadMonitorsOutcome:
     ok: bool
     status: str  # "ok" | "blocked_by_emergency_stop"

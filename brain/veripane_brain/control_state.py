@@ -21668,5 +21668,407 @@ async def execute_read_windows_tls_and_proxy_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 87th Zero-Coordinate Primitive: `read_windows_device_encryption_and_tpm_posture`
+# ---------------------------------------------------------------------------
+
+_READ_TPM_ENCRYPTION_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_tpm_present",
+        "expect_tpm_version",
+        "expect_secure_boot_enabled",
+        "expect_vbs_enabled",
+        "expect_auto_device_encryption_prevented",
+        "expect_hardware_root_of_trust_ready",
+    }
+)
+
+_VALID_TPM_VERSIONS = frozenset({"2.0", "1.2", "none", "unknown"})
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsDeviceEncryptionAndTpmPostureSpec:
+    """Zero-screenshot, zero-elevation, zero-PII Windows TPM 2.0, Secure Boot, VBS/HVCI & BitLocker/FVE posture sentinel."""
+
+    expect_tpm_present: bool | None = None
+    expect_tpm_version: str = ""
+    expect_secure_boot_enabled: bool | None = None
+    expect_vbs_enabled: bool | None = None
+    expect_auto_device_encryption_prevented: bool | None = None
+    expect_hardware_root_of_trust_ready: bool | None = None
+
+
+_RWDETP_S0 = ReadWindowsDeviceEncryptionAndTpmPostureSpec.expect_tpm_present.__set__
+_RWDETP_S1 = ReadWindowsDeviceEncryptionAndTpmPostureSpec.expect_tpm_version.__set__
+_RWDETP_S2 = ReadWindowsDeviceEncryptionAndTpmPostureSpec.expect_secure_boot_enabled.__set__
+_RWDETP_S3 = ReadWindowsDeviceEncryptionAndTpmPostureSpec.expect_vbs_enabled.__set__
+_RWDETP_S4 = ReadWindowsDeviceEncryptionAndTpmPostureSpec.expect_auto_device_encryption_prevented.__set__
+_RWDETP_S5 = ReadWindowsDeviceEncryptionAndTpmPostureSpec.expect_hardware_root_of_trust_ready.__set__
+
+
+def _new_read_windows_device_encryption_and_tpm_posture_spec(
+    expect_tpm_present: bool | None = None,
+    expect_tpm_version: str = "",
+    expect_secure_boot_enabled: bool | None = None,
+    expect_vbs_enabled: bool | None = None,
+    expect_auto_device_encryption_prevented: bool | None = None,
+    expect_hardware_root_of_trust_ready: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsDeviceEncryptionAndTpmPostureSpec,
+    _s0: Any = _RWDETP_S0,
+    _s1: Any = _RWDETP_S1,
+    _s2: Any = _RWDETP_S2,
+    _s3: Any = _RWDETP_S3,
+    _s4: Any = _RWDETP_S4,
+    _s5: Any = _RWDETP_S5,
+) -> ReadWindowsDeviceEncryptionAndTpmPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_tpm_present)
+    _s1(obj, expect_tpm_version)
+    _s2(obj, expect_secure_boot_enabled)
+    _s3(obj, expect_vbs_enabled)
+    _s4(obj, expect_auto_device_encryption_prevented)
+    _s5(obj, expect_hardware_root_of_trust_ready)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsDeviceEncryptionAndTpmPostureOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    tpm_present: bool = False
+    tpm_version: str = "none"
+    tpm_interface_type: str = "none"
+    tpm_service_start_type: str = "unknown"
+    bdesvc_start_type: str = "unknown"
+    secure_boot_enabled: bool | None = None
+    vbs_enabled: bool = False
+    hvci_enabled: bool = False
+    credential_guard_mode: str = "default"
+    kernel_dma_protection_policy: str = "default"
+    auto_device_encryption_prevented: bool = False
+    bitlocker_fve_policy_configured: bool = False
+    biometrics_policy_allowed: bool = True
+    windows_hello_for_business_policy_configured: bool = False
+    hardware_root_of_trust_ready: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "tpm_present": self.tpm_present,
+            "tpm_version": self.tpm_version,
+            "tpm_interface_type": self.tpm_interface_type,
+            "tpm_service_start_type": self.tpm_service_start_type,
+            "bdesvc_start_type": self.bdesvc_start_type,
+            "secure_boot_enabled": self.secure_boot_enabled,
+            "vbs_enabled": self.vbs_enabled,
+            "hvci_enabled": self.hvci_enabled,
+            "credential_guard_mode": self.credential_guard_mode,
+            "kernel_dma_protection_policy": self.kernel_dma_protection_policy,
+            "auto_device_encryption_prevented": self.auto_device_encryption_prevented,
+            "bitlocker_fve_policy_configured": self.bitlocker_fve_policy_configured,
+            "biometrics_policy_allowed": self.biometrics_policy_allowed,
+            "windows_hello_for_business_policy_configured": self.windows_hello_for_business_policy_configured,
+            "hardware_root_of_trust_ready": self.hardware_root_of_trust_ready,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_device_encryption_and_tpm_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsDeviceEncryptionAndTpmPostureSpec:
+    """Validates a `kind: 'read_windows_device_encryption_and_tpm_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_device_encryption_and_tpm_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_device_encryption_and_tpm_posture"
+        and kind_v.strip().lower() != "read_windows_device_encryption_and_tpm_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_device_encryption_and_tpm_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_device_encryption_and_tpm_posture_spec()
+    if not (raw.keys() <= _READ_TPM_ENCRYPTION_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_TPM_ENCRYPTION_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_device_encryption_and_tpm_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_tp: bool | None = None
+    if "expect_tpm_present" in raw:
+        exp_tp = raw["expect_tpm_present"]
+        if exp_tp is not None and type(exp_tp) is not bool:
+            raise ValueError("read_windows_device_encryption_and_tpm_posture.expect_tpm_present must be a boolean")
+
+    exp_tv = ""
+    if "expect_tpm_version" in raw:
+        v = raw["expect_tpm_version"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_windows_device_encryption_and_tpm_posture.expect_tpm_version must be a string")
+            exp_tv = v if v in _VALID_TPM_VERSIONS else v.strip().lower()
+            if exp_tv and exp_tv not in _VALID_TPM_VERSIONS:
+                raise ValueError(
+                    f"read_windows_device_encryption_and_tpm_posture.expect_tpm_version must be one of {sorted(_VALID_TPM_VERSIONS)}"
+                )
+
+    exp_sb: bool | None = None
+    if "expect_secure_boot_enabled" in raw:
+        exp_sb = raw["expect_secure_boot_enabled"]
+        if exp_sb is not None and type(exp_sb) is not bool:
+            raise ValueError(
+                "read_windows_device_encryption_and_tpm_posture.expect_secure_boot_enabled must be a boolean"
+            )
+
+    exp_vbs: bool | None = None
+    if "expect_vbs_enabled" in raw:
+        exp_vbs = raw["expect_vbs_enabled"]
+        if exp_vbs is not None and type(exp_vbs) is not bool:
+            raise ValueError("read_windows_device_encryption_and_tpm_posture.expect_vbs_enabled must be a boolean")
+
+    exp_pde: bool | None = None
+    if "expect_auto_device_encryption_prevented" in raw:
+        exp_pde = raw["expect_auto_device_encryption_prevented"]
+        if exp_pde is not None and type(exp_pde) is not bool:
+            raise ValueError(
+                "read_windows_device_encryption_and_tpm_posture.expect_auto_device_encryption_prevented must be a boolean"
+            )
+
+    exp_rot: bool | None = None
+    if "expect_hardware_root_of_trust_ready" in raw:
+        exp_rot = raw["expect_hardware_root_of_trust_ready"]
+        if exp_rot is not None and type(exp_rot) is not bool:
+            raise ValueError(
+                "read_windows_device_encryption_and_tpm_posture.expect_hardware_root_of_trust_ready must be a boolean"
+            )
+
+    return _new_read_windows_device_encryption_and_tpm_posture_spec(
+        exp_tp, exp_tv, exp_sb, exp_vbs, exp_pde, exp_rot
+    )
+
+
+def _default_native_windows_device_encryption_and_tpm_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_device_encryption_and_tpm_posture
+
+        return read_win32_windows_device_encryption_and_tpm_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_device_encryption_and_tpm_posture(
+    spec: ReadWindowsDeviceEncryptionAndTpmPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_tpm_encryption_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsDeviceEncryptionAndTpmPostureOutcome:
+    """Zero-screenshot, zero-elevation, zero-PII Windows TPM 2.0, Secure Boot, VBS/HVCI & BitLocker/FVE posture sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_device_encryption_and_tpm_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_device_encryption_and_tpm_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_tpm_encryption_fn
+        if native_tpm_encryption_fn is not None
+        else _default_native_windows_device_encryption_and_tpm_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="tpm_encryption_posture_unavailable",
+            reason=(
+                f"read_windows_device_encryption_and_tpm_posture: Windows TBS/TPM encryption posture unavailable "
+                f"({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    tp = bool(raw.get("tpm_present", False))
+    tv = str(raw.get("tpm_version") or "none").strip().lower()
+    if tv not in _VALID_TPM_VERSIONS:
+        tv = "unknown"
+    tif = str(raw.get("tpm_interface_type") or ("none" if not tp else "unknown")).strip().lower()
+    tsvc = str(raw.get("tpm_service_start_type") or "unknown").strip().lower()
+    bdesvc = str(raw.get("bdesvc_start_type") or "unknown").strip().lower()
+    sb_raw = raw.get("secure_boot_enabled")
+    sb: bool | None = (bool(sb_raw) if sb_raw is not None else None)
+    vbs = bool(raw.get("vbs_enabled", False))
+    hvci = bool(raw.get("hvci_enabled", False))
+    cg = str(raw.get("credential_guard_mode") or "default").strip().lower()
+    dma = str(raw.get("kernel_dma_protection_policy") or "default").strip().lower()
+    pde = bool(raw.get("auto_device_encryption_prevented", False))
+    fve = bool(raw.get("bitlocker_fve_policy_configured", False))
+    bio = bool(raw.get("biometrics_policy_allowed", True))
+    whfb = bool(raw.get("windows_hello_for_business_policy_configured", False))
+    rot = bool(raw.get("hardware_root_of_trust_ready", tp and tv == "2.0"))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "tpm_present": tp,
+        "tpm_version": tv,
+        "tpm_interface_type": tif,
+        "tpm_service_start_type": tsvc,
+        "bdesvc_start_type": bdesvc,
+        "secure_boot_enabled": sb,
+        "vbs_enabled": vbs,
+        "hvci_enabled": hvci,
+        "credential_guard_mode": cg,
+        "kernel_dma_protection_policy": dma,
+        "auto_device_encryption_prevented": pde,
+        "bitlocker_fve_policy_configured": fve,
+        "biometrics_policy_allowed": bio,
+        "windows_hello_for_business_policy_configured": whfb,
+        "hardware_root_of_trust_ready": rot,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_tpm_present is not None and tp != spec.expect_tpm_present:
+        return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="tpm_present_mismatch",
+            reason=(
+                f"read_windows_device_encryption_and_tpm_posture expected tpm_present={spec.expect_tpm_present}, "
+                f"got {tp} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_tpm_version and tv != spec.expect_tpm_version:
+        return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="tpm_version_mismatch",
+            reason=(
+                f"read_windows_device_encryption_and_tpm_posture expected tpm_version={spec.expect_tpm_version!r}, "
+                f"got {tv!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_secure_boot_enabled is not None and sb != spec.expect_secure_boot_enabled:
+        return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="secure_boot_mismatch",
+            reason=(
+                f"read_windows_device_encryption_and_tpm_posture expected secure_boot_enabled={spec.expect_secure_boot_enabled}, "
+                f"got {sb} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_vbs_enabled is not None and vbs != spec.expect_vbs_enabled:
+        return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="vbs_enabled_mismatch",
+            reason=(
+                f"read_windows_device_encryption_and_tpm_posture expected vbs_enabled={spec.expect_vbs_enabled}, "
+                f"got {vbs} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if (
+        spec.expect_auto_device_encryption_prevented is not None
+        and pde != spec.expect_auto_device_encryption_prevented
+    ):
+        return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="auto_device_encryption_prevented_mismatch",
+            reason=(
+                f"read_windows_device_encryption_and_tpm_posture expected "
+                f"auto_device_encryption_prevented={spec.expect_auto_device_encryption_prevented}, "
+                f"got {pde} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_hardware_root_of_trust_ready is not None and rot != spec.expect_hardware_root_of_trust_ready:
+        return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="hardware_root_of_trust_mismatch",
+            reason=(
+                f"read_windows_device_encryption_and_tpm_posture expected "
+                f"hardware_root_of_trust_ready={spec.expect_hardware_root_of_trust_ready}, "
+                f"got {rot} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadWindowsDeviceEncryptionAndTpmPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_device_encryption_and_tpm_posture: tpm={tv}({tif}), "
+            f"secure_boot={sb}, vbs={vbs}, hvci={hvci}, fve_policy={fve}, rot_ready={rot} "
+            f"in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+
 
 

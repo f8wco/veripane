@@ -103,7 +103,7 @@ def _new_context_menu_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ContextMenuOutcome:
     ok: bool
     status: str  # "selected" | "dry_run" | "target_not_found" | "menu_item_not_found" | "menu_item_disabled" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"

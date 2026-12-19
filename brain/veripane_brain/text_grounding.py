@@ -228,7 +228,7 @@ def _new_set_toggle_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class SetToggleOutcome:
     ok: bool
     status: str  # "toggled" | "already_in_state" | "dry_run" | "target_not_found" | "toggle_state_unavailable" | "toggle_verify_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop"
@@ -328,7 +328,7 @@ def _new_drag_text_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class DragTextOutcome:
     matched: bool
     from_source: str = ""
@@ -395,7 +395,7 @@ def _new_type_into_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class TextTargetOutcome:
     matched: bool
     source: str = ""  # "com_uia" | "win_ocr"
@@ -469,7 +469,7 @@ def _new_scroll_until_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ScrollUntilOutcome:
     matched: bool
     source: str = ""
@@ -538,7 +538,7 @@ def _new_read_text_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadTextOutcome:
     ok: bool
     source: str = ""
@@ -2829,7 +2829,7 @@ def _new_select_option_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class SelectOptionOutcome:
     ok: bool
     status: str  # "selected" | "already_selected" | "dry_run" | "target_not_found" | "option_not_found" | "select_verify_failed" | "denied" | "confirmation_required" | "blocked_by_emergency_stop" | "execution_failed"
