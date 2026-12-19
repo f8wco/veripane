@@ -94,6 +94,7 @@ from veripane_brain.control_state import (
     parse_read_windows_tls_and_proxy_posture_spec,
     parse_read_windows_device_encryption_and_tpm_posture_spec,
     parse_read_windows_event_log_and_reliability_posture_spec,
+    parse_read_windows_speech_and_dictation_posture_spec,
 )
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -212,6 +213,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_windows_tls_and_proxy_posture": parse_read_windows_tls_and_proxy_posture_spec,
     "read_windows_device_encryption_and_tpm_posture": parse_read_windows_device_encryption_and_tpm_posture_spec,
     "read_windows_event_log_and_reliability_posture": parse_read_windows_event_log_and_reliability_posture_spec,
+    "read_windows_speech_and_dictation_posture": parse_read_windows_speech_and_dictation_posture_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,

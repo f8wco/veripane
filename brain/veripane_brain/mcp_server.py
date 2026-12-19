@@ -146,6 +146,7 @@ from veripane_brain.control_state import (
     ReadWindowsTlsAndProxyPostureSpec,
     ReadWindowsDeviceEncryptionAndTpmPostureSpec,
     ReadWindowsEventLogAndReliabilityPostureSpec,
+    ReadWindowsSpeechAndDictationPostureSpec,
     execute_read_accessibility_settings,
     execute_read_active_dialog,
     execute_read_active_menu,
@@ -204,6 +205,7 @@ from veripane_brain.control_state import (
     execute_read_windows_tls_and_proxy_posture,
     execute_read_windows_device_encryption_and_tpm_posture,
     execute_read_windows_event_log_and_reliability_posture,
+    execute_read_windows_speech_and_dictation_posture,
     parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
@@ -262,6 +264,7 @@ from veripane_brain.control_state import (
     parse_read_windows_tls_and_proxy_posture_spec,
     parse_read_windows_device_encryption_and_tpm_posture_spec,
     parse_read_windows_event_log_and_reliability_posture_spec,
+    parse_read_windows_speech_and_dictation_posture_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -431,6 +434,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_windows_tls_and_proxy_posture": parse_read_windows_tls_and_proxy_posture_spec,
     "read_windows_device_encryption_and_tpm_posture": parse_read_windows_device_encryption_and_tpm_posture_spec,
     "read_windows_event_log_and_reliability_posture": parse_read_windows_event_log_and_reliability_posture_spec,
+    "read_windows_speech_and_dictation_posture": parse_read_windows_speech_and_dictation_posture_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -514,6 +518,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowsTlsAndProxyPostureSpec,
     ReadWindowsDeviceEncryptionAndTpmPostureSpec,
     ReadWindowsEventLogAndReliabilityPostureSpec,
+    ReadWindowsSpeechAndDictationPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -583,6 +588,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowsTlsAndProxyPostureSpec,
     ReadWindowsDeviceEncryptionAndTpmPostureSpec,
     ReadWindowsEventLogAndReliabilityPostureSpec,
+    ReadWindowsSpeechAndDictationPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -621,7 +627,7 @@ def _is_self_grounding_spec(act: Any, _s: frozenset[type] = _SELF_GROUNDING_SPEC
     return type(act) in _s
 
 
-# O(1) dispatch table for all 58 uniform zero-coordinate `Read*Spec` state readers:
+# O(1) dispatch table for all 59 uniform zero-coordinate `Read*Spec` state readers:
 # maps SpecClass -> (executor_fn, step_result_key, action_kind, update_uia_snapshot).
 _UNIFORM_READ_DISPATCH: dict[type, tuple[Callable[..., Any], str, str, bool]] = {
     ReadControlStateSpec: (execute_read_control_state, "control_state_result", "read_control_state", True),
@@ -682,6 +688,23 @@ _UNIFORM_READ_DISPATCH: dict[type, tuple[Callable[..., Any], str, str, bool]] = 
     ReadWindowsTlsAndProxyPostureSpec: (execute_read_windows_tls_and_proxy_posture, "tls_proxy_posture_result", "read_windows_tls_and_proxy_posture", False),
     ReadWindowsDeviceEncryptionAndTpmPostureSpec: (execute_read_windows_device_encryption_and_tpm_posture, "tpm_encryption_posture_result", "read_windows_device_encryption_and_tpm_posture", False),
     ReadWindowsEventLogAndReliabilityPostureSpec: (execute_read_windows_event_log_and_reliability_posture, "event_log_reliability_result", "read_windows_event_log_and_reliability_posture", False),
+    ReadWindowsSpeechAndDictationPostureSpec: (execute_read_windows_speech_and_dictation_posture, "speech_dictation_posture_result", "read_windows_speech_and_dictation_posture", False),
+}
+
+# O(1) dispatch table for all 11 uniform interactive UIA/control semantic primitives:
+# maps SpecClass -> (executor_fn, step_result_key, action_kind, needs_ocr_fn, has_danger_category, clear_uia_after).
+_UNIFORM_CONTROL_DISPATCH: dict[type, tuple[Callable[..., Any], str, str, bool, bool, bool]] = {
+    ContextMenuSpec: (execute_context_menu, "context_menu_result", "context_menu", True, False, True),
+    SetSliderSpec: (execute_set_slider, "slider_result", "set_slider", False, False, True),
+    SelectTabSpec: (execute_select_tab, "tab_result", "select_tab", False, False, True),
+    ExpandTreeSpec: (execute_expand_tree, "tree_result", "expand_tree", False, False, True),
+    MenuBarSpec: (execute_invoke_menu_bar, "menu_bar_result", "invoke_menu_bar", True, False, True),
+    FillFormSpec: (execute_fill_form, "form_result", "fill_form", True, True, True),
+    InvokeControlSpec: (execute_invoke_control, "invoke_result", "invoke_control", False, True, True),
+    FocusControlSpec: (execute_focus_control, "focus_control_result", "focus_control", False, True, False),
+    SetValueSpec: (execute_set_value, "set_value_result", "set_value", False, True, True),
+    ScrollControlSpec: (execute_scroll_control, "scroll_control_result", "scroll_control", False, True, True),
+    SelectListItemSpec: (execute_select_list_item, "select_list_item_result", "select_list_item", False, True, True),
 }
 
 # Friendly app name aliases for desktop_read_result target binding (Item #11)
@@ -2170,6 +2193,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_crash_dump_mode": {"type": "string", "enum": ["none", "complete", "kernel", "small_minidump", "automatic", "unknown"], "description": "Optional expected kernel CrashControl dump mode."},
                 "expect_crash_auto_reboot": {"type": "boolean", "description": "Optional assertion on whether CrashControl AutoReboot on bugcheck is enabled."},
                 "expect_event_logging_healthy": {"type": "boolean", "description": "Optional assertion that Windows Event Logging service is running and not disabled."},
+            },
+        },
+        {
+            "title": "ReadWindowsSpeechAndDictationPostureAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_windows_speech_and_dictation_posture"},
+                "expect_online_speech_enabled": {"type": "boolean", "description": "Optional assertion on whether Windows Online Speech Recognition cloud consent is enabled."},
+                "expect_offline_speech_privacy_isolated": {"type": "boolean", "description": "Optional assertion that Windows Online Cloud Speech Recognition is disabled."},
+                "expect_voice_activation_enabled": {"type": "boolean", "description": "Optional assertion on whether Windows Voice Activation for apps is enabled."},
+                "expect_tts_speech_ready": {"type": "boolean", "description": "Optional assertion that at least one SAPI5 or OneCore TTS voice is installed."},
+                "expect_has_zh_cn_tts": {"type": "boolean", "description": "Optional assertion that a Chinese (zh-CN) TTS voice is installed."},
+                "expect_has_en_us_tts": {"type": "boolean", "description": "Optional assertion that an English (en-US) TTS voice is installed."},
+                "min_tts_voice_count": {"type": "integer", "minimum": 0, "maximum": 200, "description": "Optional minimum total installed SAPI5 + OneCore TTS voice count."},
             },
         },
     ]
@@ -4055,11 +4093,18 @@ class VeriPanePluginRuntime:
         is_live = bool(ipc.hello and not ipc.hello.dry_run)
 
         _read_dispatch_get = _UNIFORM_READ_DISPATCH.get
+        _ctrl_dispatch_get = _UNIFORM_CONTROL_DISPATCH.get
         _is_estop_cb = lambda: bool(self._current_emergency_stop() or ipc.emergency_stop)
+
+        def _ctrl_ocr_cb(b64: str, fg_h: int, mon_i: Any) -> Any:
+            if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
+            return self._win_ocr.recognize_base64(b64)
 
         for idx, (raw, act, som_el) in enumerate(zip(actions, parsed_actions, resolved_som_meta)):
             checked_count += 1
-            _read_entry = _read_dispatch_get(type(act))
+            _act_type = type(act)
+            _read_entry = _read_dispatch_get(_act_type)
             if _read_entry is not None:
                 _exec_fn, _res_key, _kind_name, _upd_uia = _read_entry
                 dispatched_count += 1
@@ -4105,6 +4150,78 @@ class VeriPanePluginRuntime:
                         blocked_count += 1
                     break
                 executed_count += 1
+                continue
+
+            _ctrl_entry = _ctrl_dispatch_get(_act_type)
+            if _ctrl_entry is not None:
+                _c_exec, _c_res_key, _c_kind, _c_ocr, _c_danger, _c_clear_uia = _ctrl_entry
+                dispatched_count += 1
+                if _c_ocr:
+                    _c_out = await _c_exec(
+                        act,
+                        ipc=ipc,
+                        gatekeeper=self.gatekeeper,
+                        session_id=session_id,
+                        is_live=is_live,
+                        is_emergency_stopped=_is_estop_cb,
+                        ocr_fn=_ctrl_ocr_cb,
+                    )
+                else:
+                    _c_out = await _c_exec(
+                        act,
+                        ipc=ipc,
+                        gatekeeper=self.gatekeeper,
+                        session_id=session_id,
+                        is_live=is_live,
+                        is_emergency_stopped=_is_estop_cb,
+                    )
+                if _c_out.last_uia is not None:
+                    uia = _c_out.last_uia
+                step_rec_c: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": _c_out.ok,
+                    "executed": _c_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": _c_out.blocked_by_emergency_stop,
+                    "tier": _c_out.tier,
+                    "rule_id": _c_out.rule_id,
+                    "message": _c_out.reason,
+                    _c_res_key: _c_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"{_c_kind}_{_c_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                if _c_danger:
+                    step_rec_c["danger_category"] = _c_out.danger_category
+                results.append(step_rec_c)
+                if not _c_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if _c_out.status in ("denied", "confirmation_required")
+                        else _c_kind
+                    )
+                    failed_tier = _c_out.tier
+                    failed_rule_id = _c_out.rule_id
+                    top_status = _c_out.status
+                    top_error_code = _c_out.error_code
+                    top_reason = _c_out.reason
+                    if _c_out.blocked_by_emergency_stop or _c_out.status in (
+                        "denied",
+                        "confirmation_required",
+                    ):
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                if _c_clear_uia:
+                    uia = None
                 continue
 
             if isinstance(act, WaitUntilSpec):
@@ -4759,376 +4876,6 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
-            if isinstance(act, ContextMenuSpec):
-                dispatched_count += 1
-
-                def _cm_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                cm_out = await execute_context_menu(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_cm_ocr,
-                )
-                if cm_out.last_uia is not None:
-                    uia = cm_out.last_uia
-                step_rec_cm: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": cm_out.ok,
-                    "executed": cm_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": cm_out.blocked_by_emergency_stop,
-                    "tier": cm_out.tier,
-                    "rule_id": cm_out.rule_id,
-                    "message": cm_out.reason,
-                    "context_menu_result": cm_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"context_menu_{cm_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_cm)
-                if not cm_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if cm_out.status in ("denied", "confirmation_required")
-                        else "context_menu"
-                    )
-                    failed_tier = cm_out.tier
-                    failed_rule_id = cm_out.rule_id
-                    top_status = cm_out.status
-                    top_error_code = cm_out.error_code
-                    top_reason = cm_out.reason
-                    if cm_out.blocked_by_emergency_stop or cm_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
-            if isinstance(act, SetSliderSpec):
-                dispatched_count += 1
-                sl_out = await execute_set_slider(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if sl_out.last_uia is not None:
-                    uia = sl_out.last_uia
-                step_rec_sl: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": sl_out.ok,
-                    "executed": sl_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": sl_out.blocked_by_emergency_stop,
-                    "tier": sl_out.tier,
-                    "rule_id": sl_out.rule_id,
-                    "message": sl_out.reason,
-                    "slider_result": sl_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"set_slider_{sl_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_sl)
-                if not sl_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if sl_out.status in ("denied", "confirmation_required")
-                        else "set_slider"
-                    )
-                    failed_tier = sl_out.tier
-                    failed_rule_id = sl_out.rule_id
-                    top_status = sl_out.status
-                    top_error_code = sl_out.error_code
-                    top_reason = sl_out.reason
-                    if sl_out.blocked_by_emergency_stop or sl_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
-            if isinstance(act, SelectTabSpec):
-                dispatched_count += 1
-                tb_out = await execute_select_tab(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if tb_out.last_uia is not None:
-                    uia = tb_out.last_uia
-                step_rec_tab: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": tb_out.ok,
-                    "executed": tb_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": tb_out.blocked_by_emergency_stop,
-                    "tier": tb_out.tier,
-                    "rule_id": tb_out.rule_id,
-                    "message": tb_out.reason,
-                    "tab_result": tb_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"select_tab_{tb_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_tab)
-                if not tb_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if tb_out.status in ("denied", "confirmation_required")
-                        else "select_tab"
-                    )
-                    failed_tier = tb_out.tier
-                    failed_rule_id = tb_out.rule_id
-                    top_status = tb_out.status
-                    top_error_code = tb_out.error_code
-                    top_reason = tb_out.reason
-                    if tb_out.blocked_by_emergency_stop or tb_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
-            if isinstance(act, ExpandTreeSpec):
-                dispatched_count += 1
-                tr_out = await execute_expand_tree(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if tr_out.last_uia is not None:
-                    uia = tr_out.last_uia
-                step_rec_tr: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": tr_out.ok,
-                    "executed": tr_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": tr_out.blocked_by_emergency_stop,
-                    "tier": tr_out.tier,
-                    "rule_id": tr_out.rule_id,
-                    "message": tr_out.reason,
-                    "tree_result": tr_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"expand_tree_{tr_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_tr)
-                if not tr_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if tr_out.status in ("denied", "confirmation_required")
-                        else "expand_tree"
-                    )
-                    failed_tier = tr_out.tier
-                    failed_rule_id = tr_out.rule_id
-                    top_status = tr_out.status
-                    top_error_code = tr_out.error_code
-                    top_reason = tr_out.reason
-                    if tr_out.blocked_by_emergency_stop or tr_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
-            if isinstance(act, MenuBarSpec):
-                dispatched_count += 1
-
-                def _mb_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                mb_out = await execute_invoke_menu_bar(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_mb_ocr,
-                )
-                if mb_out.last_uia is not None:
-                    uia = mb_out.last_uia
-                step_rec_mb: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": mb_out.ok,
-                    "executed": mb_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": mb_out.blocked_by_emergency_stop,
-                    "tier": mb_out.tier,
-                    "rule_id": mb_out.rule_id,
-                    "message": mb_out.reason,
-                    "menu_bar_result": mb_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"invoke_menu_bar_{mb_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_mb)
-                if not mb_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if mb_out.status in ("denied", "confirmation_required")
-                        else "invoke_menu_bar"
-                    )
-                    failed_tier = mb_out.tier
-                    failed_rule_id = mb_out.rule_id
-                    top_status = mb_out.status
-                    top_error_code = mb_out.error_code
-                    top_reason = mb_out.reason
-                    if mb_out.blocked_by_emergency_stop or mb_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
-            if isinstance(act, FillFormSpec):
-                dispatched_count += 1
-
-                def _ff_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                ff_out = await execute_fill_form(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_ff_ocr,
-                )
-                if ff_out.last_uia is not None:
-                    uia = ff_out.last_uia
-                step_rec_ff: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": ff_out.ok,
-                    "executed": ff_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": ff_out.blocked_by_emergency_stop,
-                    "tier": ff_out.tier,
-                    "rule_id": ff_out.rule_id,
-                    "danger_category": ff_out.danger_category,
-                    "message": ff_out.reason,
-                    "form_result": ff_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"fill_form_{ff_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_ff)
-                if not ff_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if ff_out.status in ("denied", "confirmation_required")
-                        else "fill_form"
-                    )
-                    failed_tier = ff_out.tier
-                    failed_rule_id = ff_out.rule_id
-                    top_status = ff_out.status
-                    top_error_code = ff_out.error_code
-                    top_reason = ff_out.reason
-                    if ff_out.blocked_by_emergency_stop or ff_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
             if isinstance(act, ReadWindowListSpec):
                 dispatched_count += 1
                 mon_i = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
@@ -5217,300 +4964,6 @@ class VeriPanePluginRuntime:
                         blocked_count += 1
                     break
                 executed_count += 1
-                continue
-
-            if isinstance(act, InvokeControlSpec):
-                dispatched_count += 1
-                ic_out = await execute_invoke_control(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if ic_out.last_uia is not None:
-                    uia = ic_out.last_uia
-                step_rec_ic: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": ic_out.ok,
-                    "executed": ic_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": ic_out.blocked_by_emergency_stop,
-                    "tier": ic_out.tier,
-                    "rule_id": ic_out.rule_id,
-                    "danger_category": ic_out.danger_category,
-                    "message": ic_out.reason,
-                    "invoke_result": ic_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"invoke_control_{ic_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_ic)
-                if not ic_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if ic_out.status in ("denied", "confirmation_required")
-                        else "invoke_control"
-                    )
-                    failed_tier = ic_out.tier
-                    failed_rule_id = ic_out.rule_id
-                    top_status = ic_out.status
-                    top_error_code = ic_out.error_code
-                    top_reason = ic_out.reason
-                    if ic_out.blocked_by_emergency_stop or ic_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
-            if isinstance(act, FocusControlSpec):
-                dispatched_count += 1
-                fc_out = await execute_focus_control(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if fc_out.last_uia is not None:
-                    uia = fc_out.last_uia
-                step_rec_fc: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": fc_out.ok,
-                    "executed": fc_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": fc_out.blocked_by_emergency_stop,
-                    "tier": fc_out.tier,
-                    "rule_id": fc_out.rule_id,
-                    "danger_category": fc_out.danger_category,
-                    "message": fc_out.reason,
-                    "focus_control_result": fc_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"focus_control_{fc_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_fc)
-                if not fc_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if fc_out.status in ("denied", "confirmation_required")
-                        else "focus_control"
-                    )
-                    failed_tier = fc_out.tier
-                    failed_rule_id = fc_out.rule_id
-                    top_status = fc_out.status
-                    top_error_code = fc_out.error_code
-                    top_reason = fc_out.reason
-                    if fc_out.blocked_by_emergency_stop or fc_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                continue
-
-            if isinstance(act, SetValueSpec):
-                dispatched_count += 1
-                sv_out = await execute_set_value(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if sv_out.last_uia is not None:
-                    uia = sv_out.last_uia
-                step_rec_sv: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": sv_out.ok,
-                    "executed": sv_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": sv_out.blocked_by_emergency_stop,
-                    "tier": sv_out.tier,
-                    "rule_id": sv_out.rule_id,
-                    "danger_category": sv_out.danger_category,
-                    "message": sv_out.reason,
-                    "set_value_result": sv_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"set_value_{sv_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_sv)
-                if not sv_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if sv_out.status in ("denied", "confirmation_required")
-                        else "set_value"
-                    )
-                    failed_tier = sv_out.tier
-                    failed_rule_id = sv_out.rule_id
-                    top_status = sv_out.status
-                    top_error_code = sv_out.error_code
-                    top_reason = sv_out.reason
-                    if sv_out.blocked_by_emergency_stop or sv_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
-            if isinstance(act, ScrollControlSpec):
-                dispatched_count += 1
-                sc_out = await execute_scroll_control(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if sc_out.last_uia is not None:
-                    uia = sc_out.last_uia
-                step_rec_sc: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": sc_out.ok,
-                    "executed": sc_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": sc_out.blocked_by_emergency_stop,
-                    "tier": sc_out.tier,
-                    "rule_id": sc_out.rule_id,
-                    "danger_category": sc_out.danger_category,
-                    "message": sc_out.reason,
-                    "scroll_control_result": sc_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"scroll_control_{sc_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_sc)
-                if not sc_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if sc_out.status in ("denied", "confirmation_required")
-                        else "scroll_control"
-                    )
-                    failed_tier = sc_out.tier
-                    failed_rule_id = sc_out.rule_id
-                    top_status = sc_out.status
-                    top_error_code = sc_out.error_code
-                    top_reason = sc_out.reason
-                    if sc_out.blocked_by_emergency_stop or sc_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
-            if isinstance(act, SelectListItemSpec):
-                dispatched_count += 1
-                sli_out = await execute_select_list_item(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if sli_out.last_uia is not None:
-                    uia = sli_out.last_uia
-                step_rec_sli: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": sli_out.ok,
-                    "executed": sli_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": sli_out.blocked_by_emergency_stop,
-                    "tier": sli_out.tier,
-                    "rule_id": sli_out.rule_id,
-                    "danger_category": sli_out.danger_category,
-                    "message": sli_out.reason,
-                    "select_list_item_result": sli_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"select_list_item_{sli_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_sli)
-                if not sli_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if sli_out.status in ("denied", "confirmation_required")
-                        else "select_list_item"
-                    )
-                    failed_tier = sli_out.tier
-                    failed_rule_id = sli_out.rule_id
-                    top_status = sli_out.status
-                    top_error_code = sli_out.error_code
-                    top_reason = sli_out.reason
-                    if sli_out.blocked_by_emergency_stop or sli_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
                 continue
 
             if isinstance(act, ScrollUntilSpec):
@@ -7157,8 +6610,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/read_windows_filesystem_and_codepage_posture/read_windows_graphics_capture_and_dwm_composition/read_windows_tls_and_proxy_posture/read_windows_device_encryption_and_tpm_posture/read_windows_event_log_and_reliability_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 88 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `read_windows_filesystem_and_codepage_posture`, `read_windows_graphics_capture_and_dwm_composition`, `read_windows_tls_and_proxy_posture`, `read_windows_device_encryption_and_tpm_posture`, `read_windows_event_log_and_reliability_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/read_windows_filesystem_and_codepage_posture/read_windows_graphics_capture_and_dwm_composition/read_windows_tls_and_proxy_posture/read_windows_device_encryption_and_tpm_posture/read_windows_event_log_and_reliability_posture/read_windows_speech_and_dictation_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 89 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `read_windows_filesystem_and_codepage_posture`, `read_windows_graphics_capture_and_dwm_composition`, `read_windows_tls_and_proxy_posture`, `read_windows_device_encryption_and_tpm_posture`, `read_windows_event_log_and_reliability_posture`, `read_windows_speech_and_dictation_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

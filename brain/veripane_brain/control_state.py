@@ -22473,6 +22473,388 @@ async def execute_read_windows_event_log_and_reliability_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 89th Zero-Coordinate Primitive: `read_windows_speech_and_dictation_posture`
+# ---------------------------------------------------------------------------
+
+_READ_SPEECH_DICTATION_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_online_speech_enabled",
+        "expect_offline_speech_privacy_isolated",
+        "expect_voice_activation_enabled",
+        "expect_tts_speech_ready",
+        "expect_has_zh_cn_tts",
+        "expect_has_en_us_tts",
+        "min_tts_voice_count",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsSpeechAndDictationPostureSpec:
+    """Zero-screenshot, zero-elevation, zero-mic, zero-PII Windows Speech Privacy, Dictation & TTS posture sentinel."""
+
+    expect_online_speech_enabled: bool | None = None
+    expect_offline_speech_privacy_isolated: bool | None = None
+    expect_voice_activation_enabled: bool | None = None
+    expect_tts_speech_ready: bool | None = None
+    expect_has_zh_cn_tts: bool | None = None
+    expect_has_en_us_tts: bool | None = None
+    min_tts_voice_count: int | None = None
+
+
+_RWSDP_S0 = ReadWindowsSpeechAndDictationPostureSpec.expect_online_speech_enabled.__set__
+_RWSDP_S1 = ReadWindowsSpeechAndDictationPostureSpec.expect_offline_speech_privacy_isolated.__set__
+_RWSDP_S2 = ReadWindowsSpeechAndDictationPostureSpec.expect_voice_activation_enabled.__set__
+_RWSDP_S3 = ReadWindowsSpeechAndDictationPostureSpec.expect_tts_speech_ready.__set__
+_RWSDP_S4 = ReadWindowsSpeechAndDictationPostureSpec.expect_has_zh_cn_tts.__set__
+_RWSDP_S5 = ReadWindowsSpeechAndDictationPostureSpec.expect_has_en_us_tts.__set__
+_RWSDP_S6 = ReadWindowsSpeechAndDictationPostureSpec.min_tts_voice_count.__set__
+
+
+def _new_read_windows_speech_and_dictation_posture_spec(
+    expect_online_speech_enabled: bool | None = None,
+    expect_offline_speech_privacy_isolated: bool | None = None,
+    expect_voice_activation_enabled: bool | None = None,
+    expect_tts_speech_ready: bool | None = None,
+    expect_has_zh_cn_tts: bool | None = None,
+    expect_has_en_us_tts: bool | None = None,
+    min_tts_voice_count: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsSpeechAndDictationPostureSpec,
+    _s0: Any = _RWSDP_S0,
+    _s1: Any = _RWSDP_S1,
+    _s2: Any = _RWSDP_S2,
+    _s3: Any = _RWSDP_S3,
+    _s4: Any = _RWSDP_S4,
+    _s5: Any = _RWSDP_S5,
+    _s6: Any = _RWSDP_S6,
+) -> ReadWindowsSpeechAndDictationPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_online_speech_enabled)
+    _s1(obj, expect_offline_speech_privacy_isolated)
+    _s2(obj, expect_voice_activation_enabled)
+    _s3(obj, expect_tts_speech_ready)
+    _s4(obj, expect_has_zh_cn_tts)
+    _s5(obj, expect_has_en_us_tts)
+    _s6(obj, min_tts_voice_count)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsSpeechAndDictationPostureOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    online_speech_recognition_enabled: bool = False
+    online_speech_policy_allowed: bool = True
+    speech_model_update_policy_allowed: bool = True
+    voice_activation_enabled: bool = False
+    voice_activation_on_lockscreen: bool = False
+    voice_typing_auto_punctuation: bool = False
+    narrator_running: bool = False
+    audio_ducking_mode: str = "default"
+    sapi_tts_voice_count: int = 0
+    onecore_tts_voice_count: int = 0
+    total_tts_voice_count: int = 0
+    has_zh_cn_tts_voice: bool = False
+    has_en_us_tts_voice: bool = False
+    sapi_recognizer_count: int = 0
+    onecore_recognizer_count: int = 0
+    offline_speech_privacy_isolated: bool = True
+    tts_speech_ready: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "online_speech_recognition_enabled": self.online_speech_recognition_enabled,
+            "online_speech_policy_allowed": self.online_speech_policy_allowed,
+            "speech_model_update_policy_allowed": self.speech_model_update_policy_allowed,
+            "voice_activation_enabled": self.voice_activation_enabled,
+            "voice_activation_on_lockscreen": self.voice_activation_on_lockscreen,
+            "voice_typing_auto_punctuation": self.voice_typing_auto_punctuation,
+            "narrator_running": self.narrator_running,
+            "audio_ducking_mode": self.audio_ducking_mode,
+            "sapi_tts_voice_count": self.sapi_tts_voice_count,
+            "onecore_tts_voice_count": self.onecore_tts_voice_count,
+            "total_tts_voice_count": self.total_tts_voice_count,
+            "has_zh_cn_tts_voice": self.has_zh_cn_tts_voice,
+            "has_en_us_tts_voice": self.has_en_us_tts_voice,
+            "sapi_recognizer_count": self.sapi_recognizer_count,
+            "onecore_recognizer_count": self.onecore_recognizer_count,
+            "offline_speech_privacy_isolated": self.offline_speech_privacy_isolated,
+            "tts_speech_ready": self.tts_speech_ready,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_speech_and_dictation_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsSpeechAndDictationPostureSpec:
+    """Validates a `kind: 'read_windows_speech_and_dictation_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_speech_and_dictation_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_speech_and_dictation_posture"
+        and kind_v.strip().lower() != "read_windows_speech_and_dictation_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_speech_and_dictation_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_speech_and_dictation_posture_spec()
+    if not (raw.keys() <= _READ_SPEECH_DICTATION_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_SPEECH_DICTATION_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_speech_and_dictation_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_on: bool | None = None
+    if "expect_online_speech_enabled" in raw:
+        exp_on = raw["expect_online_speech_enabled"]
+        if exp_on is not None and type(exp_on) is not bool:
+            raise ValueError(
+                "read_windows_speech_and_dictation_posture.expect_online_speech_enabled must be a boolean"
+            )
+
+    exp_off: bool | None = None
+    if "expect_offline_speech_privacy_isolated" in raw:
+        exp_off = raw["expect_offline_speech_privacy_isolated"]
+        if exp_off is not None and type(exp_off) is not bool:
+            raise ValueError(
+                "read_windows_speech_and_dictation_posture.expect_offline_speech_privacy_isolated must be a boolean"
+            )
+
+    exp_va: bool | None = None
+    if "expect_voice_activation_enabled" in raw:
+        exp_va = raw["expect_voice_activation_enabled"]
+        if exp_va is not None and type(exp_va) is not bool:
+            raise ValueError(
+                "read_windows_speech_and_dictation_posture.expect_voice_activation_enabled must be a boolean"
+            )
+
+    exp_tts: bool | None = None
+    if "expect_tts_speech_ready" in raw:
+        exp_tts = raw["expect_tts_speech_ready"]
+        if exp_tts is not None and type(exp_tts) is not bool:
+            raise ValueError(
+                "read_windows_speech_and_dictation_posture.expect_tts_speech_ready must be a boolean"
+            )
+
+    exp_zh: bool | None = None
+    if "expect_has_zh_cn_tts" in raw:
+        exp_zh = raw["expect_has_zh_cn_tts"]
+        if exp_zh is not None and type(exp_zh) is not bool:
+            raise ValueError("read_windows_speech_and_dictation_posture.expect_has_zh_cn_tts must be a boolean")
+
+    exp_en: bool | None = None
+    if "expect_has_en_us_tts" in raw:
+        exp_en = raw["expect_has_en_us_tts"]
+        if exp_en is not None and type(exp_en) is not bool:
+            raise ValueError("read_windows_speech_and_dictation_posture.expect_has_en_us_tts must be a boolean")
+
+    min_tts: int | None = None
+    if "min_tts_voice_count" in raw:
+        v = raw["min_tts_voice_count"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 200:
+                raise ValueError(
+                    "read_windows_speech_and_dictation_posture.min_tts_voice_count must be an integer in [0, 200]"
+                )
+            min_tts = v if type(v) is int else int(v)
+
+    return _new_read_windows_speech_and_dictation_posture_spec(
+        exp_on, exp_off, exp_va, exp_tts, exp_zh, exp_en, min_tts
+    )
+
+
+def _default_native_windows_speech_and_dictation_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_speech_and_dictation_posture
+
+        return read_win32_windows_speech_and_dictation_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_speech_and_dictation_posture(
+    spec: ReadWindowsSpeechAndDictationPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_speech_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsSpeechAndDictationPostureOutcome:
+    """Zero-screenshot, zero-elevation, zero-mic, zero-PII Windows Speech Privacy, Dictation & TTS posture sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsSpeechAndDictationPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_speech_and_dictation_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsSpeechAndDictationPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_speech_and_dictation_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_speech_fn
+        if native_speech_fn is not None
+        else _default_native_windows_speech_and_dictation_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsSpeechAndDictationPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="speech_dictation_posture_unavailable",
+            reason=(
+                f"read_windows_speech_and_dictation_posture: Windows speech/TTS posture unavailable "
+                f"({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    on_sp = bool(raw.get("online_speech_recognition_enabled", False))
+    on_pol = bool(raw.get("online_speech_policy_allowed", True))
+    mdl_pol = bool(raw.get("speech_model_update_policy_allowed", True))
+    va_en = bool(raw.get("voice_activation_enabled", False))
+    va_lk = bool(raw.get("voice_activation_on_lockscreen", False))
+    ap_en = bool(raw.get("voice_typing_auto_punctuation", False))
+    nar = bool(raw.get("narrator_running", False))
+    duck = str(raw.get("audio_ducking_mode") or "default").strip().lower()
+    sapi_cnt = max(0, int(raw.get("sapi_tts_voice_count") or 0))
+    one_cnt = max(0, int(raw.get("onecore_tts_voice_count") or 0))
+    tot_cnt = max(0, int(raw.get("total_tts_voice_count", sapi_cnt + one_cnt)))
+    has_zh = bool(raw.get("has_zh_cn_tts_voice", False))
+    has_en = bool(raw.get("has_en_us_tts_voice", False))
+    sapi_rec = max(0, int(raw.get("sapi_recognizer_count") or 0))
+    one_rec = max(0, int(raw.get("onecore_recognizer_count") or 0))
+    off_iso = bool(raw.get("offline_speech_privacy_isolated", not on_sp))
+    tts_rdy = bool(raw.get("tts_speech_ready", tot_cnt > 0))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "online_speech_recognition_enabled": on_sp,
+        "online_speech_policy_allowed": on_pol,
+        "speech_model_update_policy_allowed": mdl_pol,
+        "voice_activation_enabled": va_en,
+        "voice_activation_on_lockscreen": va_lk,
+        "voice_typing_auto_punctuation": ap_en,
+        "narrator_running": nar,
+        "audio_ducking_mode": duck,
+        "sapi_tts_voice_count": sapi_cnt,
+        "onecore_tts_voice_count": one_cnt,
+        "total_tts_voice_count": tot_cnt,
+        "has_zh_cn_tts_voice": has_zh,
+        "has_en_us_tts_voice": has_en,
+        "sapi_recognizer_count": sapi_rec,
+        "onecore_recognizer_count": one_rec,
+        "offline_speech_privacy_isolated": off_iso,
+        "tts_speech_ready": tts_rdy,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_online_speech_enabled, on_sp, "online_speech_recognition_enabled", "online_speech_mismatch"),
+        (
+            spec.expect_offline_speech_privacy_isolated,
+            off_iso,
+            "offline_speech_privacy_isolated",
+            "offline_speech_privacy_mismatch",
+        ),
+        (spec.expect_voice_activation_enabled, va_en, "voice_activation_enabled", "voice_activation_mismatch"),
+        (spec.expect_tts_speech_ready, tts_rdy, "tts_speech_ready", "tts_speech_ready_mismatch"),
+        (spec.expect_has_zh_cn_tts, has_zh, "has_zh_cn_tts_voice", "zh_cn_tts_mismatch"),
+        (spec.expect_has_en_us_tts, has_en, "has_en_us_tts_voice", "en_us_tts_mismatch"),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsSpeechAndDictationPostureOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=(
+                    f"read_windows_speech_and_dictation_posture expected {fname}={exp_v}, "
+                    f"got {got_v} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.min_tts_voice_count is not None and tot_cnt < spec.min_tts_voice_count:
+        return ReadWindowsSpeechAndDictationPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="tts_voice_count_below_min",
+            reason=(
+                f"read_windows_speech_and_dictation_posture expected total_tts_voice_count>={spec.min_tts_voice_count}, "
+                f"got {tot_cnt} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadWindowsSpeechAndDictationPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_speech_and_dictation_posture: online_speech={on_sp}, "
+            f"offline_isolated={off_iso}, tts_voices={tot_cnt}(sapi={sapi_cnt}, onecore={one_cnt}, zh={has_zh}, en={has_en}), "
+            f"recognizers={sapi_rec + one_rec} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+
 
 
 

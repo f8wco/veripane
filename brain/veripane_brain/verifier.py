@@ -47,7 +47,10 @@ ALLOWED_EXPECT_KEYS: frozenset[str] = frozenset(
 )
 
 
-@dataclass(frozen=True)
+_OBJ_NEW = object.__new__
+
+
+@dataclass(frozen=True, slots=True)
 class ActionExpectation:
     """Caller-supplied or default verification bounds for a batch of actions."""
 
@@ -63,32 +66,134 @@ class ActionExpectation:
     prevent_flood_leak: bool = False
 
 
+_AE_S0 = ActionExpectation.keep_process.__set__
+_AE_S1 = ActionExpectation.max_click_change_ratio.__set__
+_AE_S2 = ActionExpectation.max_white_canvas_loss_ratio.__set__
+_AE_S3 = ActionExpectation.max_dominant_fill_ratio.__set__
+_AE_S4 = ActionExpectation.min_drag_change_ratio.__set__
+_AE_S5 = ActionExpectation.max_drag_change_ratio.__set__
+_AE_S6 = ActionExpectation.allow_window_switch.__set__
+_AE_S7 = ActionExpectation.allow_same_process_window_switch.__set__
+_AE_S8 = ActionExpectation.require_visual_evidence.__set__
+_AE_S9 = ActionExpectation.prevent_flood_leak.__set__
+
+_DEFAULT_EXPECTATION = ActionExpectation()
+
+
+def _new_action_expectation(
+    keep_process: str = "",
+    max_click_change_ratio: float = 0.42,
+    max_white_canvas_loss_ratio: float = 0.42,
+    max_dominant_fill_ratio: float = 0.48,
+    min_drag_change_ratio: float = 0.00015,
+    max_drag_change_ratio: float = 0.55,
+    allow_window_switch: bool = False,
+    allow_same_process_window_switch: bool = False,
+    require_visual_evidence: bool = True,
+    prevent_flood_leak: bool = False,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ActionExpectation,
+    _s0: Any = _AE_S0,
+    _s1: Any = _AE_S1,
+    _s2: Any = _AE_S2,
+    _s3: Any = _AE_S3,
+    _s4: Any = _AE_S4,
+    _s5: Any = _AE_S5,
+    _s6: Any = _AE_S6,
+    _s7: Any = _AE_S7,
+    _s8: Any = _AE_S8,
+    _s9: Any = _AE_S9,
+) -> ActionExpectation:
+    obj = _new(_cls)
+    _s0(obj, keep_process)
+    _s1(obj, max_click_change_ratio)
+    _s2(obj, max_white_canvas_loss_ratio)
+    _s3(obj, max_dominant_fill_ratio)
+    _s4(obj, min_drag_change_ratio)
+    _s5(obj, max_drag_change_ratio)
+    _s6(obj, allow_window_switch)
+    _s7(obj, allow_same_process_window_switch)
+    _s8(obj, require_visual_evidence)
+    _s9(obj, prevent_flood_leak)
+    return obj
+
+
+_UNSET: Any = object()
+
+
 def parse_expectation(raw: dict[str, Any] | None) -> ActionExpectation:
     """Validates `expect` strictly before any action executes (rejects typos/unknown keys)."""
     if raw is None:
-        return ActionExpectation()
-    if not isinstance(raw, dict):
+        return _DEFAULT_EXPECTATION
+    if type(raw) is not dict and not isinstance(raw, dict):
         raise ValueError("`expect` must be a JSON object")
-    unknown = sorted(set(raw.keys()) - ALLOWED_EXPECT_KEYS)
-    if unknown:
+    if not raw:
+        return _DEFAULT_EXPECTATION
+    if not (raw.keys() <= ALLOWED_EXPECT_KEYS):
+        unknown = sorted(raw.keys() - ALLOWED_EXPECT_KEYS)
         raise ValueError(
             f"Unknown field(s) in `expect`: {unknown}. Allowed: {sorted(ALLOWED_EXPECT_KEYS)}"
         )
-    for ratio_key in (
-        "max_click_change_ratio",
-        "max_white_canvas_loss_ratio",
-        "max_dominant_fill_ratio",
-        "min_drag_change_ratio",
-        "max_drag_change_ratio",
-    ):
-        if ratio_key in raw:
-            val = float(raw[ratio_key])
-            if not (0.0 <= val <= 1.0):
-                raise ValueError(f"`expect.{ratio_key}` must be in [0.0, 1.0], got {val}")
-    return ActionExpectation(**raw)
+
+    get = raw.get
+    unset = _UNSET
+    keep_proc = get("keep_process", "")
+
+    v = get("max_click_change_ratio", unset)
+    if v is unset:
+        max_ccr = 0.42
+    else:
+        max_ccr = v if type(v) is float else float(v)
+        if not (0.0 <= max_ccr <= 1.0):
+            raise ValueError(f"`expect.max_click_change_ratio` must be in [0.0, 1.0], got {max_ccr}")
+
+    v = get("max_white_canvas_loss_ratio", unset)
+    if v is unset:
+        max_wcl = 0.42
+    else:
+        max_wcl = v if type(v) is float else float(v)
+        if not (0.0 <= max_wcl <= 1.0):
+            raise ValueError(f"`expect.max_white_canvas_loss_ratio` must be in [0.0, 1.0], got {max_wcl}")
+
+    v = get("max_dominant_fill_ratio", unset)
+    if v is unset:
+        max_dfr = 0.48
+    else:
+        max_dfr = v if type(v) is float else float(v)
+        if not (0.0 <= max_dfr <= 1.0):
+            raise ValueError(f"`expect.max_dominant_fill_ratio` must be in [0.0, 1.0], got {max_dfr}")
+
+    v = get("min_drag_change_ratio", unset)
+    if v is unset:
+        min_dcr = 0.00015
+    else:
+        min_dcr = v if type(v) is float else float(v)
+        if not (0.0 <= min_dcr <= 1.0):
+            raise ValueError(f"`expect.min_drag_change_ratio` must be in [0.0, 1.0], got {min_dcr}")
+
+    v = get("max_drag_change_ratio", unset)
+    if v is unset:
+        max_dcr = 0.55
+    else:
+        max_dcr = v if type(v) is float else float(v)
+        if not (0.0 <= max_dcr <= 1.0):
+            raise ValueError(f"`expect.max_drag_change_ratio` must be in [0.0, 1.0], got {max_dcr}")
+
+    return _new_action_expectation(
+        keep_proc,
+        max_ccr,
+        max_wcl,
+        max_dfr,
+        min_dcr,
+        max_dcr,
+        get("allow_window_switch", False),
+        get("allow_same_process_window_switch", False),
+        get("require_visual_evidence", True),
+        get("prevent_flood_leak", False),
+    )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VerificationReport:
     ok: bool
     status: str = "passed"  # "passed" | "failed" | "insufficient_evidence" | "skipped"

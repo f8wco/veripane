@@ -17701,6 +17701,133 @@ def read_win32_windows_event_log_and_reliability_posture() -> dict[str, Any] | N
         return None
 
 
+_AUDIO_DUCKING_MAP: dict[int, str] = {
+    0: "mute_others",
+    1: "reduce_80pct",
+    2: "reduce_50pct",
+    3: "do_nothing",
+}
+
+
+def read_win32_windows_speech_and_dictation_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-elevation, zero-mic, zero-PII Windows Speech Privacy, Dictation & TTS posture reader.
+
+    Uses pure stdlib non-elevated HKCU/HKLM `winreg`. Never activates microphone hardware and never reads
+    dictation transcripts, custom dictionaries, voice file paths, account IDs, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        hkcu = winreg.HKEY_CURRENT_USER
+        kread = winreg.KEY_READ
+
+        def _q(root: Any, subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(root, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        def _count_subkeys(root: Any, subkey: str) -> int:
+            try:
+                with winreg.OpenKey(root, subkey, 0, kread) as k:
+                    n_sub, _, _ = winreg.QueryInfoKey(k)
+                    return int(n_sub)
+            except OSError:
+                return 0
+
+        def _scan_tts_tokens(root: Any, subkey: str) -> tuple[int, bool, bool]:
+            cnt = 0
+            has_zh = False
+            has_en = False
+            try:
+                with winreg.OpenKey(root, subkey, 0, kread) as k:
+                    n_sub, _, _ = winreg.QueryInfoKey(k)
+                    cnt = int(n_sub)
+                    for i in range(cnt):
+                        sub = winreg.EnumKey(k, i)
+                        sl = sub.lower()
+                        if "zh-cn" in sl or "chs" in sl or "2052" in sl or "huihui" in sl or "yaoyao" in sl or "kangkang" in sl:
+                            has_zh = True
+                        if "en-us" in sl or "enu" in sl or "1033" in sl or "david" in sl or "zira" in sl or "mark" in sl:
+                            has_en = True
+                        if not (has_zh and has_en):
+                            try:
+                                with winreg.OpenKey(k, f"{sub}\\Attributes", 0, kread) as ak:
+                                    lang, _ = winreg.QueryValueEx(ak, "Language")
+                                    ll = str(lang).lower()
+                                    if "804" in ll:
+                                        has_zh = True
+                                    if "409" in ll:
+                                        has_en = True
+                            except OSError:
+                                pass
+            except OSError:
+                pass
+            return (cnt, has_zh, has_en)
+
+        osp_v = _q(hkcu, r"Software\Microsoft\Speech_OneCore\Settings\OnlineSpeechPrivacy", "HasAccepted")
+        online_speech = bool(isinstance(osp_v, int) and osp_v == 1)
+
+        inp_pol_v = _q(hklm, r"SOFTWARE\Policies\Microsoft\InputPersonalization", "AllowInputPersonalization")
+        online_pol_ok = not (isinstance(inp_pol_v, int) and inp_pol_v == 0)
+
+        smu_v = _q(hklm, r"SOFTWARE\Policies\Microsoft\Speech", "AllowSpeechModelUpdate")
+        model_upd_ok = not (isinstance(smu_v, int) and smu_v == 0)
+
+        va_key = r"Software\Microsoft\Speech_OneCore\Settings\VoiceActivation\UserPreferenceForAllApps"
+        va_v = _q(hkcu, va_key, "AgentActivationEnabled")
+        voice_act = bool(isinstance(va_v, int) and va_v == 1)
+        va_lk_v = _q(hkcu, va_key, "AgentActivationOnLockScreenEnabled")
+        voice_act_lock = bool(isinstance(va_lk_v, int) and va_lk_v == 1)
+
+        ap_v = _q(hkcu, r"Software\Microsoft\Input\Settings", "EnableVoiceTypingAutoPunctuation")
+        auto_punct = bool(isinstance(ap_v, int) and ap_v == 1)
+
+        nar_v = _q(hkcu, r"Software\Microsoft\Narrator\NoRoam", "RunningState")
+        narrator_run = bool(isinstance(nar_v, int) and nar_v == 1)
+
+        duck_v = _q(hkcu, r"Software\Microsoft\Multimedia\Audio", "UserDuckingPreference")
+        duck_mode = _AUDIO_DUCKING_MAP.get(duck_v, "default") if isinstance(duck_v, int) else "default"
+
+        sapi_cnt, sapi_zh, sapi_en = _scan_tts_tokens(hklm, r"SOFTWARE\Microsoft\Speech\Voices\Tokens")
+        one_cnt, one_zh, one_en = _scan_tts_tokens(hklm, r"SOFTWARE\Microsoft\Speech_OneCore\Voices\Tokens")
+        tot_tts = sapi_cnt + one_cnt
+        has_zh = bool(sapi_zh or one_zh)
+        has_en = bool(sapi_en or one_en)
+
+        sapi_rec = _count_subkeys(hklm, r"SOFTWARE\Microsoft\Speech\Recognizers\Tokens")
+        one_rec = _count_subkeys(hklm, r"SOFTWARE\Microsoft\Speech_OneCore\Recognizers\Tokens")
+
+        return {
+            "online_speech_recognition_enabled": online_speech,
+            "online_speech_policy_allowed": online_pol_ok,
+            "speech_model_update_policy_allowed": model_upd_ok,
+            "voice_activation_enabled": voice_act,
+            "voice_activation_on_lockscreen": voice_act_lock,
+            "voice_typing_auto_punctuation": auto_punct,
+            "narrator_running": narrator_run,
+            "audio_ducking_mode": duck_mode,
+            "sapi_tts_voice_count": sapi_cnt,
+            "onecore_tts_voice_count": one_cnt,
+            "total_tts_voice_count": tot_tts,
+            "has_zh_cn_tts_voice": has_zh,
+            "has_en_us_tts_voice": has_en,
+            "sapi_recognizer_count": sapi_rec,
+            "onecore_recognizer_count": one_rec,
+            "offline_speech_privacy_isolated": not online_speech,
+            "tts_speech_ready": tot_tts > 0,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_speech_and_dictation_posture failed: %s", exc)
+        return None
+
+
+
 
 
 
