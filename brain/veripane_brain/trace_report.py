@@ -88,6 +88,7 @@ _STEP_DURATION_KEYS = (
     "time_sync_clock_result",
     "clipboard_shell_policy_result",
     "filesystem_codepage_result",
+    "dwm_composition_result",
     "form_result",
     "window_list_result",
     "monitors_result",

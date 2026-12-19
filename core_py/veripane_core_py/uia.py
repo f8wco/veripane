@@ -17014,3 +17014,182 @@ def read_win32_windows_filesystem_and_codepage_posture() -> dict[str, Any] | Non
         return None
 
 
+_DWM_COMP_LOCK = threading.Lock()
+_DWM_COMP_DLLS: tuple[Any, Any, Any, int] | None = None
+_DWM_COMP_TLS = threading.local()
+
+
+class _UNSIGNED_RATIO(ctypes.Structure):
+    _fields_ = [("uiNumerator", wintypes.UINT), ("uiDenominator", wintypes.UINT)]
+
+
+class _DWM_TIMING_INFO(ctypes.Structure):
+    _pack_ = 1
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("rateRefresh", _UNSIGNED_RATIO),
+        ("qpcRefreshPeriod", ctypes.c_uint64),
+        ("rateCompose", _UNSIGNED_RATIO),
+        ("qpcVBlank", ctypes.c_uint64),
+        ("cRefresh", ctypes.c_uint64),
+        ("cDXRefresh", wintypes.UINT),
+        ("qpcCompose", ctypes.c_uint64),
+        ("cFrame", ctypes.c_uint64),
+        ("cDXPresent", wintypes.UINT),
+        ("cRefreshFrame", ctypes.c_uint64),
+        ("cFrameSubmitted", ctypes.c_uint64),
+        ("cDXPresentSubmitted", wintypes.UINT),
+        ("cFrameConfirmed", ctypes.c_uint64),
+        ("cDXPresentConfirmed", wintypes.UINT),
+        ("cRefreshConfirmed", ctypes.c_uint64),
+        ("cDXRefreshConfirmed", wintypes.UINT),
+        ("cFramesLate", ctypes.c_uint64),
+        ("cFramesOutstanding", wintypes.UINT),
+        ("cFrameDisplayed", ctypes.c_uint64),
+        ("qpcFrameDisplayed", ctypes.c_uint64),
+        ("cRefreshFrameDisplayed", ctypes.c_uint64),
+        ("cFrameComplete", ctypes.c_uint64),
+        ("qpcFrameComplete", ctypes.c_uint64),
+        ("cFramePending", ctypes.c_uint64),
+        ("qpcFramePending", ctypes.c_uint64),
+        ("cFramesDisplayed", ctypes.c_uint64),
+        ("cFramesComplete", ctypes.c_uint64),
+        ("cFramesPending", ctypes.c_uint64),
+        ("cFramesAvailable", ctypes.c_uint64),
+        ("cFramesDropped", ctypes.c_uint64),
+        ("cFramesMissed", ctypes.c_uint64),
+        ("cRefreshNextDisplayed", ctypes.c_uint64),
+        ("cRefreshNextPresented", ctypes.c_uint64),
+        ("cRefreshesDisplayed", ctypes.c_uint64),
+        ("cRefreshesPresented", ctypes.c_uint64),
+        ("cRefreshStarted", ctypes.c_uint64),
+        ("cPixelsReceived", ctypes.c_uint64),
+        ("cPixelsDrawn", ctypes.c_uint64),
+        ("cBuffersEmpty", ctypes.c_uint64),
+    ]
+
+
+def _get_dwm_comp_dlls() -> tuple[Any, Any, Any, int]:
+    global _DWM_COMP_DLLS
+    if _DWM_COMP_DLLS is not None:
+        return _DWM_COMP_DLLS
+    with _DWM_COMP_LOCK:
+        if _DWM_COMP_DLLS is not None:
+            return _DWM_COMP_DLLS
+        dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
+        dwm.DwmIsCompositionEnabled.argtypes = [ctypes.POINTER(wintypes.BOOL)]
+        dwm.DwmIsCompositionEnabled.restype = ctypes.c_long
+        dwm.DwmGetCompositionTimingInfo.argtypes = [wintypes.HWND, ctypes.POINTER(_DWM_TIMING_INFO)]
+        dwm.DwmGetCompositionTimingInfo.restype = ctypes.c_long
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.QueryPerformanceFrequency.argtypes = [ctypes.POINTER(ctypes.c_int64)]
+        k32.QueryPerformanceFrequency.restype = wintypes.BOOL
+        qpf = ctypes.c_int64(0)
+        k32.QueryPerformanceFrequency(ctypes.byref(qpf))
+        _DWM_COMP_DLLS = (dwm, u32, k32, int(qpf.value))
+    return _DWM_COMP_DLLS
+
+
+def read_win32_windows_graphics_capture_and_dwm_composition() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows DWM composition timing, HAGS GPU scheduling, MPO & capture health reader.
+
+    Uses only pre-bound Microsoft-signed `dwmapi.dll` + `user32.dll` + `kernel32.dll` + non-elevated `winreg`.
+    Strictly zero PII: never reads window titles, process names, GPU LUIDs, serials, paths, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        dwm, u32, _k32, qpf_val = _get_dwm_comp_dlls()
+        buf = getattr(_DWM_COMP_TLS, "buf", None)
+        if buf is None:
+            en = wintypes.BOOL(0)
+            ti = _DWM_TIMING_INFO()
+            ti.cbSize = ctypes.sizeof(ti)
+            buf = (en, ctypes.byref(en), ti, ctypes.byref(ti), ctypes.sizeof(ti))
+            _DWM_COMP_TLS.buf = buf
+        en, p_en, ti, p_ti, ti_sz = buf
+
+        dwm_en = False
+        if dwm.DwmIsCompositionEnabled(p_en) == 0:
+            dwm_en = bool(en.value)
+
+        ti.cbSize = ti_sz
+        timing_ok = dwm.DwmGetCompositionTimingInfo(None, p_ti) == 0
+        if timing_ok:
+            ref_den = int(ti.rateRefresh.uiDenominator)
+            cmp_den = int(ti.rateCompose.uiDenominator)
+            ref_hz = round(int(ti.rateRefresh.uiNumerator) / ref_den, 3) if ref_den else 0.0
+            cmp_hz = round(int(ti.rateCompose.uiNumerator) / cmp_den, 3) if cmp_den else 0.0
+            period_ms = round((int(ti.qpcRefreshPeriod) / qpf_val) * 1000.0, 3) if qpf_val > 0 else 0.0
+            dropped = int(ti.cFramesDropped)
+            missed = int(ti.cFramesMissed)
+            late = int(ti.cFramesLate)
+        else:
+            ref_hz = 0.0
+            cmp_hz = 0.0
+            period_ms = 0.0
+            dropped = 0
+            missed = 0
+            late = 0
+
+        remote_sess = bool(u32.GetSystemMetrics(0x1000))  # SM_REMOTESESSION
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        hkcu = winreg.HKEY_CURRENT_USER
+        kread = winreg.KEY_READ
+
+        def _q(root: Any, subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(root, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        hags_v = _q(hklm, r"SYSTEM\CurrentControlSet\Control\GraphicsDrivers", "HwSchMode")
+        hags_en = bool(isinstance(hags_v, int) and hags_v == 2)
+
+        mpo_v = _q(hklm, r"SOFTWARE\Microsoft\Windows\Dwm", "OverlayTestMode")
+        mpo_dis = bool(isinstance(mpo_v, int) and mpo_v == 5)
+
+        trans_v = _q(hkcu, r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize", "EnableTransparency")
+        trans_en = True if not isinstance(trans_v, int) else (trans_v != 0)
+
+        allow_dvr_v = _q(hklm, r"SOFTWARE\Policies\Microsoft\Windows\GameDVR", "AllowGameDVR")
+        dvr_u_v = _q(hkcu, r"System\GameConfigStore", "GameDVR_Enabled")
+        dvr_pol_ok = not (isinstance(allow_dvr_v, int) and allow_dvr_v == 0)
+        game_dvr_en = bool(dvr_pol_ok and (not isinstance(dvr_u_v, int) or dvr_u_v != 0))
+
+        gm_v = _q(hkcu, r"Software\Microsoft\GameBar", "AutoGameModeEnabled")
+        game_mode_en = True if not isinstance(gm_v, int) else (gm_v != 0)
+
+        comp_healthy = bool(dwm_en and (not remote_sess) and ((not timing_ok) or period_ms > 0.0))
+
+        return {
+            "dwm_composition_enabled": dwm_en,
+            "dwm_timing_available": timing_ok,
+            "dwm_refresh_rate_hz": ref_hz,
+            "dwm_compose_rate_hz": cmp_hz,
+            "dwm_frame_period_ms": period_ms,
+            "dwm_frames_dropped": dropped,
+            "dwm_frames_missed": missed,
+            "dwm_frames_late": late,
+            "remote_session": remote_sess,
+            "hardware_gpu_scheduling_enabled": hags_en,
+            "mpo_disabled_by_policy": mpo_dis,
+            "transparency_enabled": trans_en,
+            "game_dvr_enabled": game_dvr_en,
+            "game_mode_enabled": game_mode_en,
+            "wgc_and_dxgi_compositor_healthy": comp_healthy,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_graphics_capture_and_dwm_composition failed: %s", exc)
+        return None
+
+
+

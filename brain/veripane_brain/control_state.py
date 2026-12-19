@@ -20924,3 +20924,384 @@ async def execute_read_windows_filesystem_and_codepage_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 85th Zero-Coordinate Semantic Primitive Milestone:
+# `kind: "read_windows_graphics_capture_and_dwm_composition"` (v0.90.0)
+# ---------------------------------------------------------------------------
+
+_READ_DWM_COMP_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_dwm_composition_enabled",
+        "expect_min_refresh_hz",
+        "expect_hardware_gpu_scheduling",
+        "expect_not_remote_session",
+        "expect_game_dvr_enabled",
+        "expect_compositor_healthy",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsGraphicsCaptureAndDwmCompositionSpec:
+    expect_dwm_composition_enabled: bool | None = None
+    expect_min_refresh_hz: float | None = None
+    expect_hardware_gpu_scheduling: bool | None = None
+    expect_not_remote_session: bool | None = None
+    expect_game_dvr_enabled: bool | None = None
+    expect_compositor_healthy: bool | None = None
+
+
+_RWGC_S0 = ReadWindowsGraphicsCaptureAndDwmCompositionSpec.expect_dwm_composition_enabled.__set__
+_RWGC_S1 = ReadWindowsGraphicsCaptureAndDwmCompositionSpec.expect_min_refresh_hz.__set__
+_RWGC_S2 = ReadWindowsGraphicsCaptureAndDwmCompositionSpec.expect_hardware_gpu_scheduling.__set__
+_RWGC_S3 = ReadWindowsGraphicsCaptureAndDwmCompositionSpec.expect_not_remote_session.__set__
+_RWGC_S4 = ReadWindowsGraphicsCaptureAndDwmCompositionSpec.expect_game_dvr_enabled.__set__
+_RWGC_S5 = ReadWindowsGraphicsCaptureAndDwmCompositionSpec.expect_compositor_healthy.__set__
+
+
+def _new_read_windows_graphics_capture_and_dwm_composition_spec(
+    expect_dwm_composition_enabled: bool | None = None,
+    expect_min_refresh_hz: float | None = None,
+    expect_hardware_gpu_scheduling: bool | None = None,
+    expect_not_remote_session: bool | None = None,
+    expect_game_dvr_enabled: bool | None = None,
+    expect_compositor_healthy: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsGraphicsCaptureAndDwmCompositionSpec,
+    _s0: Any = _RWGC_S0,
+    _s1: Any = _RWGC_S1,
+    _s2: Any = _RWGC_S2,
+    _s3: Any = _RWGC_S3,
+    _s4: Any = _RWGC_S4,
+    _s5: Any = _RWGC_S5,
+) -> ReadWindowsGraphicsCaptureAndDwmCompositionSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_dwm_composition_enabled)
+    _s1(obj, expect_min_refresh_hz)
+    _s2(obj, expect_hardware_gpu_scheduling)
+    _s3(obj, expect_not_remote_session)
+    _s4(obj, expect_game_dvr_enabled)
+    _s5(obj, expect_compositor_healthy)
+    return obj
+
+
+@dataclass
+class ReadWindowsGraphicsCaptureAndDwmCompositionOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    dwm_composition_enabled: bool = False
+    dwm_timing_available: bool = False
+    dwm_refresh_rate_hz: float = 0.0
+    dwm_compose_rate_hz: float = 0.0
+    dwm_frame_period_ms: float = 0.0
+    dwm_frames_dropped: int = 0
+    dwm_frames_missed: int = 0
+    dwm_frames_late: int = 0
+    remote_session: bool = False
+    hardware_gpu_scheduling_enabled: bool = False
+    mpo_disabled_by_policy: bool = False
+    transparency_enabled: bool = True
+    game_dvr_enabled: bool = False
+    game_mode_enabled: bool = True
+    wgc_and_dxgi_compositor_healthy: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "dwm_composition_enabled": self.dwm_composition_enabled,
+            "dwm_timing_available": self.dwm_timing_available,
+            "dwm_refresh_rate_hz": self.dwm_refresh_rate_hz,
+            "dwm_compose_rate_hz": self.dwm_compose_rate_hz,
+            "dwm_frame_period_ms": self.dwm_frame_period_ms,
+            "dwm_frames_dropped": self.dwm_frames_dropped,
+            "dwm_frames_missed": self.dwm_frames_missed,
+            "dwm_frames_late": self.dwm_frames_late,
+            "remote_session": self.remote_session,
+            "hardware_gpu_scheduling_enabled": self.hardware_gpu_scheduling_enabled,
+            "mpo_disabled_by_policy": self.mpo_disabled_by_policy,
+            "transparency_enabled": self.transparency_enabled,
+            "game_dvr_enabled": self.game_dvr_enabled,
+            "game_mode_enabled": self.game_mode_enabled,
+            "wgc_and_dxgi_compositor_healthy": self.wgc_and_dxgi_compositor_healthy,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_graphics_capture_and_dwm_composition_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsGraphicsCaptureAndDwmCompositionSpec:
+    """Validates a `kind: 'read_windows_graphics_capture_and_dwm_composition'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_graphics_capture_and_dwm_composition action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_graphics_capture_and_dwm_composition"
+        and kind_v.strip().lower() != "read_windows_graphics_capture_and_dwm_composition"
+    ):
+        raise ValueError("action kind must be 'read_windows_graphics_capture_and_dwm_composition'")
+    if len(raw) == 1:
+        return _new_read_windows_graphics_capture_and_dwm_composition_spec()
+    if not (raw.keys() <= _READ_DWM_COMP_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_DWM_COMP_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_graphics_capture_and_dwm_composition has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_dwm: bool | None = None
+    if "expect_dwm_composition_enabled" in raw:
+        exp_dwm = raw["expect_dwm_composition_enabled"]
+        if exp_dwm is not None and type(exp_dwm) is not bool:
+            raise ValueError(
+                "read_windows_graphics_capture_and_dwm_composition.expect_dwm_composition_enabled must be a boolean"
+            )
+
+    min_hz: float | None = None
+    if "expect_min_refresh_hz" in raw:
+        v = raw["expect_min_refresh_hz"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                fv = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(
+                    "read_windows_graphics_capture_and_dwm_composition.expect_min_refresh_hz must be a number in [1, 1000]"
+                )
+            else:
+                fv = float(v)
+            if fv < 1.0 or fv > 1000.0:
+                raise ValueError(
+                    "read_windows_graphics_capture_and_dwm_composition.expect_min_refresh_hz must be a number in [1, 1000]"
+                )
+            min_hz = fv
+
+    exp_hags: bool | None = None
+    if "expect_hardware_gpu_scheduling" in raw:
+        exp_hags = raw["expect_hardware_gpu_scheduling"]
+        if exp_hags is not None and type(exp_hags) is not bool:
+            raise ValueError(
+                "read_windows_graphics_capture_and_dwm_composition.expect_hardware_gpu_scheduling must be a boolean"
+            )
+
+    exp_nrem: bool | None = None
+    if "expect_not_remote_session" in raw:
+        exp_nrem = raw["expect_not_remote_session"]
+        if exp_nrem is not None and type(exp_nrem) is not bool:
+            raise ValueError(
+                "read_windows_graphics_capture_and_dwm_composition.expect_not_remote_session must be a boolean"
+            )
+
+    exp_dvr: bool | None = None
+    if "expect_game_dvr_enabled" in raw:
+        exp_dvr = raw["expect_game_dvr_enabled"]
+        if exp_dvr is not None and type(exp_dvr) is not bool:
+            raise ValueError(
+                "read_windows_graphics_capture_and_dwm_composition.expect_game_dvr_enabled must be a boolean"
+            )
+
+    exp_hlth: bool | None = None
+    if "expect_compositor_healthy" in raw:
+        exp_hlth = raw["expect_compositor_healthy"]
+        if exp_hlth is not None and type(exp_hlth) is not bool:
+            raise ValueError(
+                "read_windows_graphics_capture_and_dwm_composition.expect_compositor_healthy must be a boolean"
+            )
+
+    return _new_read_windows_graphics_capture_and_dwm_composition_spec(
+        exp_dwm, min_hz, exp_hags, exp_nrem, exp_dvr, exp_hlth
+    )
+
+
+def _default_native_windows_graphics_capture_and_dwm_composition() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_graphics_capture_and_dwm_composition
+
+        return read_win32_windows_graphics_capture_and_dwm_composition()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_graphics_capture_and_dwm_composition(
+    spec: ReadWindowsGraphicsCaptureAndDwmCompositionSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_dwm_comp_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsGraphicsCaptureAndDwmCompositionOutcome:
+    """Zero-screenshot, zero-PII Windows DWM composition timing, HAGS GPU scheduling & capture health sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_graphics_capture_and_dwm_composition: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_graphics_capture_and_dwm_composition blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_dwm_comp_fn
+        if native_dwm_comp_fn is not None
+        else _default_native_windows_graphics_capture_and_dwm_composition
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="dwm_composition_unavailable",
+            reason=f"read_windows_graphics_capture_and_dwm_composition: Windows DWM timing unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    dwm_en = bool(raw.get("dwm_composition_enabled", False))
+    timing_ok = bool(raw.get("dwm_timing_available", False))
+    ref_hz = round(max(0.0, float(raw.get("dwm_refresh_rate_hz") or 0.0)), 3)
+    cmp_hz = round(max(0.0, float(raw.get("dwm_compose_rate_hz") or 0.0)), 3)
+    period_ms = round(max(0.0, float(raw.get("dwm_frame_period_ms") or 0.0)), 3)
+    dropped = max(0, int(raw.get("dwm_frames_dropped") or 0))
+    missed = max(0, int(raw.get("dwm_frames_missed") or 0))
+    late = max(0, int(raw.get("dwm_frames_late") or 0))
+    rem = bool(raw.get("remote_session", False))
+    hags = bool(raw.get("hardware_gpu_scheduling_enabled", False))
+    mpo_dis = bool(raw.get("mpo_disabled_by_policy", False))
+    trans = bool(raw.get("transparency_enabled", True))
+    dvr = bool(raw.get("game_dvr_enabled", False))
+    gm = bool(raw.get("game_mode_enabled", True))
+    healthy = bool(raw.get("wgc_and_dxgi_compositor_healthy", dwm_en and (not rem)))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "dwm_composition_enabled": dwm_en,
+        "dwm_timing_available": timing_ok,
+        "dwm_refresh_rate_hz": ref_hz,
+        "dwm_compose_rate_hz": cmp_hz,
+        "dwm_frame_period_ms": period_ms,
+        "dwm_frames_dropped": dropped,
+        "dwm_frames_missed": missed,
+        "dwm_frames_late": late,
+        "remote_session": rem,
+        "hardware_gpu_scheduling_enabled": hags,
+        "mpo_disabled_by_policy": mpo_dis,
+        "transparency_enabled": trans,
+        "game_dvr_enabled": dvr,
+        "game_mode_enabled": gm,
+        "wgc_and_dxgi_compositor_healthy": healthy,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_dwm_composition_enabled is not None and dwm_en != spec.expect_dwm_composition_enabled:
+        return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="dwm_composition_mismatch",
+            reason=f"read_windows_graphics_capture_and_dwm_composition expected dwm_composition_enabled={spec.expect_dwm_composition_enabled}, got {dwm_en} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_min_refresh_hz is not None and ref_hz < spec.expect_min_refresh_hz:
+        return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="dwm_refresh_hz_below_min",
+            reason=f"read_windows_graphics_capture_and_dwm_composition expected dwm_refresh_rate_hz >= {spec.expect_min_refresh_hz}, got {ref_hz} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_hardware_gpu_scheduling is not None and hags != spec.expect_hardware_gpu_scheduling:
+        return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="hags_scheduling_mismatch",
+            reason=f"read_windows_graphics_capture_and_dwm_composition expected hardware_gpu_scheduling_enabled={spec.expect_hardware_gpu_scheduling}, got {hags} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_not_remote_session is not None and (not rem) != spec.expect_not_remote_session:
+        return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="remote_session_mismatch",
+            reason=f"read_windows_graphics_capture_and_dwm_composition expected not_remote_session={spec.expect_not_remote_session}, got remote={rem} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_game_dvr_enabled is not None and dvr != spec.expect_game_dvr_enabled:
+        return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="game_dvr_mismatch",
+            reason=f"read_windows_graphics_capture_and_dwm_composition expected game_dvr_enabled={spec.expect_game_dvr_enabled}, got {dvr} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_compositor_healthy is not None and healthy != spec.expect_compositor_healthy:
+        return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="compositor_healthy_mismatch",
+            reason=f"read_windows_graphics_capture_and_dwm_composition expected wgc_and_dxgi_compositor_healthy={spec.expect_compositor_healthy}, got {healthy} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadWindowsGraphicsCaptureAndDwmCompositionOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_graphics_capture_and_dwm_composition: dwm={dwm_en}, "
+            f"refresh={ref_hz}Hz ({period_ms}ms), dropped={dropped}/missed={missed}, "
+            f"hags={hags}, dvr={dvr}, healthy={healthy} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+
