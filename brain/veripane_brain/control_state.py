@@ -16618,3 +16618,327 @@ async def execute_read_usb_and_storage_topology(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 78th Zero-Coordinate Primitive: read_display_dpi_and_scaling_profile
+# ---------------------------------------------------------------------------
+
+_READ_DPI_SCALING_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    (
+        "kind",
+        "expect_per_monitor_v2",
+        "expect_primary_scale_percent",
+        "expect_max_scale_percent",
+        "expect_mixed_dpi_active",
+        "expect_fractional_scaling",
+        "expect_coordinate_mapping_safe",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadDisplayDpiAndScalingProfileSpec:
+    expect_per_monitor_v2: bool | None = None
+    expect_primary_scale_percent: int | None = None
+    expect_max_scale_percent: int | None = None
+    expect_mixed_dpi_active: bool | None = None
+    expect_fractional_scaling: bool | None = None
+    expect_coordinate_mapping_safe: bool | None = None
+
+
+@dataclass
+class ReadDisplayDpiAndScalingProfileOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    process_dpi_awareness: str = "unknown"
+    is_per_monitor_v2: bool = False
+    system_dpi: int = 96
+    system_scale_percent: int = 100
+    monitor_count: int = 0
+    primary_effective_dpi: int = 96
+    primary_scale_percent: int = 100
+    primary_raw_dpi: int = 96
+    min_scale_percent: int = 100
+    max_scale_percent: int = 100
+    any_fractional_scaling: bool = False
+    mixed_dpi_active: bool = False
+    virtual_desktop_rect_px: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    coordinate_mapping_safe: bool = False
+    monitors: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    blocked_by_emergency_stop: bool = False
+    elapsed_ms: float = 0.0
+    last_uia: UiaSnapshotMessage | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "process_dpi_awareness": self.process_dpi_awareness,
+            "is_per_monitor_v2": self.is_per_monitor_v2,
+            "system_dpi": self.system_dpi,
+            "system_scale_percent": self.system_scale_percent,
+            "monitor_count": self.monitor_count,
+            "primary_effective_dpi": self.primary_effective_dpi,
+            "primary_scale_percent": self.primary_scale_percent,
+            "primary_raw_dpi": self.primary_raw_dpi,
+            "min_scale_percent": self.min_scale_percent,
+            "max_scale_percent": self.max_scale_percent,
+            "any_fractional_scaling": self.any_fractional_scaling,
+            "mixed_dpi_active": self.mixed_dpi_active,
+            "virtual_desktop_rect_px": list(self.virtual_desktop_rect_px),
+            "coordinate_mapping_safe": self.coordinate_mapping_safe,
+            "monitors": list(self.monitors),
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_display_dpi_and_scaling_profile_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadDisplayDpiAndScalingProfileSpec:
+    """Validates a `kind: 'read_display_dpi_and_scaling_profile'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_display_dpi_and_scaling_profile action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_display_dpi_and_scaling_profile"
+        and kind_v.strip().lower() != "read_display_dpi_and_scaling_profile"
+    ):
+        raise ValueError("action kind must be 'read_display_dpi_and_scaling_profile'")
+    if not (raw.keys() <= _READ_DPI_SCALING_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_DPI_SCALING_ALLOWED_FIELDS)
+        raise ValueError(f"read_display_dpi_and_scaling_profile has unsupported fields: {', '.join(unknown)}")
+
+    if len(raw) == 1:
+        return ReadDisplayDpiAndScalingProfileSpec()
+
+    exp_pmv2: bool | None = None
+    if "expect_per_monitor_v2" in raw:
+        exp_pmv2 = raw["expect_per_monitor_v2"]
+        if exp_pmv2 is not None and type(exp_pmv2) is not bool:
+            raise ValueError("read_display_dpi_and_scaling_profile.expect_per_monitor_v2 must be a boolean")
+
+    exp_pri_s: int | None = None
+    if "expect_primary_scale_percent" in raw:
+        v = raw["expect_primary_scale_percent"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 50 or v > 500:
+                raise ValueError(
+                    "read_display_dpi_and_scaling_profile.expect_primary_scale_percent must be an integer in [50, 500]"
+                )
+            exp_pri_s = v if type(v) is int else int(v)
+
+    exp_max_s: int | None = None
+    if "expect_max_scale_percent" in raw:
+        v = raw["expect_max_scale_percent"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 50 or v > 500:
+                raise ValueError(
+                    "read_display_dpi_and_scaling_profile.expect_max_scale_percent must be an integer in [50, 500]"
+                )
+            exp_max_s = v if type(v) is int else int(v)
+
+    exp_mix: bool | None = None
+    if "expect_mixed_dpi_active" in raw:
+        exp_mix = raw["expect_mixed_dpi_active"]
+        if exp_mix is not None and type(exp_mix) is not bool:
+            raise ValueError("read_display_dpi_and_scaling_profile.expect_mixed_dpi_active must be a boolean")
+
+    exp_frac: bool | None = None
+    if "expect_fractional_scaling" in raw:
+        exp_frac = raw["expect_fractional_scaling"]
+        if exp_frac is not None and type(exp_frac) is not bool:
+            raise ValueError("read_display_dpi_and_scaling_profile.expect_fractional_scaling must be a boolean")
+
+    exp_safe: bool | None = None
+    if "expect_coordinate_mapping_safe" in raw:
+        exp_safe = raw["expect_coordinate_mapping_safe"]
+        if exp_safe is not None and type(exp_safe) is not bool:
+            raise ValueError("read_display_dpi_and_scaling_profile.expect_coordinate_mapping_safe must be a boolean")
+
+    return ReadDisplayDpiAndScalingProfileSpec(exp_pmv2, exp_pri_s, exp_max_s, exp_mix, exp_frac, exp_safe)
+
+
+def _default_native_display_dpi_and_scaling_profile() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_display_dpi_and_scaling_profile
+
+        return read_win32_display_dpi_and_scaling_profile()
+    except Exception:
+        return None
+
+
+async def execute_read_display_dpi_and_scaling_profile(
+    spec: ReadDisplayDpiAndScalingProfileSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_dpi_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadDisplayDpiAndScalingProfileOutcome:
+    """Executes `kind: 'read_display_dpi_and_scaling_profile'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadDisplayDpiAndScalingProfileOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_display_dpi_and_scaling_profile",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadDisplayDpiAndScalingProfileOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_display_dpi_and_scaling_profile blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_dpi_fn if native_dpi_fn is not None else _default_native_display_dpi_and_scaling_profile
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadDisplayDpiAndScalingProfileOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="dpi_scaling_unavailable",
+            reason=f"read_display_dpi_and_scaling_profile: Win32 DPI API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    mons = [m for m in (raw.get("monitors") or []) if isinstance(m, dict)][:32]
+    aware_s = str(raw.get("process_dpi_awareness") or "unknown").lower()
+    pmv2 = bool(raw.get("is_per_monitor_v2", aware_s == "per_monitor_v2"))
+    sys_dpi = max(48, int(raw.get("system_dpi") or 96))
+    sys_sc = max(50, int(raw.get("system_scale_percent") or round(sys_dpi * 100.0 / 96.0)))
+    m_cnt = max(0, int(raw.get("monitor_count") or len(mons)))
+    pri_dpi = max(48, int(raw.get("primary_effective_dpi") or sys_dpi))
+    pri_sc = max(50, int(raw.get("primary_scale_percent") or sys_sc))
+    pri_raw = max(48, int(raw.get("primary_raw_dpi") or pri_dpi))
+    min_sc = max(50, int(raw.get("min_scale_percent") or pri_sc))
+    max_sc = max(50, int(raw.get("max_scale_percent") or pri_sc))
+    any_frac = bool(raw.get("any_fractional_scaling", (pri_sc % 100) != 0))
+    mixed = bool(raw.get("mixed_dpi_active", min_sc != max_sc))
+    vrect_raw = raw.get("virtual_desktop_rect_px")
+    vrect = [int(x) for x in vrect_raw[:4]] if isinstance(vrect_raw, (list, tuple)) and len(vrect_raw) >= 4 else [0, 0, 0, 0]
+    safe = bool(raw.get("coordinate_mapping_safe", pmv2 or (not mixed and max_sc == 100)))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "process_dpi_awareness": aware_s,
+        "is_per_monitor_v2": pmv2,
+        "system_dpi": sys_dpi,
+        "system_scale_percent": sys_sc,
+        "monitor_count": m_cnt,
+        "primary_effective_dpi": pri_dpi,
+        "primary_scale_percent": pri_sc,
+        "primary_raw_dpi": pri_raw,
+        "min_scale_percent": min_sc,
+        "max_scale_percent": max_sc,
+        "any_fractional_scaling": any_frac,
+        "mixed_dpi_active": mixed,
+        "virtual_desktop_rect_px": vrect,
+        "coordinate_mapping_safe": safe,
+        "monitors": mons,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_per_monitor_v2 is not None and pmv2 != spec.expect_per_monitor_v2:
+        return ReadDisplayDpiAndScalingProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="dpi_awareness_mismatch",
+            reason=f"read_display_dpi_and_scaling_profile expected is_per_monitor_v2={spec.expect_per_monitor_v2}, got {pmv2} ({aware_s}) ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_primary_scale_percent is not None and pri_sc != spec.expect_primary_scale_percent:
+        return ReadDisplayDpiAndScalingProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="primary_scale_mismatch",
+            reason=f"read_display_dpi_and_scaling_profile expected primary_scale_percent={spec.expect_primary_scale_percent}%, got {pri_sc}% ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_max_scale_percent is not None and max_sc > spec.expect_max_scale_percent:
+        return ReadDisplayDpiAndScalingProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="max_scale_exceeded",
+            reason=f"read_display_dpi_and_scaling_profile expected max_scale_percent <= {spec.expect_max_scale_percent}%, got {max_sc}% ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_mixed_dpi_active is not None and mixed != spec.expect_mixed_dpi_active:
+        return ReadDisplayDpiAndScalingProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="mixed_dpi_mismatch",
+            reason=f"read_display_dpi_and_scaling_profile expected mixed_dpi_active={spec.expect_mixed_dpi_active}, got {mixed} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_fractional_scaling is not None and any_frac != spec.expect_fractional_scaling:
+        return ReadDisplayDpiAndScalingProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="fractional_scaling_mismatch",
+            reason=f"read_display_dpi_and_scaling_profile expected any_fractional_scaling={spec.expect_fractional_scaling}, got {any_frac} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_coordinate_mapping_safe is not None and safe != spec.expect_coordinate_mapping_safe:
+        return ReadDisplayDpiAndScalingProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="coordinate_mapping_safety_mismatch",
+            reason=f"read_display_dpi_and_scaling_profile expected coordinate_mapping_safe={spec.expect_coordinate_mapping_safe}, got {safe} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadDisplayDpiAndScalingProfileOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_display_dpi_and_scaling_profile: awareness={aware_s}, monitors={m_cnt}, "
+            f"primary={pri_dpi}dpi ({pri_sc}%, raw={pri_raw}dpi), mixed_dpi={mixed}, safe={safe} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

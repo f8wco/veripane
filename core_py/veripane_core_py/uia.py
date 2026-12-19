@@ -15918,3 +15918,207 @@ def read_win32_usb_and_storage_topology(
     except Exception as exc:
         logger.debug("read_win32_usb_and_storage_topology failed: %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 78th Zero-Coordinate Primitive: read_win32_display_dpi_and_scaling_profile
+# ---------------------------------------------------------------------------
+
+
+class _MONITORINFO_DPI(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("rcMonitor", RECT),
+        ("rcWork", RECT),
+        ("dwFlags", wintypes.DWORD),
+    ]
+
+
+_DPI_MON_ENUM_PROC = ctypes.WINFUNCTYPE(
+    wintypes.BOOL,
+    wintypes.HMONITOR,
+    wintypes.HDC,
+    ctypes.POINTER(RECT),
+    wintypes.LPARAM,
+)
+_DPI_SCALE_DLLS: tuple[Any, Any] | None = None
+_DPI_SCALE_TLS = threading.local()
+
+
+def _get_dpi_scale_dlls() -> tuple[Any, Any]:
+    global _DPI_SCALE_DLLS
+    if _DPI_SCALE_DLLS is None:
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetDpiForSystem.argtypes = []
+        u32.GetDpiForSystem.restype = wintypes.UINT
+        u32.GetThreadDpiAwarenessContext.argtypes = []
+        u32.GetThreadDpiAwarenessContext.restype = ctypes.c_void_p
+        u32.AreDpiAwarenessContextsEqual.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+        u32.AreDpiAwarenessContextsEqual.restype = wintypes.BOOL
+        u32.GetMonitorInfoW.argtypes = [wintypes.HMONITOR, ctypes.POINTER(_MONITORINFO_DPI)]
+        u32.GetMonitorInfoW.restype = wintypes.BOOL
+        u32.EnumDisplayMonitors.argtypes = [
+            wintypes.HDC,
+            ctypes.c_void_p,
+            _DPI_MON_ENUM_PROC,
+            wintypes.LPARAM,
+        ]
+        u32.EnumDisplayMonitors.restype = wintypes.BOOL
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+
+        shc = ctypes.WinDLL("shcore", use_last_error=True)
+        shc.GetProcessDpiAwareness.argtypes = [wintypes.HANDLE, ctypes.POINTER(ctypes.c_int)]
+        shc.GetProcessDpiAwareness.restype = ctypes.c_long
+        shc.GetDpiForMonitor.argtypes = [
+            wintypes.HMONITOR,
+            ctypes.c_int,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(wintypes.UINT),
+        ]
+        shc.GetDpiForMonitor.restype = ctypes.c_long
+        _DPI_SCALE_DLLS = (u32, shc)
+    return _DPI_SCALE_DLLS
+
+
+def read_win32_display_dpi_and_scaling_profile() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows per-monitor DPI, scaling %, mixed-DPI & awareness profile.
+
+    Uses only pre-bound Microsoft-signed `user32.dll` + `shcore.dll`.
+    Strictly zero PII: never queries monitor device names, friendly names, EDID, or serials.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        u32, shc = _get_dpi_scale_dlls()
+        buf = getattr(_DPI_SCALE_TLS, "buf", None)
+        if buf is None:
+            mi = _MONITORINFO_DPI()
+            mi.cbSize = ctypes.sizeof(_MONITORINFO_DPI)
+            aware = ctypes.c_int(-1)
+            dx = wintypes.UINT(96)
+            dy = wintypes.UINT(96)
+            rx = wintypes.UINT(96)
+            ry = wintypes.UINT(96)
+            buf = (
+                mi,
+                ctypes.byref(mi),
+                aware,
+                ctypes.byref(aware),
+                dx,
+                ctypes.byref(dx),
+                dy,
+                ctypes.byref(dy),
+                rx,
+                ctypes.byref(rx),
+                ry,
+                ctypes.byref(ry),
+                ctypes.c_void_p(-4),
+                ctypes.c_void_p(-3),
+                ctypes.c_void_p(-2),
+                ctypes.c_void_p(-1),
+            )
+            _DPI_SCALE_TLS.buf = buf
+        mi, p_mi, aware, p_aware, dx, p_dx, dy, p_dy, rx, p_rx, ry, p_ry, c_pmv2, c_pmv1, c_sys, c_unaw = buf
+
+        ctx = u32.GetThreadDpiAwarenessContext()
+        is_pmv2 = bool(ctx and u32.AreDpiAwarenessContextsEqual(ctx, c_pmv2))
+        if is_pmv2:
+            proc_awareness = "per_monitor_v2"
+        elif ctx and u32.AreDpiAwarenessContextsEqual(ctx, c_pmv1):
+            proc_awareness = "per_monitor_v1"
+        elif ctx and u32.AreDpiAwarenessContextsEqual(ctx, c_sys):
+            proc_awareness = "system_aware"
+        elif ctx and u32.AreDpiAwarenessContextsEqual(ctx, c_unaw):
+            proc_awareness = "unaware"
+        else:
+            aware.value = -1
+            if shc.GetProcessDpiAwareness(None, p_aware) == 0:
+                if aware.value == 2:
+                    proc_awareness = "per_monitor_v1"
+                elif aware.value == 1:
+                    proc_awareness = "system_aware"
+                elif aware.value == 0:
+                    proc_awareness = "unaware"
+                else:
+                    proc_awareness = "unknown"
+            else:
+                proc_awareness = "unknown"
+
+        sys_dpi = int(u32.GetDpiForSystem()) or 96
+        sys_scale = int(round((sys_dpi * 100.0) / 96.0))
+
+        vx = int(u32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+        vy = int(u32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+        vw = int(u32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+        vh = int(u32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+
+        monitors: list[dict[str, Any]] = []
+
+        def _cb(hmon: Any, _hdc: Any, _lprect: Any, _lparam: Any) -> int:
+            mi.cbSize = ctypes.sizeof(_MONITORINFO_DPI)
+            if not u32.GetMonitorInfoW(hmon, p_mi):
+                return 1
+            dx.value = sys_dpi
+            dy.value = sys_dpi
+            shc.GetDpiForMonitor(hmon, 0, p_dx, p_dy)  # MDT_EFFECTIVE_DPI
+            rx.value = dx.value
+            ry.value = dy.value
+            shc.GetDpiForMonitor(hmon, 2, p_rx, p_ry)  # MDT_RAW_DPI
+            eff_x = int(dx.value) or 96
+            eff_y = int(dy.value) or 96
+            raw_x = int(rx.value) or eff_x
+            raw_y = int(ry.value) or eff_y
+            scale_pct = int(round((eff_x * 100.0) / 96.0))
+            rc = mi.rcMonitor
+            wk = mi.rcWork
+            monitors.append(
+                {
+                    "index": len(monitors),
+                    "is_primary": bool(mi.dwFlags & 1),
+                    "rect_px": [int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)],
+                    "work_rect_px": [int(wk.left), int(wk.top), int(wk.right), int(wk.bottom)],
+                    "width_px": max(0, int(rc.right) - int(rc.left)),
+                    "height_px": max(0, int(rc.bottom) - int(rc.top)),
+                    "effective_dpi_x": eff_x,
+                    "effective_dpi_y": eff_y,
+                    "scale_percent": scale_pct,
+                    "raw_dpi_x": raw_x,
+                    "raw_dpi_y": raw_y,
+                }
+            )
+            return 1
+
+        u32.EnumDisplayMonitors(None, None, _DPI_MON_ENUM_PROC(_cb), 0)
+
+        pri = next((m for m in monitors if m["is_primary"]), monitors[0] if monitors else None)
+        pri_dpi = int(pri["effective_dpi_x"]) if pri else sys_dpi
+        pri_scale = int(pri["scale_percent"]) if pri else sys_scale
+        pri_raw_dpi = int(pri["raw_dpi_x"]) if pri else pri_dpi
+        scales = [int(m["scale_percent"]) for m in monitors] or [sys_scale]
+        min_scale = min(scales)
+        max_scale = max(scales)
+        any_frac = any((s % 100) != 0 for s in scales)
+        mixed_dpi = len(set(scales)) > 1
+        coord_safe = is_pmv2 or (not mixed_dpi and max_scale == 100)
+
+        return {
+            "process_dpi_awareness": proc_awareness,
+            "is_per_monitor_v2": is_pmv2,
+            "system_dpi": sys_dpi,
+            "system_scale_percent": sys_scale,
+            "monitor_count": len(monitors),
+            "primary_effective_dpi": pri_dpi,
+            "primary_scale_percent": pri_scale,
+            "primary_raw_dpi": pri_raw_dpi,
+            "min_scale_percent": min_scale,
+            "max_scale_percent": max_scale,
+            "any_fractional_scaling": any_frac,
+            "mixed_dpi_active": mixed_dpi,
+            "virtual_desktop_rect_px": [vx, vy, vx + vw, vy + vh],
+            "coordinate_mapping_safe": coord_safe,
+            "monitors": monitors,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_display_dpi_and_scaling_profile failed: %s", exc)
+        return None

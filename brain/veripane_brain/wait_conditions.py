@@ -107,7 +107,7 @@ def _pick_wait_probe(compact_lower: str) -> tuple[str, str]:
     return ("", "")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WaitUntilSpec:
     condition: str
     value: str = ""
@@ -119,6 +119,45 @@ class WaitUntilSpec:
     max_change_ratio: float = 0.003
     negate: bool = False
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_OBJ_NEW = object.__new__
+_WU_S0 = WaitUntilSpec.condition.__set__
+_WU_S1 = WaitUntilSpec.value.__set__
+_WU_S2 = WaitUntilSpec.match_mode.__set__
+_WU_S3 = WaitUntilSpec.timeout_ms.__set__
+_WU_S4 = WaitUntilSpec.poll_ms.__set__
+_WU_S5 = WaitUntilSpec.stable_ms.__set__
+_WU_S6 = WaitUntilSpec.min_change_ratio.__set__
+_WU_S7 = WaitUntilSpec.max_change_ratio.__set__
+_WU_S8 = WaitUntilSpec.negate.__set__
+_WU_S9 = WaitUntilSpec.compiled_regex.__set__
+
+
+def _new_wait_until_spec(
+    condition: str,
+    value: str = "",
+    match_mode: str = "contains",
+    timeout_ms: int = 5000,
+    poll_ms: int = 60,
+    stable_ms: int = 250,
+    min_change_ratio: float = 0.005,
+    max_change_ratio: float = 0.003,
+    negate: bool = False,
+    compiled_regex: re.Pattern[str] | None = None,
+) -> WaitUntilSpec:
+    obj = _OBJ_NEW(WaitUntilSpec)
+    _WU_S0(obj, condition)
+    _WU_S1(obj, value)
+    _WU_S2(obj, match_mode)
+    _WU_S3(obj, timeout_ms)
+    _WU_S4(obj, poll_ms)
+    _WU_S5(obj, stable_ms)
+    _WU_S6(obj, min_change_ratio)
+    _WU_S7(obj, max_change_ratio)
+    _WU_S8(obj, negate)
+    _WU_S9(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -206,7 +245,7 @@ def parse_wait_until_spec(raw: dict[str, Any], *, index: int = 0) -> WaitUntilSp
 
     nkeys = len(raw)
     if (nkeys == 3 and "kind" in raw and "value" in raw) or (nkeys == 2 and "kind" in raw and cond not in _WAIT_VALUE_REQUIRED_CONDS):
-        return WaitUntilSpec(condition=cond, value=value)
+        return _new_wait_until_spec(cond, value)
 
     match_mode = raw.get("match_mode", "contains")
     if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
@@ -240,17 +279,17 @@ def parse_wait_until_spec(raw: dict[str, Any], *, index: int = 0) -> WaitUntilSp
     if type(negate) is not bool:
         raise ValueError(f"Validation failed at 'actions[{index}].negate': must be boolean")
 
-    return WaitUntilSpec(
-        condition=cond,
-        value=value,
-        match_mode=match_mode,
-        timeout_ms=timeout_ms,
-        poll_ms=poll_ms,
-        stable_ms=stable_ms,
-        min_change_ratio=min_change_ratio,
-        max_change_ratio=max_change_ratio,
-        negate=negate,
-        compiled_regex=compiled_re,
+    return _new_wait_until_spec(
+        cond,
+        value,
+        match_mode,
+        timeout_ms,
+        poll_ms,
+        stable_ms,
+        min_change_ratio,
+        max_change_ratio,
+        negate,
+        compiled_re,
     )
 
 
@@ -759,7 +798,7 @@ async def execute_wait_until(
         await asyncio.sleep(min(poll_sec, remaining))
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class AssertScreenSpec:
     condition: str  # "window_title" | "process_name" | "uia_text" | "ocr_text" | "window_open"
     value: str
@@ -767,6 +806,32 @@ class AssertScreenSpec:
     negate: bool = False
     message: str = ""
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_AS_S0 = AssertScreenSpec.condition.__set__
+_AS_S1 = AssertScreenSpec.value.__set__
+_AS_S2 = AssertScreenSpec.match_mode.__set__
+_AS_S3 = AssertScreenSpec.negate.__set__
+_AS_S4 = AssertScreenSpec.message.__set__
+_AS_S5 = AssertScreenSpec.compiled_regex.__set__
+
+
+def _new_assert_screen_spec(
+    condition: str,
+    value: str,
+    match_mode: str = "contains",
+    negate: bool = False,
+    message: str = "",
+    compiled_regex: re.Pattern[str] | None = None,
+) -> AssertScreenSpec:
+    obj = _OBJ_NEW(AssertScreenSpec)
+    _AS_S0(obj, condition)
+    _AS_S1(obj, value)
+    _AS_S2(obj, match_mode)
+    _AS_S3(obj, negate)
+    _AS_S4(obj, message)
+    _AS_S5(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -819,7 +884,7 @@ def parse_assert_screen_spec(raw: dict[str, Any], *, index: int = 0) -> AssertSc
         raise ValueError(f"Validation failed at 'actions[{index}].value': non-empty string required")
 
     if len(raw) == 3 and "kind" in raw:
-        return AssertScreenSpec(condition=cond, value=value_s)
+        return _new_assert_screen_spec(cond, value_s)
 
     match_mode = raw.get("match_mode", "contains")
     if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
@@ -845,13 +910,13 @@ def parse_assert_screen_spec(raw: dict[str, Any], *, index: int = 0) -> AssertSc
     elif type(msg) is not str and not isinstance(msg, str):
         raise ValueError(f"Validation failed at 'actions[{index}].message': must be string")
 
-    return AssertScreenSpec(
-        condition=cond,
-        value=value_s,
-        match_mode=match_mode,
-        negate=negate,
-        message=msg.strip() if msg else "",
-        compiled_regex=compiled_re,
+    return _new_assert_screen_spec(
+        cond,
+        value_s,
+        match_mode,
+        negate,
+        msg.strip() if msg else "",
+        compiled_re,
     )
 
 

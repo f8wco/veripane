@@ -135,6 +135,7 @@ from veripane_brain.control_state import (
     ReadCpuAndMemoryLoadSpec,
     ReadStartupAndBootPerformanceSpec,
     ReadUsbAndStorageTopologySpec,
+    ReadDisplayDpiAndScalingProfileSpec,
     execute_read_accessibility_settings,
     execute_read_active_dialog,
     execute_read_active_menu,
@@ -182,6 +183,7 @@ from veripane_brain.control_state import (
     execute_read_cpu_and_memory_load,
     execute_read_startup_and_boot_performance,
     execute_read_usb_and_storage_topology,
+    execute_read_display_dpi_and_scaling_profile,
     parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
@@ -229,6 +231,7 @@ from veripane_brain.control_state import (
     parse_read_cpu_and_memory_load_spec,
     parse_read_startup_and_boot_performance_spec,
     parse_read_usb_and_storage_topology_spec,
+    parse_read_display_dpi_and_scaling_profile_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -387,6 +390,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_cpu_and_memory_load": parse_read_cpu_and_memory_load_spec,
     "read_startup_and_boot_performance": parse_read_startup_and_boot_performance_spec,
     "read_usb_and_storage_topology": parse_read_usb_and_storage_topology_spec,
+    "read_display_dpi_and_scaling_profile": parse_read_display_dpi_and_scaling_profile_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -459,6 +463,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadCpuAndMemoryLoadSpec,
     ReadStartupAndBootPerformanceSpec,
     ReadUsbAndStorageTopologySpec,
+    ReadDisplayDpiAndScalingProfileSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -517,6 +522,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadCpuAndMemoryLoadSpec,
     ReadStartupAndBootPerformanceSpec,
     ReadUsbAndStorageTopologySpec,
+    ReadDisplayDpiAndScalingProfileSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -1872,6 +1878,20 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_filesystem": {"type": "string", "enum": ["ntfs", "fat32", "exfat", "refs"], "description": "Optional expected filesystem present among returned volumes."},
                 "expect_bus_type": {"type": "string", "enum": ["nvme", "sata", "usb", "scsi", "ata", "virtual", "file_backed_virtual", "raid", "sd", "mmc", "spaces", "sas"], "description": "Optional expected storage bus type."},
                 "expect_min_fixed_drives": {"type": "integer", "minimum": 0, "maximum": 26, "description": "Optional minimum count of fixed local drives."},
+            },
+        },
+        {
+            "title": "ReadDisplayDpiAndScalingProfileAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_display_dpi_and_scaling_profile"},
+                "expect_per_monitor_v2": {"type": "boolean", "description": "Optional assertion that the active process is Per-Monitor DPI Aware v2."},
+                "expect_primary_scale_percent": {"type": "integer", "minimum": 50, "maximum": 500, "description": "Optional expected primary monitor scale percent (e.g. 100, 125, 150, 200)."},
+                "expect_max_scale_percent": {"type": "integer", "minimum": 50, "maximum": 500, "description": "Optional upper bound on scale percent across all attached monitors."},
+                "expect_mixed_dpi_active": {"type": "boolean", "description": "Optional assertion on whether multi-monitor mixed DPI scaling is active."},
+                "expect_fractional_scaling": {"type": "boolean", "description": "Optional assertion on whether any monitor uses non-100%-multiple fractional scaling."},
+                "expect_coordinate_mapping_safe": {"type": "boolean", "description": "Optional assertion that physical-to-normalized coordinate mapping is DPI-safe."},
             },
         },
     ]
@@ -6928,6 +6948,56 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
+            if isinstance(act, ReadDisplayDpiAndScalingProfileSpec):
+                dispatched_count += 1
+                dp_out = await execute_read_display_dpi_and_scaling_profile(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_dp: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": dp_out.ok,
+                    "executed": dp_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": dp_out.blocked_by_emergency_stop,
+                    "tier": dp_out.tier,
+                    "rule_id": dp_out.rule_id,
+                    "message": dp_out.reason,
+                    "dpi_scaling_result": dp_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_display_dpi_and_scaling_profile_{dp_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_dp)
+                if not dp_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if dp_out.status == "denied"
+                        else "read_display_dpi_and_scaling_profile"
+                    )
+                    failed_tier = dp_out.tier
+                    failed_rule_id = dp_out.rule_id
+                    top_status = dp_out.status
+                    top_error_code = dp_out.error_code
+                    top_reason = dp_out.reason
+                    if dp_out.blocked_by_emergency_stop or dp_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
             if isinstance(act, FillFormSpec):
                 dispatched_count += 1
 
@@ -9022,8 +9092,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 77 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 78 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

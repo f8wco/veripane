@@ -91,7 +91,7 @@ def _pick_contains_probe(compact_lower: str) -> tuple[str, str]:
     return ("", "")
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClickTextSpec:
     text: str
     source: str = "auto"  # "auto" | "uia" | "ocr"
@@ -104,7 +104,43 @@ class ClickTextSpec:
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
 
 
-@dataclass(frozen=True)
+_OBJ_NEW = object.__new__
+_CT_S0 = ClickTextSpec.text.__set__
+_CT_S1 = ClickTextSpec.source.__set__
+_CT_S2 = ClickTextSpec.match_mode.__set__
+_CT_S3 = ClickTextSpec.index.__set__
+_CT_S4 = ClickTextSpec.button.__set__
+_CT_S5 = ClickTextSpec.clicks.__set__
+_CT_S6 = ClickTextSpec.timeout_ms.__set__
+_CT_S7 = ClickTextSpec.poll_ms.__set__
+_CT_S8 = ClickTextSpec.compiled_regex.__set__
+
+
+def _new_click_text_spec(
+    text: str,
+    source: str = "auto",
+    match_mode: str = "contains",
+    index: int = 0,
+    button: str = "left",
+    clicks: int = 1,
+    timeout_ms: int = 2000,
+    poll_ms: int = 60,
+    compiled_regex: re.Pattern[str] | None = None,
+) -> ClickTextSpec:
+    obj = _OBJ_NEW(ClickTextSpec)
+    _CT_S0(obj, text)
+    _CT_S1(obj, source)
+    _CT_S2(obj, match_mode)
+    _CT_S3(obj, index)
+    _CT_S4(obj, button)
+    _CT_S5(obj, clicks)
+    _CT_S6(obj, timeout_ms)
+    _CT_S7(obj, poll_ms)
+    _CT_S8(obj, compiled_regex)
+    return obj
+
+
+@dataclass(frozen=True, slots=True)
 class HoverTextSpec:
     text: str
     source: str = "auto"  # "auto" | "uia" | "ocr"
@@ -116,7 +152,39 @@ class HoverTextSpec:
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
 
 
-@dataclass(frozen=True)
+_HT_S0 = HoverTextSpec.text.__set__
+_HT_S1 = HoverTextSpec.source.__set__
+_HT_S2 = HoverTextSpec.match_mode.__set__
+_HT_S3 = HoverTextSpec.index.__set__
+_HT_S4 = HoverTextSpec.timeout_ms.__set__
+_HT_S5 = HoverTextSpec.poll_ms.__set__
+_HT_S6 = HoverTextSpec.dwell_ms.__set__
+_HT_S7 = HoverTextSpec.compiled_regex.__set__
+
+
+def _new_hover_text_spec(
+    text: str,
+    source: str = "auto",
+    match_mode: str = "contains",
+    index: int = 0,
+    timeout_ms: int = 2000,
+    poll_ms: int = 60,
+    dwell_ms: int = 0,
+    compiled_regex: re.Pattern[str] | None = None,
+) -> HoverTextSpec:
+    obj = _OBJ_NEW(HoverTextSpec)
+    _HT_S0(obj, text)
+    _HT_S1(obj, source)
+    _HT_S2(obj, match_mode)
+    _HT_S3(obj, index)
+    _HT_S4(obj, timeout_ms)
+    _HT_S5(obj, poll_ms)
+    _HT_S6(obj, dwell_ms)
+    _HT_S7(obj, compiled_regex)
+    return obj
+
+
+@dataclass(frozen=True, slots=True)
 class SetToggleSpec:
     target: str
     state: str  # "on" | "off"
@@ -126,6 +194,38 @@ class SetToggleSpec:
     poll_ms: int = 60
     verify_state: bool = True
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_ST_S0 = SetToggleSpec.target.__set__
+_ST_S1 = SetToggleSpec.state.__set__
+_ST_S2 = SetToggleSpec.match_mode.__set__
+_ST_S3 = SetToggleSpec.index.__set__
+_ST_S4 = SetToggleSpec.timeout_ms.__set__
+_ST_S5 = SetToggleSpec.poll_ms.__set__
+_ST_S6 = SetToggleSpec.verify_state.__set__
+_ST_S7 = SetToggleSpec.compiled_regex.__set__
+
+
+def _new_set_toggle_spec(
+    target: str,
+    state: str,
+    match_mode: str = "contains",
+    index: int = 0,
+    timeout_ms: int = 2000,
+    poll_ms: int = 60,
+    verify_state: bool = True,
+    compiled_regex: re.Pattern[str] | None = None,
+) -> SetToggleSpec:
+    obj = _OBJ_NEW(SetToggleSpec)
+    _ST_S0(obj, target)
+    _ST_S1(obj, state)
+    _ST_S2(obj, match_mode)
+    _ST_S3(obj, index)
+    _ST_S4(obj, timeout_ms)
+    _ST_S5(obj, poll_ms)
+    _ST_S6(obj, verify_state)
+    _ST_S7(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -160,7 +260,7 @@ class SetToggleOutcome:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class DragTextSpec:
     from_text: str
     to_text: str = ""
@@ -178,6 +278,56 @@ class DragTextSpec:
     to_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
 
 
+_DT_S0 = DragTextSpec.from_text.__set__
+_DT_S1 = DragTextSpec.to_text.__set__
+_DT_S2 = DragTextSpec.dx_norm.__set__
+_DT_S3 = DragTextSpec.dy_norm.__set__
+_DT_S4 = DragTextSpec.source.__set__
+_DT_S5 = DragTextSpec.match_mode.__set__
+_DT_S6 = DragTextSpec.from_index.__set__
+_DT_S7 = DragTextSpec.to_index.__set__
+_DT_S8 = DragTextSpec.button.__set__
+_DT_S9 = DragTextSpec.duration_ms.__set__
+_DT_S10 = DragTextSpec.timeout_ms.__set__
+_DT_S11 = DragTextSpec.poll_ms.__set__
+_DT_S12 = DragTextSpec.from_regex.__set__
+_DT_S13 = DragTextSpec.to_regex.__set__
+
+
+def _new_drag_text_spec(
+    from_text: str,
+    to_text: str = "",
+    dx_norm: int = 0,
+    dy_norm: int = 0,
+    source: str = "auto",
+    match_mode: str = "contains",
+    from_index: int = 0,
+    to_index: int = 0,
+    button: str = "left",
+    duration_ms: int = 250,
+    timeout_ms: int = 2000,
+    poll_ms: int = 60,
+    from_regex: re.Pattern[str] | None = None,
+    to_regex: re.Pattern[str] | None = None,
+) -> DragTextSpec:
+    obj = _OBJ_NEW(DragTextSpec)
+    _DT_S0(obj, from_text)
+    _DT_S1(obj, to_text)
+    _DT_S2(obj, dx_norm)
+    _DT_S3(obj, dy_norm)
+    _DT_S4(obj, source)
+    _DT_S5(obj, match_mode)
+    _DT_S6(obj, from_index)
+    _DT_S7(obj, to_index)
+    _DT_S8(obj, button)
+    _DT_S9(obj, duration_ms)
+    _DT_S10(obj, timeout_ms)
+    _DT_S11(obj, poll_ms)
+    _DT_S12(obj, from_regex)
+    _DT_S13(obj, to_regex)
+    return obj
+
+
 @dataclass
 class DragTextOutcome:
     matched: bool
@@ -193,7 +343,7 @@ class DragTextOutcome:
     last_uia: Any = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class TypeIntoSpec:
     target: str
     text: str
@@ -205,6 +355,44 @@ class TypeIntoSpec:
     timeout_ms: int = 2000
     poll_ms: int = 60
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_TI_S0 = TypeIntoSpec.target.__set__
+_TI_S1 = TypeIntoSpec.text.__set__
+_TI_S2 = TypeIntoSpec.clear_first.__set__
+_TI_S3 = TypeIntoSpec.submit.__set__
+_TI_S4 = TypeIntoSpec.source.__set__
+_TI_S5 = TypeIntoSpec.match_mode.__set__
+_TI_S6 = TypeIntoSpec.index.__set__
+_TI_S7 = TypeIntoSpec.timeout_ms.__set__
+_TI_S8 = TypeIntoSpec.poll_ms.__set__
+_TI_S9 = TypeIntoSpec.compiled_regex.__set__
+
+
+def _new_type_into_spec(
+    target: str,
+    text: str,
+    clear_first: bool = True,
+    submit: bool = False,
+    source: str = "auto",
+    match_mode: str = "contains",
+    index: int = 0,
+    timeout_ms: int = 2000,
+    poll_ms: int = 60,
+    compiled_regex: re.Pattern[str] | None = None,
+) -> TypeIntoSpec:
+    obj = _OBJ_NEW(TypeIntoSpec)
+    _TI_S0(obj, target)
+    _TI_S1(obj, text)
+    _TI_S2(obj, clear_first)
+    _TI_S3(obj, submit)
+    _TI_S4(obj, source)
+    _TI_S5(obj, match_mode)
+    _TI_S6(obj, index)
+    _TI_S7(obj, timeout_ms)
+    _TI_S8(obj, poll_ms)
+    _TI_S9(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -225,7 +413,7 @@ class TextTargetOutcome:
     last_uia: Any = None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScrollUntilSpec:
     value: str
     source: str = "auto"  # "auto" | "uia" | "ocr"
@@ -238,6 +426,47 @@ class ScrollUntilSpec:
     y: int | None = None
     stop_on_unchanged: bool = True
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_SU_S0 = ScrollUntilSpec.value.__set__
+_SU_S1 = ScrollUntilSpec.source.__set__
+_SU_S2 = ScrollUntilSpec.match_mode.__set__
+_SU_S3 = ScrollUntilSpec.direction.__set__
+_SU_S4 = ScrollUntilSpec.delta_y.__set__
+_SU_S5 = ScrollUntilSpec.max_scrolls.__set__
+_SU_S6 = ScrollUntilSpec.step_wait_ms.__set__
+_SU_S7 = ScrollUntilSpec.x.__set__
+_SU_S8 = ScrollUntilSpec.y.__set__
+_SU_S9 = ScrollUntilSpec.stop_on_unchanged.__set__
+_SU_S10 = ScrollUntilSpec.compiled_regex.__set__
+
+
+def _new_scroll_until_spec(
+    value: str,
+    source: str = "auto",
+    match_mode: str = "contains",
+    direction: str = "down",
+    delta_y: int = 420,
+    max_scrolls: int = 12,
+    step_wait_ms: int = 180,
+    x: int | None = None,
+    y: int | None = None,
+    stop_on_unchanged: bool = True,
+    compiled_regex: re.Pattern[str] | None = None,
+) -> ScrollUntilSpec:
+    obj = _OBJ_NEW(ScrollUntilSpec)
+    _SU_S0(obj, value)
+    _SU_S1(obj, source)
+    _SU_S2(obj, match_mode)
+    _SU_S3(obj, direction)
+    _SU_S4(obj, delta_y)
+    _SU_S5(obj, max_scrolls)
+    _SU_S6(obj, step_wait_ms)
+    _SU_S7(obj, x)
+    _SU_S8(obj, y)
+    _SU_S9(obj, stop_on_unchanged)
+    _SU_S10(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -273,7 +502,7 @@ class ScrollUntilOutcome:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadTextSpec:
     source: str = "auto"  # "auto" | "uia" | "ocr"
     filter: str = ""
@@ -281,6 +510,32 @@ class ReadTextSpec:
     max_items: int = 40
     require_match: bool = False
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_RT_S0 = ReadTextSpec.source.__set__
+_RT_S1 = ReadTextSpec.filter.__set__
+_RT_S2 = ReadTextSpec.match_mode.__set__
+_RT_S3 = ReadTextSpec.max_items.__set__
+_RT_S4 = ReadTextSpec.require_match.__set__
+_RT_S5 = ReadTextSpec.compiled_regex.__set__
+
+
+def _new_read_text_spec(
+    source: str = "auto",
+    filter_s: str = "",
+    match_mode: str = "contains",
+    max_items: int = 40,
+    require_match: bool = False,
+    compiled_regex: re.Pattern[str] | None = None,
+) -> ReadTextSpec:
+    obj = _OBJ_NEW(ReadTextSpec)
+    _RT_S0(obj, source)
+    _RT_S1(obj, filter_s)
+    _RT_S2(obj, match_mode)
+    _RT_S3(obj, max_items)
+    _RT_S4(obj, require_match)
+    _RT_S5(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -359,7 +614,7 @@ def parse_click_text_spec(raw: dict[str, Any], *, index: int = 0) -> ClickTextSp
         raise ValueError(f"Validation failed at 'actions[{index}].text': non-empty string required")
 
     if len(raw) == 2 and "kind" in raw:
-        return ClickTextSpec(text=text_s)
+        return _new_click_text_spec(text_s)
 
     source = raw.get("source", "auto")
     if type(source) is not str or source not in VALID_CLICK_TEXT_SOURCES:
@@ -389,16 +644,16 @@ def parse_click_text_spec(raw: dict[str, Any], *, index: int = 0) -> ClickTextSp
                 f"Validation failed at 'actions[{index}].button': must be one of {sorted(VALID_BUTTONS)}, got {button!r}"
             )
 
-    return ClickTextSpec(
-        text=text_s,
-        source=source,
-        match_mode=match_mode,
-        index=_check_spec_int(raw, index, "index", 0, 0, 50) if "index" in raw else 0,
-        button=button,
-        clicks=_check_spec_int(raw, index, "clicks", 1, 1, 3) if "clicks" in raw else 1,
-        timeout_ms=_check_spec_int(raw, index, "timeout_ms", 2000, 0, 15000) if "timeout_ms" in raw else 2000,
-        poll_ms=_check_spec_int(raw, index, "poll_ms", 60, 30, 500) if "poll_ms" in raw else 60,
-        compiled_regex=compiled_re,
+    return _new_click_text_spec(
+        text_s,
+        source,
+        match_mode,
+        _check_spec_int(raw, index, "index", 0, 0, 50) if "index" in raw else 0,
+        button,
+        _check_spec_int(raw, index, "clicks", 1, 1, 3) if "clicks" in raw else 1,
+        _check_spec_int(raw, index, "timeout_ms", 2000, 0, 15000) if "timeout_ms" in raw else 2000,
+        _check_spec_int(raw, index, "poll_ms", 60, 30, 500) if "poll_ms" in raw else 60,
+        compiled_re,
     )
 
 
@@ -424,7 +679,7 @@ def parse_type_into_spec(raw: dict[str, Any], *, index: int = 0) -> TypeIntoSpec
         raise ValueError(f"Validation failed at 'actions[{index}].text': string required")
 
     if len(raw) == 3 and "kind" in raw:
-        return TypeIntoSpec(target=target_s, text=text)
+        return _new_type_into_spec(target_s, text)
 
     clear_first = raw.get("clear_first", True)
     if type(clear_first) is not bool:
@@ -1356,7 +1611,7 @@ def parse_scroll_until_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollUnt
         raise ValueError(f"Validation failed at 'actions[{index}].value': non-empty string required")
 
     if len(raw) == 2 and "kind" in raw:
-        return ScrollUntilSpec(value=value_s)
+        return _new_scroll_until_spec(value_s)
 
     source = raw.get("source", "auto")
     if type(source) is not str or source not in VALID_CLICK_TEXT_SOURCES:
@@ -1415,26 +1670,34 @@ def parse_read_text_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTextSpec
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) == 1 and "kind" in raw:
-        return ReadTextSpec()
+        return _new_read_text_spec()
 
-    source = raw.get("source", "auto")
-    if type(source) is not str or source not in VALID_CLICK_TEXT_SOURCES:
-        if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
-            raise ValueError(
-                f"Validation failed at 'actions[{index}].source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
-            )
+    source = "auto"
+    if "source" in raw:
+        source = raw["source"]
+        if type(source) is not str or source not in VALID_CLICK_TEXT_SOURCES:
+            if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
+                )
 
-    flt = raw.get("filter", "")
-    if type(flt) is not str and not isinstance(flt, str):
-        raise ValueError(f"Validation failed at 'actions[{index}].filter': string required")
-    flt_s = flt.strip() if flt else ""
+    flt_s = ""
+    if "filter" in raw:
+        flt = raw["filter"]
+        if type(flt) is not str and not isinstance(flt, str):
+            raise ValueError(f"Validation failed at 'actions[{index}].filter': string required")
+        flt_s = flt.strip() if flt else ""
+        if len(raw) == 2 and "kind" in raw:
+            return _new_read_text_spec("auto", flt_s)
 
-    match_mode = raw.get("match_mode", "contains")
-    if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
-        if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-            raise ValueError(
-                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
-            )
+    match_mode = "contains"
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
+            if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+                )
 
     compiled_re: re.Pattern[str] | None = None
     if match_mode == "regex" and flt_s:
@@ -1445,18 +1708,13 @@ def parse_read_text_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTextSpec
 
     max_items = _check_spec_int(raw, index, "max_items", 40, 1, 120) if "max_items" in raw else 40
 
-    require_match = raw.get("require_match", False)
-    if type(require_match) is not bool:
-        raise ValueError(f"Validation failed at 'actions[{index}].require_match': boolean required")
+    require_match = False
+    if "require_match" in raw:
+        require_match = raw["require_match"]
+        if type(require_match) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_match': boolean required")
 
-    return ReadTextSpec(
-        source=source,
-        filter=flt_s,
-        match_mode=match_mode,
-        max_items=max_items,
-        require_match=require_match,
-        compiled_regex=compiled_re,
-    )
+    return _new_read_text_spec(source, flt_s, match_mode, max_items, require_match, compiled_re)
 
 
 def _compute_scroll_anchor(spec: ScrollUntilSpec, uia: Any, mon_info: Any) -> tuple[int, int]:
@@ -1867,7 +2125,7 @@ def parse_hover_text_spec(raw: dict[str, Any], *, index: int = 0) -> HoverTextSp
         raise ValueError(f"Validation failed at 'actions[{index}].text': non-empty string required")
 
     if len(raw) == 2 and "kind" in raw:
-        return HoverTextSpec(text=text_s)
+        return _new_hover_text_spec(text_s)
 
     source = raw.get("source", "auto")
     if type(source) is not str or source not in VALID_CLICK_TEXT_SOURCES:
@@ -1937,13 +2195,8 @@ async def resolve_hover_text_target(
     return out
 
 
-def parse_drag_text_spec(raw: dict[str, Any], *, index: int = 0) -> DragTextSpec:
-    """Strictly validates a `drag_text` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_DRAG_TEXT_ALLOWED = frozenset(
+    (
         "kind",
         "from_text",
         "to_text",
@@ -1957,54 +2210,69 @@ def parse_drag_text_spec(raw: dict[str, Any], *, index: int = 0) -> DragTextSpec
         "duration_ms",
         "timeout_ms",
         "poll_ms",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    )
+)
+
+
+def parse_drag_text_spec(raw: dict[str, Any], *, index: int = 0) -> DragTextSpec:
+    """Strictly validates a `drag_text` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+    if not (raw.keys() <= _DRAG_TEXT_ALLOWED):
+        extra = sorted(raw.keys() - _DRAG_TEXT_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     from_text = raw.get("from_text")
-    if not isinstance(from_text, str) or not from_text.strip():
-        raise ValueError(f"Validation failed at '{prefix}.from_text': non-empty string required")
+    if type(from_text) is not str and not isinstance(from_text, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].from_text': non-empty string required")
+    from_s = from_text.strip()
+    if not from_s:
+        raise ValueError(f"Validation failed at 'actions[{index}].from_text': non-empty string required")
 
-    to_text_raw = raw.get("to_text", "")
-    if to_text_raw is None:
-        to_text_raw = ""
-    if not isinstance(to_text_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.to_text': string required")
-    to_text = to_text_raw.strip()
+    to_text = ""
+    if "to_text" in raw:
+        v = raw["to_text"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].to_text': string required")
+            to_text = v.strip()
 
-    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
-        v = raw.get(name, default)
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
-            raise ValueError(
-                f"Validation failed at '{prefix}.{name}': must be integer in [{lo}, {hi}], got {v!r}"
-            )
-        return int(v)
+    if len(raw) == 3 and to_text and "kind" in raw:
+        return _new_drag_text_spec(from_s, to_text)
 
-    dx_norm = _check_int("dx_norm", 0, -1000, 1000)
-    dy_norm = _check_int("dy_norm", 0, -1000, 1000)
+    dx_norm = _check_spec_int(raw, index, "dx_norm", 0, -1000, 1000) if "dx_norm" in raw else 0
+    dy_norm = _check_spec_int(raw, index, "dy_norm", 0, -1000, 1000) if "dy_norm" in raw else 0
     if not to_text and dx_norm == 0 and dy_norm == 0:
         raise ValueError(
-            f"Validation failed at '{prefix}': provide either 'to_text' or non-zero 'dx_norm'/'dy_norm'"
+            f"Validation failed at 'actions[{index}]': provide either 'to_text' or non-zero 'dx_norm'/'dy_norm'"
         )
 
-    source = raw.get("source", "auto")
-    if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
-        )
+    source = "auto"
+    if "source" in raw:
+        source = raw["source"]
+        if type(source) is not str or source not in VALID_CLICK_TEXT_SOURCES:
+            if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
+                )
 
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
-        )
+    match_mode = "contains"
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
+            if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+                )
 
-    button = raw.get("button", "left")
-    if not isinstance(button, str) or button not in VALID_BUTTONS:
-        raise ValueError(
-            f"Validation failed at '{prefix}.button': must be one of {sorted(VALID_BUTTONS)}, got {button!r}"
-        )
+    button = "left"
+    if "button" in raw:
+        button = raw["button"]
+        if type(button) is not str or button not in VALID_BUTTONS:
+            if not isinstance(button, str) or button not in VALID_BUTTONS:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].button': must be one of {sorted(VALID_BUTTONS)}, got {button!r}"
+                )
 
     from_re: re.Pattern[str] | None = None
     to_re: re.Pattern[str] | None = None
@@ -2012,28 +2280,28 @@ def parse_drag_text_spec(raw: dict[str, Any], *, index: int = 0) -> DragTextSpec
         try:
             from_re = re.compile(from_text, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.from_text': invalid regex ({exc})") from exc
+            raise ValueError(f"Validation failed at 'actions[{index}].from_text': invalid regex ({exc})") from exc
         if to_text:
             try:
                 to_re = re.compile(to_text, re.IGNORECASE)
             except re.error as exc:
-                raise ValueError(f"Validation failed at '{prefix}.to_text': invalid regex ({exc})") from exc
+                raise ValueError(f"Validation failed at 'actions[{index}].to_text': invalid regex ({exc})") from exc
 
-    return DragTextSpec(
-        from_text=from_text.strip(),
-        to_text=to_text,
-        dx_norm=dx_norm,
-        dy_norm=dy_norm,
-        source=source,
-        match_mode=match_mode,
-        from_index=_check_int("from_index", 0, 0, 50),
-        to_index=_check_int("to_index", 0, 0, 50),
-        button=button,
-        duration_ms=_check_int("duration_ms", 250, 50, 5000),
-        timeout_ms=_check_int("timeout_ms", 2000, 0, 15000),
-        poll_ms=_check_int("poll_ms", 60, 30, 500),
-        from_regex=from_re,
-        to_regex=to_re,
+    return _new_drag_text_spec(
+        from_s,
+        to_text,
+        dx_norm,
+        dy_norm,
+        source,
+        match_mode,
+        _check_spec_int(raw, index, "from_index", 0, 0, 50) if "from_index" in raw else 0,
+        _check_spec_int(raw, index, "to_index", 0, 0, 50) if "to_index" in raw else 0,
+        button,
+        _check_spec_int(raw, index, "duration_ms", 250, 50, 5000) if "duration_ms" in raw else 250,
+        _check_spec_int(raw, index, "timeout_ms", 2000, 0, 15000) if "timeout_ms" in raw else 2000,
+        _check_spec_int(raw, index, "poll_ms", 60, 30, 500) if "poll_ms" in raw else 60,
+        from_re,
+        to_re,
     )
 
 
@@ -2151,6 +2419,8 @@ def parse_set_toggle_spec(raw: dict[str, Any], *, index: int = 0) -> SetToggleSp
     state_raw = raw.get("state")
     if type(state_raw) is bool:
         state = "on" if state_raw else "off"
+    elif type(state_raw) is str and state_raw in VALID_TOGGLE_STATES:
+        state = state_raw
     elif (type(state_raw) is str or isinstance(state_raw, str)) and state_raw.strip().lower() in VALID_TOGGLE_STATES:
         state = state_raw.strip().lower()
     else:
@@ -2159,7 +2429,7 @@ def parse_set_toggle_spec(raw: dict[str, Any], *, index: int = 0) -> SetToggleSp
         )
 
     if len(raw) == 3 and "kind" in raw:
-        return SetToggleSpec(target=target_s, state=state)
+        return _new_set_toggle_spec(target_s, state)
 
     match_mode = raw.get("match_mode", "contains")
     if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
@@ -2511,7 +2781,7 @@ async def execute_set_toggle(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SelectOptionSpec:
     target: str
     option: str
@@ -2522,6 +2792,41 @@ class SelectOptionSpec:
     verify_value: bool = True
     compiled_target_regex: re.Pattern[str] | None = None
     compiled_option_regex: re.Pattern[str] | None = None
+
+
+_SO_S0 = SelectOptionSpec.target.__set__
+_SO_S1 = SelectOptionSpec.option.__set__
+_SO_S2 = SelectOptionSpec.match_mode.__set__
+_SO_S3 = SelectOptionSpec.index.__set__
+_SO_S4 = SelectOptionSpec.timeout_ms.__set__
+_SO_S5 = SelectOptionSpec.poll_ms.__set__
+_SO_S6 = SelectOptionSpec.verify_value.__set__
+_SO_S7 = SelectOptionSpec.compiled_target_regex.__set__
+_SO_S8 = SelectOptionSpec.compiled_option_regex.__set__
+
+
+def _new_select_option_spec(
+    target: str,
+    option: str,
+    match_mode: Literal["contains", "exact", "regex"] = "contains",
+    index: int = 0,
+    timeout_ms: int = 2500,
+    poll_ms: int = 60,
+    verify_value: bool = True,
+    compiled_target_regex: re.Pattern[str] | None = None,
+    compiled_option_regex: re.Pattern[str] | None = None,
+) -> SelectOptionSpec:
+    obj = _OBJ_NEW(SelectOptionSpec)
+    _SO_S0(obj, target)
+    _SO_S1(obj, option)
+    _SO_S2(obj, match_mode)
+    _SO_S3(obj, index)
+    _SO_S4(obj, timeout_ms)
+    _SO_S5(obj, poll_ms)
+    _SO_S6(obj, verify_value)
+    _SO_S7(obj, compiled_target_regex)
+    _SO_S8(obj, compiled_option_regex)
+    return obj
 
 
 @dataclass
@@ -2583,7 +2888,7 @@ def parse_select_option_spec(raw: dict[str, Any], *, index: int = 0) -> SelectOp
         raise ValueError(f"Validation failed at 'actions[{index}].option': non-empty option label required")
 
     if len(raw) == 3 and "kind" in raw:
-        return SelectOptionSpec(target=target_s, option=option_s)
+        return _new_select_option_spec(target_s, option_s)
 
     match_mode = raw.get("match_mode", "contains")
     if match_mode not in VALID_MATCH_MODES:
