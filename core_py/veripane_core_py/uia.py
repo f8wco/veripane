@@ -15675,3 +15675,246 @@ def read_win32_startup_and_boot_performance() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_startup_and_boot_performance failed: %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 77th Zero-Coordinate Primitive: read_win32_usb_and_storage_topology
+# ---------------------------------------------------------------------------
+
+_STORAGE_TOPO_DLL: Any | None = None
+_STORAGE_TOPO_TLS = threading.local()
+_STORAGE_QUERY_SEEK_BYTES = struct.pack("<II4s", 7, 0, b"\x00\x00\x00\x00")
+_STORAGE_QUERY_DEV_BYTES = struct.pack("<II4s", 0, 0, b"\x00\x00\x00\x00")
+_STORAGE_BUS_TYPE_MAP: dict[int, str] = {
+    0: "unknown",
+    1: "scsi",
+    2: "atapi",
+    3: "ata",
+    4: "ieee1394",
+    5: "ssa",
+    6: "fibre",
+    7: "usb",
+    8: "raid",
+    9: "iscsi",
+    10: "sas",
+    11: "sata",
+    12: "sd",
+    13: "mmc",
+    14: "virtual",
+    15: "file_backed_virtual",
+    16: "spaces",
+    17: "nvme",
+    18: "scm",
+    19: "ufs",
+}
+_STORAGE_DRIVE_TYPE_MAP: dict[int, str] = {
+    0: "unknown",
+    1: "no_root_dir",
+    2: "removable",
+    3: "fixed",
+    4: "network",
+    5: "cdrom",
+    6: "ramdisk",
+}
+
+
+def _get_storage_topo_dll() -> Any:
+    global _STORAGE_TOPO_DLL
+    if _STORAGE_TOPO_DLL is None:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetLogicalDrives.argtypes = []
+        k32.GetLogicalDrives.restype = wintypes.DWORD
+        k32.GetDriveTypeW.argtypes = [wintypes.LPCWSTR]
+        k32.GetDriveTypeW.restype = wintypes.UINT
+        k32.GetVolumeInformationW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+            wintypes.LPWSTR,
+            wintypes.DWORD,
+        ]
+        k32.GetVolumeInformationW.restype = wintypes.BOOL
+        k32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        k32.CreateFileW.restype = wintypes.HANDLE
+        k32.DeviceIoControl.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.c_void_p,
+        ]
+        k32.DeviceIoControl.restype = wintypes.BOOL
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        _STORAGE_TOPO_DLL = k32
+    return _STORAGE_TOPO_DLL
+
+
+def read_win32_usb_and_storage_topology(
+    *,
+    drive: str = "",
+    include_network: bool = False,
+) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows logical volume, filesystem, SSD/HDD & storage bus topology.
+
+    Uses only pre-bound Microsoft-signed `kernel32.dll` (no admin elevation needed because
+    `CreateFileW` uses `dwDesiredAccess=0` for `IOCTL_STORAGE_QUERY_PROPERTY`).
+    Strictly zero PII: never queries or decodes volume labels, disk serial numbers,
+    vendor/product model strings, or UNC network paths.
+    """
+    if not IS_WINDOWS:
+        return None
+    import os
+
+    try:
+        k32 = _get_storage_topo_dll()
+        buf = getattr(_STORAGE_TOPO_TLS, "buf", None)
+        if buf is None:
+            fs_buf = ctypes.create_unicode_buffer(32)
+            vflags = wintypes.DWORD(0)
+            ret_len = wintypes.DWORD(0)
+            out_buf = ctypes.create_string_buffer(256)
+            buf = (fs_buf, vflags, ctypes.byref(vflags), ret_len, ctypes.byref(ret_len), out_buf)
+            _STORAGE_TOPO_TLS.buf = buf
+        fs_buf, vflags, p_vflags, ret_len, p_ret, out_buf = buf
+
+        sys_drv_raw = (os.environ.get("SystemDrive") or "C:").strip().upper()
+        sys_drive = f"{sys_drv_raw[0]}:" if sys_drv_raw and "A" <= sys_drv_raw[0] <= "Z" else "C:"
+        want_drv = drive.strip().upper()[:2] if drive else ""
+
+        mask = int(k32.GetLogicalDrives())
+        invalid_h = wintypes.HANDLE(-1).value
+        ioctl_query = 0x002D1400  # IOCTL_STORAGE_QUERY_PROPERTY
+
+        volumes: list[dict[str, Any]] = []
+        fixed_cnt = 0
+        rem_cnt = 0
+        net_cnt = 0
+        ssd_cnt = 0
+        hdd_cnt = 0
+        nvme_cnt = 0
+        usb_cnt = 0
+        sys_media = "unknown"
+        sys_bus = "unknown"
+        sys_fs = ""
+
+        m = mask
+        while m:
+            lsb = m & -m
+            idx = lsb.bit_length() - 1
+            m ^= lsb
+            if idx >= 26:
+                break
+            ltr = chr(65 + idx)
+            drv = f"{ltr}:"
+            if want_drv and drv != want_drv:
+                continue
+            root = f"{ltr}:\\"
+            dt_code = int(k32.GetDriveTypeW(root))
+            dt_name = _STORAGE_DRIVE_TYPE_MAP.get(dt_code, "unknown")
+            if dt_name == "network" and not include_network:
+                continue
+
+            fs_name = ""
+            read_only = False
+            if dt_name in ("fixed", "removable", "ramdisk") or (dt_name == "network" and include_network):
+                fs_buf.value = ""
+                vflags.value = 0
+                if k32.GetVolumeInformationW(root, None, 0, None, None, p_vflags, fs_buf, 32):
+                    fs_name = str(fs_buf.value or "")[:24]
+                    read_only = bool(vflags.value & 0x00080000)
+
+            media_type = "unknown"
+            bus_type = "unknown"
+            removable_media: bool | None = None
+            if dt_name in ("fixed", "removable", "cdrom"):
+                h = k32.CreateFileW(f"\\\\.\\{ltr}:", 0, 3, None, 3, 0, None)
+                if h and h != invalid_h:
+                    try:
+                        ret_len.value = 0
+                        if (
+                            k32.DeviceIoControl(
+                                h, ioctl_query, _STORAGE_QUERY_SEEK_BYTES, 12, out_buf, 64, p_ret, None
+                            )
+                            and ret_len.value >= 12
+                        ):
+                            incurs_seek = out_buf.raw[8] != 0
+                            media_type = "hdd" if incurs_seek else "ssd"
+                        ret_len.value = 0
+                        if (
+                            k32.DeviceIoControl(
+                                h, ioctl_query, _STORAGE_QUERY_DEV_BYTES, 12, out_buf, 256, p_ret, None
+                            )
+                            and ret_len.value >= 32
+                        ):
+                            removable_media = bool(out_buf.raw[10] != 0)
+                            bt_code = struct.unpack_from("<I", out_buf.raw, 28)[0]
+                            bus_type = _STORAGE_BUS_TYPE_MAP.get(bt_code, "other")
+                    finally:
+                        k32.CloseHandle(h)
+
+            if dt_name == "fixed":
+                fixed_cnt += 1
+            elif dt_name == "removable":
+                rem_cnt += 1
+            elif dt_name == "network":
+                net_cnt += 1
+            if media_type == "ssd":
+                ssd_cnt += 1
+            elif media_type == "hdd":
+                hdd_cnt += 1
+            if bus_type == "nvme":
+                nvme_cnt += 1
+            if bus_type == "usb" or dt_name == "removable":
+                usb_cnt += 1
+
+            if drv == sys_drive:
+                sys_media = media_type
+                sys_bus = bus_type
+                sys_fs = fs_name
+
+            volumes.append(
+                {
+                    "drive": drv,
+                    "drive_type": dt_name,
+                    "filesystem": fs_name,
+                    "read_only": read_only,
+                    "media_type": media_type,
+                    "bus_type": bus_type,
+                    "removable_media": removable_media,
+                }
+            )
+
+        return {
+            "volume_count": len(volumes),
+            "fixed_count": fixed_cnt,
+            "removable_count": rem_cnt,
+            "network_count": net_cnt,
+            "ssd_count": ssd_cnt,
+            "hdd_count": hdd_cnt,
+            "nvme_count": nvme_cnt,
+            "usb_storage_count": usb_cnt,
+            "system_drive": sys_drive,
+            "system_drive_media": sys_media,
+            "system_drive_bus": sys_bus,
+            "system_drive_filesystem": sys_fs,
+            "has_removable_usb_drive": usb_cnt > 0,
+            "volumes": volumes,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_usb_and_storage_topology failed: %s", exc)
+        return None

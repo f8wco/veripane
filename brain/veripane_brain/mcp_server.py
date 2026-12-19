@@ -134,6 +134,7 @@ from veripane_brain.control_state import (
     ReadTaskbarAndShellSettingsSpec,
     ReadCpuAndMemoryLoadSpec,
     ReadStartupAndBootPerformanceSpec,
+    ReadUsbAndStorageTopologySpec,
     execute_read_accessibility_settings,
     execute_read_active_dialog,
     execute_read_active_menu,
@@ -180,6 +181,7 @@ from veripane_brain.control_state import (
     execute_read_taskbar_and_shell_settings,
     execute_read_cpu_and_memory_load,
     execute_read_startup_and_boot_performance,
+    execute_read_usb_and_storage_topology,
     parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
@@ -226,6 +228,7 @@ from veripane_brain.control_state import (
     parse_read_taskbar_and_shell_settings_spec,
     parse_read_cpu_and_memory_load_spec,
     parse_read_startup_and_boot_performance_spec,
+    parse_read_usb_and_storage_topology_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -383,6 +386,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_taskbar_and_shell_settings": parse_read_taskbar_and_shell_settings_spec,
     "read_cpu_and_memory_load": parse_read_cpu_and_memory_load_spec,
     "read_startup_and_boot_performance": parse_read_startup_and_boot_performance_spec,
+    "read_usb_and_storage_topology": parse_read_usb_and_storage_topology_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -454,6 +458,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadTaskbarAndShellSettingsSpec,
     ReadCpuAndMemoryLoadSpec,
     ReadStartupAndBootPerformanceSpec,
+    ReadUsbAndStorageTopologySpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -511,6 +516,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadTaskbarAndShellSettingsSpec,
     ReadCpuAndMemoryLoadSpec,
     ReadStartupAndBootPerformanceSpec,
+    ReadUsbAndStorageTopologySpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -1851,6 +1857,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_hibernation_enabled": {"type": "boolean", "description": "Optional assertion on hibernation file / S4 capability."},
                 "expect_min_uptime_seconds": {"type": "integer", "minimum": 0, "maximum": 315360000, "description": "Optional minimum system uptime in seconds."},
                 "expect_ready_for_normal_automation": {"type": "boolean", "description": "Optional assertion on normal boot + warm-up readiness."},
+            },
+        },
+        {
+            "title": "ReadUsbAndStorageTopologyAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_usb_and_storage_topology"},
+                "drive": {"type": "string", "description": "Optional single drive letter filter (e.g. 'C' or 'C:')."},
+                "include_network": {"type": "boolean", "default": False, "description": "Include mapped network drives (default false to avoid offline SMB stalls)."},
+                "expect_system_drive_ssd": {"type": "boolean", "description": "Optional assertion that the Windows system drive is SSD (no seek penalty)."},
+                "expect_has_removable_usb": {"type": "boolean", "description": "Optional assertion on removable/USB storage presence."},
+                "expect_filesystem": {"type": "string", "enum": ["ntfs", "fat32", "exfat", "refs"], "description": "Optional expected filesystem present among returned volumes."},
+                "expect_bus_type": {"type": "string", "enum": ["nvme", "sata", "usb", "scsi", "ata", "virtual", "file_backed_virtual", "raid", "sd", "mmc", "spaces", "sas"], "description": "Optional expected storage bus type."},
+                "expect_min_fixed_drives": {"type": "integer", "minimum": 0, "maximum": 26, "description": "Optional minimum count of fixed local drives."},
             },
         },
     ]
@@ -6857,6 +6878,56 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
+            if isinstance(act, ReadUsbAndStorageTopologySpec):
+                dispatched_count += 1
+                st_out = await execute_read_usb_and_storage_topology(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_st: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": st_out.ok,
+                    "executed": st_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": st_out.blocked_by_emergency_stop,
+                    "tier": st_out.tier,
+                    "rule_id": st_out.rule_id,
+                    "message": st_out.reason,
+                    "storage_topology_result": st_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_usb_and_storage_topology_{st_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_st)
+                if not st_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if st_out.status == "denied"
+                        else "read_usb_and_storage_topology"
+                    )
+                    failed_tier = st_out.tier
+                    failed_rule_id = st_out.rule_id
+                    top_status = st_out.status
+                    top_error_code = st_out.error_code
+                    top_reason = st_out.reason
+                    if st_out.blocked_by_emergency_stop or st_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
             if isinstance(act, FillFormSpec):
                 dispatched_count += 1
 
@@ -8951,8 +9022,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 76 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 77 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
