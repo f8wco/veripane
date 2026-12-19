@@ -25079,6 +25079,343 @@ async def execute_read_windows_automation_readiness_digest(
     )
 
 
+# ---------------------------------------------------------------------------
+# 96th Zero-Coordinate Semantic Primitive: `read_windows_shell_and_snap_multitasking_posture`
+# ---------------------------------------------------------------------------
+
+_READ_SHELL_SNAP_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_hover_focus_disabled",
+        "expect_snap_enabled",
+        "expect_snap_assist_disabled",
+        "expect_animations_disabled",
+        "expect_aero_shake_disabled",
+        "expect_window_management_predictable",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsShellAndSnapMultitaskingPostureSpec:
+    expect_hover_focus_disabled: bool | None = None
+    expect_snap_enabled: bool | None = None
+    expect_snap_assist_disabled: bool | None = None
+    expect_animations_disabled: bool | None = None
+    expect_aero_shake_disabled: bool | None = None
+    expect_window_management_predictable: bool | None = None
+
+
+_RSSM_NEW = object.__new__
+_RSSM_S0 = ReadWindowsShellAndSnapMultitaskingPostureSpec.expect_hover_focus_disabled.__set__
+_RSSM_S1 = ReadWindowsShellAndSnapMultitaskingPostureSpec.expect_snap_enabled.__set__
+_RSSM_S2 = ReadWindowsShellAndSnapMultitaskingPostureSpec.expect_snap_assist_disabled.__set__
+_RSSM_S3 = ReadWindowsShellAndSnapMultitaskingPostureSpec.expect_animations_disabled.__set__
+_RSSM_S4 = ReadWindowsShellAndSnapMultitaskingPostureSpec.expect_aero_shake_disabled.__set__
+_RSSM_S5 = ReadWindowsShellAndSnapMultitaskingPostureSpec.expect_window_management_predictable.__set__
+
+
+def _new_read_windows_shell_and_snap_multitasking_posture_spec(
+    expect_hover_focus_disabled: bool | None = None,
+    expect_snap_enabled: bool | None = None,
+    expect_snap_assist_disabled: bool | None = None,
+    expect_animations_disabled: bool | None = None,
+    expect_aero_shake_disabled: bool | None = None,
+    expect_window_management_predictable: bool | None = None,
+    _new: Any = _RSSM_NEW,
+    _cls: Any = ReadWindowsShellAndSnapMultitaskingPostureSpec,
+    _s0: Any = _RSSM_S0,
+    _s1: Any = _RSSM_S1,
+    _s2: Any = _RSSM_S2,
+    _s3: Any = _RSSM_S3,
+    _s4: Any = _RSSM_S4,
+    _s5: Any = _RSSM_S5,
+) -> ReadWindowsShellAndSnapMultitaskingPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_hover_focus_disabled)
+    _s1(obj, expect_snap_enabled)
+    _s2(obj, expect_snap_assist_disabled)
+    _s3(obj, expect_animations_disabled)
+    _s4(obj, expect_aero_shake_disabled)
+    _s5(obj, expect_window_management_predictable)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsShellAndSnapMultitaskingPostureOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | denied | unavailable | blocked_by_emergency_stop
+    foreground_lock_timeout_ms: int = 0
+    foreground_flash_count: int = 0
+    window_arrangement_snap_enabled: bool = False
+    snap_sizing_enabled: bool = False
+    snap_assist_flyout_enabled: bool = False
+    snap_fill_enabled: bool = False
+    snap_bar_enabled: bool = False
+    aero_shake_minimize_enabled: bool = False
+    window_minimize_animations_enabled: bool = False
+    client_area_animations_enabled: bool = False
+    any_window_animations_enabled: bool = False
+    drag_full_windows_enabled: bool = False
+    active_window_tracking_hover_focus: bool = False
+    alt_tab_edge_tabs_mode: str = "default"
+    window_management_predictable: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: int | None = None
+    rule_id: str | None = None
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: UiaTreeSnapshot | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "foreground_lock_timeout_ms": self.foreground_lock_timeout_ms,
+            "foreground_flash_count": self.foreground_flash_count,
+            "window_arrangement_snap_enabled": self.window_arrangement_snap_enabled,
+            "snap_sizing_enabled": self.snap_sizing_enabled,
+            "snap_assist_flyout_enabled": self.snap_assist_flyout_enabled,
+            "snap_fill_enabled": self.snap_fill_enabled,
+            "snap_bar_enabled": self.snap_bar_enabled,
+            "aero_shake_minimize_enabled": self.aero_shake_minimize_enabled,
+            "window_minimize_animations_enabled": self.window_minimize_animations_enabled,
+            "client_area_animations_enabled": self.client_area_animations_enabled,
+            "any_window_animations_enabled": self.any_window_animations_enabled,
+            "drag_full_windows_enabled": self.drag_full_windows_enabled,
+            "active_window_tracking_hover_focus": self.active_window_tracking_hover_focus,
+            "alt_tab_edge_tabs_mode": self.alt_tab_edge_tabs_mode,
+            "window_management_predictable": self.window_management_predictable,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_shell_and_snap_multitasking_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsShellAndSnapMultitaskingPostureSpec:
+    """Validates a `kind: 'read_windows_shell_and_snap_multitasking_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_shell_and_snap_multitasking_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_shell_and_snap_multitasking_posture"
+        and kind_v.strip().lower() != "read_windows_shell_and_snap_multitasking_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_shell_and_snap_multitasking_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_shell_and_snap_multitasking_posture_spec()
+    if not (raw.keys() <= _READ_SHELL_SNAP_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_SHELL_SNAP_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_shell_and_snap_multitasking_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    vals: list[bool | None] = []
+    for fname in (
+        "expect_hover_focus_disabled",
+        "expect_snap_enabled",
+        "expect_snap_assist_disabled",
+        "expect_animations_disabled",
+        "expect_aero_shake_disabled",
+        "expect_window_management_predictable",
+    ):
+        v = raw.get(fname)
+        if v is not None and type(v) is not bool:
+            raise ValueError(f"read_windows_shell_and_snap_multitasking_posture.{fname} must be a boolean")
+        vals.append(v)
+
+    return _new_read_windows_shell_and_snap_multitasking_posture_spec(*vals)
+
+
+def _default_native_windows_shell_and_snap_multitasking_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_shell_and_snap_multitasking_posture
+
+        return read_win32_windows_shell_and_snap_multitasking_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_shell_and_snap_multitasking_posture(
+    spec: ReadWindowsShellAndSnapMultitaskingPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_shell_snap_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsShellAndSnapMultitaskingPostureOutcome:
+    """Zero-screenshot, zero-elevation, zero-PII Windows Snap Assist, Focus Lock & Multitasking sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsShellAndSnapMultitaskingPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_shell_and_snap_multitasking_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsShellAndSnapMultitaskingPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_shell_and_snap_multitasking_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_shell_snap_fn
+        if native_shell_snap_fn is not None
+        else _default_native_windows_shell_and_snap_multitasking_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsShellAndSnapMultitaskingPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="shell_snap_multitasking_unavailable",
+            reason=(
+                f"read_windows_shell_and_snap_multitasking_posture: Windows shell/snap posture unavailable "
+                f"({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    fg_lock = max(0, int(raw.get("foreground_lock_timeout_ms") or 0))
+    fg_flash = max(0, int(raw.get("foreground_flash_count") or 0))
+    win_snap = bool(raw.get("window_arrangement_snap_enabled", False))
+    snap_sz = bool(raw.get("snap_sizing_enabled", False))
+    snap_asst = bool(raw.get("snap_assist_flyout_enabled", False))
+    snap_fill = bool(raw.get("snap_fill_enabled", False))
+    snap_bar = bool(raw.get("snap_bar_enabled", False))
+    shake = bool(raw.get("aero_shake_minimize_enabled", False))
+    min_anim = bool(raw.get("window_minimize_animations_enabled", False))
+    cli_anim = bool(raw.get("client_area_animations_enabled", False))
+    any_anim = bool(raw.get("any_window_animations_enabled", min_anim or cli_anim))
+    drag_full = bool(raw.get("drag_full_windows_enabled", False))
+    hover_foc = bool(raw.get("active_window_tracking_hover_focus", False))
+    alt_tab = str(raw.get("alt_tab_edge_tabs_mode") or "default").strip().lower()
+    pred = bool(raw.get("window_management_predictable", (not hover_foc) and (not shake)))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "foreground_lock_timeout_ms": fg_lock,
+        "foreground_flash_count": fg_flash,
+        "window_arrangement_snap_enabled": win_snap,
+        "snap_sizing_enabled": snap_sz,
+        "snap_assist_flyout_enabled": snap_asst,
+        "snap_fill_enabled": snap_fill,
+        "snap_bar_enabled": snap_bar,
+        "aero_shake_minimize_enabled": shake,
+        "window_minimize_animations_enabled": min_anim,
+        "client_area_animations_enabled": cli_anim,
+        "any_window_animations_enabled": any_anim,
+        "drag_full_windows_enabled": drag_full,
+        "active_window_tracking_hover_focus": hover_foc,
+        "alt_tab_edge_tabs_mode": alt_tab,
+        "window_management_predictable": pred,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (
+            spec.expect_hover_focus_disabled,
+            not hover_foc,
+            "hover_focus_disabled",
+            "hover_focus_tracking_enabled",
+        ),
+        (
+            spec.expect_snap_enabled,
+            win_snap,
+            "window_arrangement_snap_enabled",
+            "window_snap_mismatch",
+        ),
+        (
+            spec.expect_snap_assist_disabled,
+            not snap_asst,
+            "snap_assist_disabled",
+            "snap_assist_flyout_enabled",
+        ),
+        (
+            spec.expect_animations_disabled,
+            not any_anim,
+            "animations_disabled",
+            "window_animations_enabled",
+        ),
+        (
+            spec.expect_aero_shake_disabled,
+            not shake,
+            "aero_shake_disabled",
+            "aero_shake_minimize_enabled",
+        ),
+        (
+            spec.expect_window_management_predictable,
+            pred,
+            "window_management_predictable",
+            "window_management_unpredictable",
+        ),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsShellAndSnapMultitaskingPostureOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=(
+                    f"read_windows_shell_and_snap_multitasking_posture expected {fname}={exp_v}, "
+                    f"got {got_v} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadWindowsShellAndSnapMultitaskingPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_shell_and_snap_multitasking_posture: snap={win_snap}(assist={snap_asst}), "
+            f"anim={any_anim}, hover_focus={hover_foc}, shake={shake}, predictable={pred} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+
 
 
 

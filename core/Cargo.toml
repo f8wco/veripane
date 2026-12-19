@@ -1,6 +1,6 @@
 [package]
 name = "veripane-core"
-version = "1.0.0"
+version = "1.1.0"
 edition = "2021"
 description = "Low-latency Windows native screen-control engine (DXGI capture, hardware kill-switch, SendInput, UIA, click-through overlay)"
 license = "MIT"

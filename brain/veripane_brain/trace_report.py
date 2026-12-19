@@ -99,6 +99,7 @@ _STEP_DURATION_KEYS = (
     "smartscreen_exploit_posture_result",
     "sign_in_lock_policy_result",
     "automation_readiness_digest_result",
+    "shell_snap_multitasking_result",
     "form_result",
     "window_list_result",
     "monitors_result",
