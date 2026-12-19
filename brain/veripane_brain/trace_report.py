@@ -66,6 +66,7 @@ _STEP_DURATION_KEYS = (
     "notification_dnd_result",
     "printer_status_result",
     "accessibility_settings_result",
+    "display_hdr_nightlight_result",
     "form_result",
     "window_list_result",
     "monitors_result",

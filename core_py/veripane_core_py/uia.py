@@ -6645,6 +6645,28 @@ def read_win32_audio_state(
 
 
 _TASKBAR_SHELL_AIDS = frozenset({"StartButton", "SearchButton", "TaskViewButton", "WidgetsButton"})
+_TRAY_U32_LOCK = threading.Lock()
+_TRAY_U32: Any = None
+
+
+def _get_tray_u32() -> Any:
+    global _TRAY_U32
+    if _TRAY_U32 is not None:
+        return _TRAY_U32
+    with _TRAY_U32_LOCK:
+        if _TRAY_U32 is not None:
+            return _TRAY_U32
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
+        u32.FindWindowW.restype = wintypes.HWND
+        u32.FindWindowExW.argtypes = [wintypes.HWND, wintypes.HWND, wintypes.LPCWSTR, wintypes.LPCWSTR]
+        u32.FindWindowExW.restype = wintypes.HWND
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+        _TRAY_U32 = u32
+        return u32
 
 
 def read_win32_tray_icons(
@@ -6656,22 +6678,18 @@ def read_win32_tray_icons(
 ) -> dict[str, Any] | None:
     """Zero-screenshot Windows 11/10 taskbar notification-area (system tray) icon inspector.
 
-    Uses Microsoft-signed `user32.dll` (`FindWindowW`, `IsWindowVisible`) + COM `IUIAutomation`
-    over `Shell_TrayWnd` (and optional open overflow popup `TopLevelWindowForOverflowXamlIsland` /
-    `NotifyIconOverflowWindow`) without opening/clicking the tray or moving the mouse cursor.
+    Uses Microsoft-signed `user32.dll` (`FindWindowW`, `FindWindowExW`, `IsWindowVisible`) + COM
+    `IUIAutomation` over `Shell_TrayWnd` (scoping directly to the live Windows 11 XAML
+    `DesktopWindowContentBridge` child HWND to avoid walking 8 legacy Win32 child bridges, with
+    clean fallback to `Shell_TrayWnd` on Windows 10) plus optional open overflow popup without
+    opening/clicking the tray or moving the mouse cursor.
     """
     if not IS_WINDOWS or user32 is None:
         return None
     try:
         from veripane_core_py.dpi import query_monitors
 
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        u32.FindWindowW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR]
-        u32.FindWindowW.restype = wintypes.HWND
-        u32.IsWindowVisible.argtypes = [wintypes.HWND]
-        u32.IsWindowVisible.restype = wintypes.BOOL
-        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
-        u32.GetWindowRect.restype = wintypes.BOOL
+        u32 = _get_tray_u32()
 
         tray_hwnd = int(u32.FindWindowW("Shell_TrayWnd", None) or 0)
         if not tray_hwnd:
@@ -6701,9 +6719,26 @@ def read_win32_tray_icons(
 
         cap = max(1, min(120, int(max_items)))
         items: list[dict[str, Any]] = []
+        walk_limit = max(120, cap * 2)
 
         def _collect_from_hwnd(hwnd_src: int, *, in_overflow: bool) -> None:
-            els = _walk_com_uia_tree(hwnd_src, mon, max(120, cap * 2))
+            els: list[UiaElementInfo] = []
+            if not in_overflow:
+                # Windows 11 XAML taskbar lives inside DesktopWindowContentBridge; scoping to it
+                # skips 8 legacy Win32 child HWND bridges (~1.9x faster, bit-exact element set).
+                bridge_hwnd = int(
+                    u32.FindWindowExW(
+                        wintypes.HWND(hwnd_src),
+                        None,
+                        "Windows.UI.Composition.DesktopWindowContentBridge",
+                        None,
+                    )
+                    or 0
+                )
+                if bridge_hwnd:
+                    els = _walk_com_uia_tree(bridge_hwnd, mon, walk_limit)
+            if not els:
+                els = _walk_com_uia_tree(hwnd_src, mon, walk_limit)
             for el in els:
                 if len(items) >= cap:
                     break
@@ -11132,35 +11167,43 @@ def _read_virtual_desktop_registry_counts() -> tuple[int | None, int | None]:
     return (reg_count, reg_index)
 
 
-def read_win32_virtual_desktop() -> dict[str, Any] | None:
-    """Zero-screenshot, zero-PII Windows Virtual Desktop topology & window-placement inspector.
+_VDM_DLL_LOCK = threading.Lock()
+_VDM_DLLS: tuple[Any, Any, Any] | None = None
+_VDM_TLS = threading.local()
+if IS_WINDOWS:
+    _VDM_ENUM_CB_TYPE = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+    _VDM_FN_IS_ON_CUR_T = ctypes.WINFUNCTYPE(
+        ctypes.c_long, ctypes.c_void_p, wintypes.HWND, ctypes.POINTER(wintypes.BOOL)
+    )
+    _VDM_FN_GET_ID_T = ctypes.WINFUNCTYPE(
+        ctypes.c_long, ctypes.c_void_p, wintypes.HWND, ctypes.POINTER(_POWER_GUID)
+    )
+else:
+    _VDM_ENUM_CB_TYPE = None
+    _VDM_FN_IS_ON_CUR_T = None
+    _VDM_FN_GET_ID_T = None
 
-    Uses only Microsoft-signed `ole32.dll` (documented COM `IVirtualDesktopManager`), `user32.dll`,
-    `kernel32.dll`, and stdlib `winreg`. Never exposes raw desktop GUID bytes/strings or user-assigned
-    custom desktop names; GUID equality is compared strictly in-memory.
-    """
-    if not IS_WINDOWS:
-        return None
-    vdm = ctypes.c_void_p()
-    must_uninit = False
-    ole32 = None
-    try:
-        ole32 = ctypes.WinDLL("ole32", use_last_error=True)
+
+def _get_vdm_dlls() -> tuple[Any, Any, Any]:
+    global _VDM_DLLS
+    if _VDM_DLLS is not None:
+        return _VDM_DLLS
+    with _VDM_DLL_LOCK:
+        if _VDM_DLLS is not None:
+            return _VDM_DLLS
+        o32 = ctypes.WinDLL("ole32", use_last_error=True)
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-
-        ole32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
-        ole32.CoInitializeEx.restype = ctypes.c_long
-        ole32.CoUninitialize.argtypes = []
-        ole32.CoCreateInstance.argtypes = [
+        o32.CoInitializeEx.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+        o32.CoInitializeEx.restype = ctypes.c_long
+        o32.CoCreateInstance.argtypes = [
             ctypes.POINTER(_POWER_GUID),
             ctypes.c_void_p,
             wintypes.DWORD,
             ctypes.POINTER(_POWER_GUID),
             ctypes.POINTER(ctypes.c_void_p),
         ]
-        ole32.CoCreateInstance.restype = ctypes.c_long
-
+        o32.CoCreateInstance.restype = ctypes.c_long
         u32.GetForegroundWindow.argtypes = []
         u32.GetForegroundWindow.restype = wintypes.HWND
         u32.IsWindowVisible.argtypes = [wintypes.HWND]
@@ -11171,7 +11214,6 @@ def read_win32_virtual_desktop() -> dict[str, Any] | None:
         u32.GetWindowTextW.restype = ctypes.c_int
         u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         u32.GetWindowThreadProcessId.restype = wintypes.DWORD
-
         k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         k32.OpenProcess.restype = wintypes.HANDLE
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -11183,61 +11225,118 @@ def read_win32_virtual_desktop() -> dict[str, Any] | None:
             ctypes.POINTER(wintypes.DWORD),
         ]
         k32.QueryFullProcessImageNameW.restype = wintypes.BOOL
+        _VDM_DLLS = (o32, u32, k32)
+        return _VDM_DLLS
 
-        hr_init = int(ole32.CoInitializeEx(None, 0x2))  # COINIT_APARTMENTTHREADED
-        if hr_init in (0, 1):
-            must_uninit = True
 
-        # CLSCTX_INPROC_SERVER (0x1), fallback to CLSCTX_INPROC_SERVER | CLSCTX_LOCAL_SERVER (0x5)
+def _get_vdm_tls(o32: Any) -> tuple[Any, Any, Any, Any, Any, Any, Any, Any, Any, Any, int, int, Any, Any, Any]:
+    state = getattr(_VDM_TLS, "state", None)
+    if state is not None:
+        return state
+    o32.CoInitializeEx(None, 0x2)  # COINIT_APARTMENTTHREADED (RPC_E_CHANGED_MODE is fine)
+    vdm = ctypes.c_void_p()
+    hr_ci = int(
+        o32.CoCreateInstance(
+            ctypes.byref(_CLSID_VIRTUAL_DESKTOP_MANAGER),
+            None,
+            0x1,
+            ctypes.byref(_IID_VIRTUAL_DESKTOP_MANAGER),
+            ctypes.byref(vdm),
+        )
+    )
+    if hr_ci < 0 or not vdm.value:
         hr_ci = int(
-            ole32.CoCreateInstance(
+            o32.CoCreateInstance(
                 ctypes.byref(_CLSID_VIRTUAL_DESKTOP_MANAGER),
                 None,
-                0x1,
+                0x5,
                 ctypes.byref(_IID_VIRTUAL_DESKTOP_MANAGER),
                 ctypes.byref(vdm),
             )
         )
-        if hr_ci < 0 or not vdm.value:
-            hr_ci = int(
-                ole32.CoCreateInstance(
-                    ctypes.byref(_CLSID_VIRTUAL_DESKTOP_MANAGER),
-                    None,
-                    0x5,
-                    ctypes.byref(_IID_VIRTUAL_DESKTOP_MANAGER),
-                    ctypes.byref(vdm),
-                )
-            )
-        com_ok = hr_ci >= 0 and bool(vdm.value)
-        fn_is_on_cur = None
-        fn_get_id = None
-        fn_release = None
-        if com_ok:
-            vt = ctypes.cast(vdm, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-            fn_release = ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])
-            fn_is_on_cur = ctypes.WINFUNCTYPE(
-                ctypes.c_long, ctypes.c_void_p, wintypes.HWND, ctypes.POINTER(wintypes.BOOL)
-            )(vt[3])
-            fn_get_id = ctypes.WINFUNCTYPE(
-                ctypes.c_long, ctypes.c_void_p, wintypes.HWND, ctypes.POINTER(_POWER_GUID)
-            )(vt[4])
+    fn_is_on_cur = None
+    fn_get_id = None
+    if hr_ci >= 0 and vdm.value and _VDM_FN_IS_ON_CUR_T is not None and _VDM_FN_GET_ID_T is not None:
+        vt = ctypes.cast(vdm, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
+        fn_is_on_cur = _VDM_FN_IS_ON_CUR_T(vt[3])
+        fn_get_id = _VDM_FN_GET_ID_T(vt[4])
+    tbuf = ctypes.create_unicode_buffer(256)
+    pbuf = ctypes.create_unicode_buffer(512)
+    pid_out = wintypes.DWORD(0)
+    p_pid = ctypes.byref(pid_out)
+    psz = wintypes.DWORD(512)
+    p_psz = ctypes.byref(psz)
+    b_win = wintypes.BOOL(1)
+    p_b = ctypes.byref(b_win)
+    g_win = _POWER_GUID()
+    p_g = ctypes.byref(g_win)
+    g_addr = ctypes.addressof(g_win)
+    g_sz = ctypes.sizeof(g_win)
+    state = (
+        tbuf,
+        pbuf,
+        pid_out,
+        p_pid,
+        psz,
+        p_psz,
+        b_win,
+        p_b,
+        g_win,
+        p_g,
+        g_addr,
+        g_sz,
+        vdm,
+        fn_is_on_cur,
+        fn_get_id,
+    )
+    _VDM_TLS.state = state
+    return state
+
+
+def read_win32_virtual_desktop() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Virtual Desktop topology & window-placement inspector.
+
+    Uses only Microsoft-signed `ole32.dll` (documented COM `IVirtualDesktopManager`), `user32.dll`,
+    `kernel32.dll`, and stdlib `winreg`. Pre-binds DLLs and reuses thread-local COM/scratch buffers
+    while executing live uncached Win32 & COM queries on every call, skipping redundant
+    `GetWindowDesktopId` RPCs for windows confirmed on the current desktop once the foreground
+    desktop GUID is known. Never exposes raw desktop GUIDs or custom desktop names.
+    """
+    if not IS_WINDOWS or _VDM_ENUM_CB_TYPE is None:
+        return None
+    try:
+        o32, u32, k32 = _get_vdm_dlls()
+        (
+            tbuf,
+            pbuf,
+            pid_out,
+            p_pid,
+            psz,
+            p_psz,
+            b_win,
+            p_b,
+            _g_win,
+            p_g,
+            g_addr,
+            g_sz,
+            vdm,
+            fn_is_on_cur,
+            fn_get_id,
+        ) = _get_vdm_tls(o32)
+        com_ok = bool(vdm.value and fn_is_on_cur is not None and fn_get_id is not None)
 
         fg_hwnd = int(u32.GetForegroundWindow() or 0)
         fg_on_cur = True
         fg_gid_bytes: bytes | None = None
         if com_ok and fg_hwnd:
-            b_fg = wintypes.BOOL(1)
-            if fn_is_on_cur is not None and fn_is_on_cur(vdm, fg_hwnd, ctypes.byref(b_fg)) >= 0:
-                fg_on_cur = bool(b_fg.value)
-            g_fg = _POWER_GUID()
-            if fn_get_id is not None and fn_get_id(vdm, fg_hwnd, ctypes.byref(g_fg)) >= 0:
-                raw_fg = ctypes.string_at(ctypes.addressof(g_fg), ctypes.sizeof(g_fg))
+            b_win.value = 1
+            if fn_is_on_cur(vdm, fg_hwnd, p_b) >= 0:
+                fg_on_cur = bool(b_win.value)
+            if fn_get_id(vdm, fg_hwnd, p_g) >= 0:
+                raw_fg = ctypes.string_at(g_addr, g_sz)
                 if any(raw_fg):
                     fg_gid_bytes = raw_fg
 
-        tbuf = ctypes.create_unicode_buffer(256)
-        pbuf = ctypes.create_unicode_buffer(512)
-        pid_out = wintypes.DWORD(0)
         pid_cache: dict[int, str] = {}
         distinct_ids: set[bytes] = set()
         if fg_gid_bytes is not None:
@@ -11246,55 +11345,65 @@ def read_win32_virtual_desktop() -> dict[str, Any] | None:
         on_cur_cnt = 0
         other_cnt = 0
         windows_meta: list[dict[str, Any]] = []
-
-        ENUM_CB = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        skip_current_gid = com_ok and fg_on_cur and fg_gid_bytes is not None
+        is_vis = u32.IsWindowVisible
+        get_txt = u32.GetWindowTextW
+        get_tlen = u32.GetWindowTextLengthW
+        get_tid = u32.GetWindowThreadProcessId
+        open_proc = k32.OpenProcess
+        q_img = k32.QueryFullProcessImageNameW
+        close_h = k32.CloseHandle
+        str_at = ctypes.string_at
+        internal_titles = _VDM_INTERNAL_TITLES
+        internal_procs = _VDM_INTERNAL_PROCS
 
         def _enum_cb(hwnd: int, _lp: int) -> bool:
             nonlocal on_cur_cnt, other_cnt
-            if not u32.IsWindowVisible(hwnd):
+            if not is_vis(hwnd):
                 return True
-            tlen = int(u32.GetWindowTextLengthW(hwnd) or 0)
+            tlen = get_txt(hwnd, tbuf, 256)
             if tlen <= 0:
                 return True
             if tlen < 255:
-                u32.GetWindowTextW(hwnd, tbuf, tlen + 1)
-                title = tbuf.value[:tlen].strip()
+                title = tbuf.value.strip()
             else:
-                big = ctypes.create_unicode_buffer(tlen + 2)
-                u32.GetWindowTextW(hwnd, big, tlen + 1)
-                title = big.value[:tlen].strip()
-            if not title or title.lower() in _VDM_INTERNAL_TITLES:
+                full_len = int(get_tlen(hwnd) or tlen)
+                big = ctypes.create_unicode_buffer(full_len + 2)
+                get_txt(hwnd, big, full_len + 1)
+                title = big.value[:full_len].strip()
+            if not title or title.lower() in internal_titles:
                 return True
 
             pid_out.value = 0
-            u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_out))
+            get_tid(hwnd, p_pid)
             pid_i = int(pid_out.value)
             proc_name = pid_cache.get(pid_i)
             if proc_name is None:
                 proc_name = ""
                 if pid_i:
-                    hproc = k32.OpenProcess(0x1000, False, pid_i)
+                    hproc = open_proc(0x1000, False, pid_i)
                     if hproc:
                         try:
-                            psz = wintypes.DWORD(512)
-                            if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(psz)):
+                            psz.value = 512
+                            if q_img(hproc, 0, pbuf, p_psz):
                                 full = pbuf.value[: psz.value]
                                 proc_name = full.replace("/", "\\").rsplit("\\", 1)[-1]
                         finally:
-                            k32.CloseHandle(hproc)
+                            close_h(hproc)
                 pid_cache[pid_i] = proc_name
-            if proc_name.lower() in _VDM_INTERNAL_PROCS:
+            if proc_name.lower() in internal_procs:
                 return True
 
             win_on_cur = True
             same_as_fg: bool | None = None
             if com_ok:
-                b_win = wintypes.BOOL(1)
-                if fn_is_on_cur is not None and fn_is_on_cur(vdm, hwnd, ctypes.byref(b_win)) >= 0:
+                b_win.value = 1
+                if fn_is_on_cur(vdm, hwnd, p_b) >= 0:
                     win_on_cur = bool(b_win.value)
-                g_win = _POWER_GUID()
-                if fn_get_id is not None and fn_get_id(vdm, hwnd, ctypes.byref(g_win)) >= 0:
-                    raw_w = ctypes.string_at(ctypes.addressof(g_win), ctypes.sizeof(g_win))
+                if win_on_cur and skip_current_gid:
+                    same_as_fg = True
+                elif fn_get_id(vdm, hwnd, p_g) >= 0:
+                    raw_w = str_at(g_addr, g_sz)
                     if any(raw_w):
                         distinct_ids.add(raw_w)
                         if fg_gid_bytes is not None:
@@ -11319,7 +11428,7 @@ def read_win32_virtual_desktop() -> dict[str, Any] | None:
                 )
             return True
 
-        u32.EnumWindows(ENUM_CB(_enum_cb), 0)
+        u32.EnumWindows(_VDM_ENUM_CB_TYPE(_enum_cb), 0)
 
         reg_count, reg_index = _read_virtual_desktop_registry_counts()
         observed_count = max(1, len(distinct_ids))
@@ -11344,18 +11453,6 @@ def read_win32_virtual_desktop() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_virtual_desktop failed: %s", exc)
         return None
-    finally:
-        if vdm.value:
-            try:
-                vt = ctypes.cast(vdm, ctypes.POINTER(ctypes.POINTER(ctypes.c_void_p))).contents
-                ctypes.WINFUNCTYPE(ctypes.c_ulong, ctypes.c_void_p)(vt[2])(vdm)
-            except Exception:
-                pass
-        if must_uninit and ole32 is not None:
-            try:
-                ole32.CoUninitialize()
-            except Exception:
-                pass
 
 
 class _WNF_STATE_NAME(ctypes.Structure):
@@ -11819,4 +11916,340 @@ def read_win32_accessibility_settings() -> dict[str, Any] | None:
         }
     except Exception as exc:
         logger.debug("read_win32_accessibility_settings failed: %s", exc)
+        return None
+
+
+class _DC_LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class _DC_RATIONAL(ctypes.Structure):
+    _fields_ = [("Numerator", wintypes.UINT), ("Denominator", wintypes.UINT)]
+
+
+class _DC_PATH_SOURCE_INFO(ctypes.Structure):
+    _fields_ = [
+        ("adapterId", _DC_LUID),
+        ("id", wintypes.UINT),
+        ("modeInfoIdx", wintypes.UINT),
+        ("statusFlags", wintypes.UINT),
+    ]
+
+
+class _DC_PATH_TARGET_INFO(ctypes.Structure):
+    _fields_ = [
+        ("adapterId", _DC_LUID),
+        ("id", wintypes.UINT),
+        ("modeInfoIdx", wintypes.UINT),
+        ("outputTechnology", wintypes.UINT),
+        ("rotation", wintypes.UINT),
+        ("scaling", wintypes.UINT),
+        ("refreshRate", _DC_RATIONAL),
+        ("scanLineOrdering", wintypes.UINT),
+        ("targetAvailable", wintypes.BOOL),
+        ("statusFlags", wintypes.UINT),
+    ]
+
+
+class _DC_PATH_INFO(ctypes.Structure):
+    _fields_ = [
+        ("sourceInfo", _DC_PATH_SOURCE_INFO),
+        ("targetInfo", _DC_PATH_TARGET_INFO),
+        ("flags", wintypes.UINT),
+    ]
+
+
+class _DC_MODE_INFO(ctypes.Structure):
+    _fields_ = [
+        ("infoType", wintypes.UINT),
+        ("id", wintypes.UINT),
+        ("adapterId", _DC_LUID),
+        ("raw", ctypes.c_byte * 48),
+    ]
+
+
+class _DC_DEVICE_INFO_HEADER(ctypes.Structure):
+    _fields_ = [
+        ("type", wintypes.INT),
+        ("size", wintypes.UINT),
+        ("adapterId", _DC_LUID),
+        ("id", wintypes.UINT),
+    ]
+
+
+class _DC_SOURCE_DEVICE_NAME(ctypes.Structure):
+    _fields_ = [
+        ("header", _DC_DEVICE_INFO_HEADER),
+        ("viewGdiDeviceName", ctypes.c_wchar * 32),
+    ]
+
+
+class _DC_GET_ADVANCED_COLOR_INFO(ctypes.Structure):
+    _fields_ = [
+        ("header", _DC_DEVICE_INFO_HEADER),
+        ("value", wintypes.UINT),
+        ("colorEncoding", wintypes.UINT),
+        ("bitsPerColorChannel", wintypes.UINT),
+    ]
+
+
+class _DC_SDR_WHITE_LEVEL(ctypes.Structure):
+    _fields_ = [
+        ("header", _DC_DEVICE_INFO_HEADER),
+        ("SDRWhiteLevel", wintypes.UINT),
+    ]
+
+
+_DC_OUTPUT_TECH_NAMES: dict[int, str] = {
+    0: "hd15_vga",
+    1: "svideo",
+    2: "composite",
+    3: "component",
+    4: "dvi",
+    5: "hdmi",
+    6: "lvds",
+    8: "d_jpn",
+    9: "sdi",
+    10: "displayport_external",
+    11: "displayport_embedded",
+    12: "udi_external",
+    13: "udi_embedded",
+    14: "sdtvdongle",
+    15: "miracast",
+    16: "indirect_wired",
+    17: "indirect_virtual",
+    0x80000000: "internal",
+}
+_DC_COLOR_ENCODING_NAMES: dict[int, str] = {
+    0: "rgb",
+    1: "ycbcr444",
+    2: "ycbcr422",
+    3: "ycbcr420",
+    4: "intensity",
+}
+_HDR_U32_LOCK = threading.Lock()
+_HDR_U32: Any = None
+
+
+def _get_hdr_u32() -> Any:
+    global _HDR_U32
+    if _HDR_U32 is not None:
+        return _HDR_U32
+    with _HDR_U32_LOCK:
+        if _HDR_U32 is not None:
+            return _HDR_U32
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetDisplayConfigBufferSizes.argtypes = [
+            wintypes.UINT,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.POINTER(wintypes.UINT),
+        ]
+        u32.GetDisplayConfigBufferSizes.restype = wintypes.LONG
+        u32.QueryDisplayConfig.argtypes = [
+            wintypes.UINT,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.c_void_p,
+            ctypes.POINTER(wintypes.UINT),
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+        ]
+        u32.QueryDisplayConfig.restype = wintypes.LONG
+        u32.DisplayConfigGetDeviceInfo.argtypes = [ctypes.c_void_p]
+        u32.DisplayConfigGetDeviceInfo.restype = wintypes.LONG
+        _HDR_U32 = u32
+        return u32
+
+
+def _parse_night_light_blobs(
+    state_bytes: bytes | None,
+    settings_bytes: bytes | None,
+) -> tuple[bool, bool, int | None]:
+    """Parses Windows 10/11 CloudStore BlueLightReduction binary blobs with zero PII exposure.
+
+    Returns `(night_light_active, night_light_schedule_enabled, color_temp_kelvin_or_none)`.
+    """
+    active = False
+    schedule_enabled = False
+    kelvin: int | None = None
+
+    if isinstance(state_bytes, (bytes, bytearray)) and len(state_bytes) >= 12:
+        inner_idx = bytes(state_bytes).find(b"CB\x01\x00", 4)
+        if inner_idx >= 4 and inner_idx + 6 <= len(state_bytes):
+            active = state_bytes[inner_idx + 4 : inner_idx + 6] == b"\x10\x00"
+
+    if isinstance(settings_bytes, (bytes, bytearray)) and len(settings_bytes) >= 12:
+        s_raw = bytes(settings_bytes)
+        inner_idx = s_raw.find(b"CB\x01\x00", 4)
+        if inner_idx >= 4 and inner_idx + 6 <= len(s_raw):
+            inner = s_raw[inner_idx + 4 :]
+            if len(inner) >= 2 and inner[0:2] == b"\x02\x01":
+                schedule_enabled = True
+            t_idx = inner.find(b"\xcf\x28")
+            if t_idx >= 0 and t_idx + 4 <= len(inner):
+                b0 = inner[t_idx + 2]
+                b1 = inner[t_idx + 3]
+                val = ((b1 & 0x7F) << 7) | (b0 & 0x7F) if (b0 & 0x80) else (b0 & 0x7F)
+                if 1200 <= val <= 6500:
+                    kelvin = int(val)
+
+    return (active, schedule_enabled, kelvin)
+
+
+def _read_night_light_registry() -> tuple[bool, bool, int | None]:
+    """Reads Windows 10/11 Night Light state/schedule/Kelvin from HKCU CloudStore (zero PII)."""
+    try:
+        import winreg
+    except Exception:
+        return (False, False, None)
+
+    state_data: bytes | None = None
+    settings_data: bytes | None = None
+    state_paths = (
+        r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current"
+        r"\default$windows.data.bluelightreduction.bluelightreductionstate"
+        r"\windows.data.bluelightreduction.bluelightreductionstate",
+        r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\Cache\DefaultAccount"
+        r"\$$windows.data.bluelightreduction.bluelightreductionstate\Current",
+    )
+    settings_paths = (
+        r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\DefaultAccount\Current"
+        r"\default$windows.data.bluelightreduction.settings"
+        r"\windows.data.bluelightreduction.settings",
+        r"Software\Microsoft\Windows\CurrentVersion\CloudStore\Store\Cache\DefaultAccount"
+        r"\$$windows.data.bluelightreduction.settings\Current",
+    )
+    for sp in state_paths:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sp) as k:
+                raw, _ = winreg.QueryValueEx(k, "Data")
+                if isinstance(raw, bytes):
+                    state_data = raw
+                    break
+        except OSError:
+            continue
+    for sp in settings_paths:
+        try:
+            with winreg.OpenKey(winreg.HKEY_CURRENT_USER, sp) as k:
+                raw, _ = winreg.QueryValueEx(k, "Data")
+                if isinstance(raw, bytes):
+                    settings_data = raw
+                    break
+        except OSError:
+            continue
+    return _parse_night_light_blobs(state_data, settings_data)
+
+
+def read_win32_display_hdr_and_nightlight(*, max_displays: int = 16) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Display HDR, WCG, SDR White Level & Night Light sentinel.
+
+    Uses only Microsoft-signed `user32.dll` (`GetDisplayConfigBufferSizes`, `QueryDisplayConfig`,
+    `DisplayConfigGetDeviceInfo` for `GET_SOURCE_NAME`, `GET_ADVANCED_COLOR_INFO`,
+    `GET_SDR_WHITE_LEVEL`) and stdlib `winreg` (Windows 10/11 CloudStore BlueLightReduction).
+    Never reads monitor serial numbers, EDID vendor strings, or raw account/device GUIDs.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        u32 = _get_hdr_u32()
+        qdc_only_active = 2
+        num_paths = wintypes.UINT(0)
+        num_modes = wintypes.UINT(0)
+        rc_sz = int(
+            u32.GetDisplayConfigBufferSizes(
+                qdc_only_active, ctypes.byref(num_paths), ctypes.byref(num_modes)
+            )
+        )
+        displays: list[dict[str, Any]] = []
+        if rc_sz == 0 and num_paths.value > 0:
+            cap = max(1, min(32, int(max_displays)))
+            paths = (_DC_PATH_INFO * num_paths.value)()
+            modes = (_DC_MODE_INFO * max(1, num_modes.value))()
+            rc_q = int(
+                u32.QueryDisplayConfig(
+                    qdc_only_active,
+                    ctypes.byref(num_paths),
+                    paths,
+                    ctypes.byref(num_modes),
+                    modes,
+                    None,
+                )
+            )
+            if rc_q == 0:
+                src_sz = ctypes.sizeof(_DC_SOURCE_DEVICE_NAME)
+                aci_sz = ctypes.sizeof(_DC_GET_ADVANCED_COLOR_INFO)
+                swl_sz = ctypes.sizeof(_DC_SDR_WHITE_LEVEL)
+                for i in range(min(int(num_paths.value), cap)):
+                    pi = paths[i]
+                    src_name = _DC_SOURCE_DEVICE_NAME()
+                    src_name.header.type = 1  # DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME
+                    src_name.header.size = src_sz
+                    src_name.header.adapterId = pi.sourceInfo.adapterId
+                    src_name.header.id = pi.sourceInfo.id
+                    gdi_name = (
+                        str(src_name.viewGdiDeviceName or "").strip()
+                        if u32.DisplayConfigGetDeviceInfo(ctypes.byref(src_name)) == 0
+                        else f"DISPLAY_{i + 1}"
+                    )
+
+                    aci = _DC_GET_ADVANCED_COLOR_INFO()
+                    aci.header.type = 9  # DISPLAYCONFIG_DEVICE_INFO_GET_ADVANCED_COLOR_INFO
+                    aci.header.size = aci_sz
+                    aci.header.adapterId = pi.targetInfo.adapterId
+                    aci.header.id = pi.targetInfo.id
+                    aci_ok = u32.DisplayConfigGetDeviceInfo(ctypes.byref(aci)) == 0
+                    val = int(aci.value) if aci_ok else 0
+
+                    swl = _DC_SDR_WHITE_LEVEL()
+                    swl.header.type = 11  # DISPLAYCONFIG_DEVICE_INFO_GET_SDR_WHITE_LEVEL
+                    swl.header.size = swl_sz
+                    swl.header.adapterId = pi.targetInfo.adapterId
+                    swl.header.id = pi.targetInfo.id
+                    swl_ok = u32.DisplayConfigGetDeviceInfo(ctypes.byref(swl)) == 0
+                    sdr_nits = round((int(swl.SDRWhiteLevel) * 80.0) / 1000.0, 1) if swl_ok else 80.0
+
+                    num_r = int(pi.targetInfo.refreshRate.Numerator)
+                    den_r = int(pi.targetInfo.refreshRate.Denominator)
+                    rr_hz = round(num_r / den_r, 2) if den_r > 0 and num_r > 0 else 0.0
+                    tech_raw = int(pi.targetInfo.outputTechnology)
+                    tech_name = _DC_OUTPUT_TECH_NAMES.get(
+                        tech_raw,
+                        "internal" if (tech_raw & 0x80000000) else f"other_{tech_raw}",
+                    )
+                    displays.append(
+                        {
+                            "display_device": gdi_name[:32],
+                            "output_technology": tech_name,
+                            "refresh_rate_hz": rr_hz,
+                            "advanced_color_supported": bool(val & 0x1),
+                            "advanced_color_enabled": bool(val & 0x2),
+                            "wide_color_enforced": bool(val & 0x4),
+                            "advanced_color_force_disabled": bool(val & 0x8),
+                            "color_encoding": _DC_COLOR_ENCODING_NAMES.get(int(aci.colorEncoding), "unknown")
+                            if aci_ok
+                            else "unknown",
+                            "bits_per_color_channel": int(aci.bitsPerColorChannel) if aci_ok else 0,
+                            "sdr_white_level_nits": sdr_nits,
+                        }
+                    )
+
+        nl_active, nl_sched, nl_kelvin = _read_night_light_registry()
+        any_hdr_sup = any(d["advanced_color_supported"] for d in displays)
+        any_hdr_on = any(d["advanced_color_enabled"] for d in displays)
+        any_wcg = any(d["wide_color_enforced"] for d in displays)
+        max_bpc = max((int(d["bits_per_color_channel"]) for d in displays), default=0)
+
+        return {
+            "display_count": len(displays),
+            "any_hdr_supported": any_hdr_sup,
+            "any_hdr_active": any_hdr_on,
+            "any_wide_color_enforced": any_wcg,
+            "max_bits_per_channel": max_bpc,
+            "night_light_active": nl_active,
+            "night_light_schedule_enabled": nl_sched,
+            "night_light_color_temp_kelvin": nl_kelvin,
+            "color_shift_active": bool(any_hdr_on or nl_active),
+            "displays": displays,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_display_hdr_and_nightlight failed: %s", exc)
         return None

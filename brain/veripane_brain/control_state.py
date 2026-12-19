@@ -10992,3 +10992,267 @@ async def execute_read_accessibility_settings(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 63rd Zero-Coordinate Semantic Primitive: `kind: "read_display_hdr_and_nightlight"`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadDisplayHdrAndNightlightSpec:
+    """Zero-screenshot, zero-PII Windows Display HDR, WCG, SDR White Level & Night Light sentinel."""
+
+    max_displays: int = 16
+    expect_hdr_active: bool | None = None
+    expect_hdr_supported: bool | None = None
+    expect_night_light_active: bool | None = None
+    expect_color_shift_active: bool | None = None
+    expect_min_bits_per_channel: int | None = None
+
+
+@dataclass
+class ReadDisplayHdrAndNightlightOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    display_count: int = 0
+    any_hdr_supported: bool = False
+    any_hdr_active: bool = False
+    any_wide_color_enforced: bool = False
+    max_bits_per_channel: int = 0
+    night_light_active: bool = False
+    night_light_schedule_enabled: bool = False
+    night_light_color_temp_kelvin: int | None = None
+    color_shift_active: bool = False
+    displays: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "display_count": self.display_count,
+            "any_hdr_supported": self.any_hdr_supported,
+            "any_hdr_active": self.any_hdr_active,
+            "any_wide_color_enforced": self.any_wide_color_enforced,
+            "max_bits_per_channel": self.max_bits_per_channel,
+            "night_light_active": self.night_light_active,
+            "night_light_schedule_enabled": self.night_light_schedule_enabled,
+            "night_light_color_temp_kelvin": self.night_light_color_temp_kelvin,
+            "color_shift_active": self.color_shift_active,
+            "displays": self.displays,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_DISPLAY_HDR_NIGHTLIGHT_ALLOWED = frozenset(
+    {
+        "kind",
+        "max_displays",
+        "expect_hdr_active",
+        "expect_hdr_supported",
+        "expect_night_light_active",
+        "expect_color_shift_active",
+        "expect_min_bits_per_channel",
+    }
+)
+
+
+def parse_read_display_hdr_and_nightlight_spec(
+    raw: dict[str, Any], *, index: int = 0
+) -> ReadDisplayHdrAndNightlightSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if raw.get("kind") != "read_display_hdr_and_nightlight":
+        raise ValueError(
+            f"Validation failed at '{prefix}.kind': expected 'read_display_hdr_and_nightlight'"
+        )
+    extra = sorted(set(raw.keys()) - _READ_DISPLAY_HDR_NIGHTLIGHT_ALLOWED)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    max_d_raw = raw.get("max_displays", 16)
+    if not isinstance(max_d_raw, int) or isinstance(max_d_raw, bool) or max_d_raw < 1 or max_d_raw > 32:
+        raise ValueError(f"Validation failed at '{prefix}.max_displays': integer in [1, 32] required")
+
+    opt_bools: dict[str, bool | None] = {}
+    for bk in (
+        "expect_hdr_active",
+        "expect_hdr_supported",
+        "expect_night_light_active",
+        "expect_color_shift_active",
+    ):
+        bv = raw.get(bk)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
+        opt_bools[bk] = bv
+
+    bpc_raw = raw.get("expect_min_bits_per_channel")
+    if bpc_raw is not None:
+        if not isinstance(bpc_raw, int) or isinstance(bpc_raw, bool) or bpc_raw < 6 or bpc_raw > 16:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_min_bits_per_channel': integer in [6, 16] required"
+            )
+        min_bpc: int | None = int(bpc_raw)
+    else:
+        min_bpc = None
+
+    return ReadDisplayHdrAndNightlightSpec(
+        max_displays=int(max_d_raw),
+        expect_hdr_active=opt_bools["expect_hdr_active"],
+        expect_hdr_supported=opt_bools["expect_hdr_supported"],
+        expect_night_light_active=opt_bools["expect_night_light_active"],
+        expect_color_shift_active=opt_bools["expect_color_shift_active"],
+        expect_min_bits_per_channel=min_bpc,
+    )
+
+
+def _default_native_display_hdr_and_nightlight(*, max_displays: int = 16) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_display_hdr_and_nightlight
+
+        return read_win32_display_hdr_and_nightlight(max_displays=max_displays)
+    except Exception:
+        return None
+
+
+async def execute_read_display_hdr_and_nightlight(
+    spec: ReadDisplayHdrAndNightlightSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_hdr_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> ReadDisplayHdrAndNightlightOutcome:
+    """Zero-screenshot, zero-PII Windows Display HDR, WCG, SDR White Level & Night Light sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadDisplayHdrAndNightlightOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_display_hdr_and_nightlight: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadDisplayHdrAndNightlightOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_display_hdr_and_nightlight blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_hdr_fn if native_hdr_fn is not None else _default_native_display_hdr_and_nightlight
+    raw = await asyncio.to_thread(reader, max_displays=spec.max_displays)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadDisplayHdrAndNightlightOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="display_hdr_nightlight_unavailable",
+            reason=f"read_display_hdr_and_nightlight: DisplayConfig API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    displays = list(raw.get("displays") or [])[: spec.max_displays]
+    d_cnt = int(raw.get("display_count", len(displays)))
+    hdr_sup = bool(raw.get("any_hdr_supported", False))
+    hdr_on = bool(raw.get("any_hdr_active", False))
+    wcg = bool(raw.get("any_wide_color_enforced", False))
+    max_bpc = int(raw.get("max_bits_per_channel") or 0)
+    nl_on = bool(raw.get("night_light_active", False))
+    nl_sched = bool(raw.get("night_light_schedule_enabled", False))
+    nl_k_raw = raw.get("night_light_color_temp_kelvin")
+    nl_k = int(nl_k_raw) if isinstance(nl_k_raw, int) and not isinstance(nl_k_raw, bool) else None
+    cshift = bool(raw.get("color_shift_active", hdr_on or nl_on))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "display_count": d_cnt,
+        "any_hdr_supported": hdr_sup,
+        "any_hdr_active": hdr_on,
+        "any_wide_color_enforced": wcg,
+        "max_bits_per_channel": max_bpc,
+        "night_light_active": nl_on,
+        "night_light_schedule_enabled": nl_sched,
+        "night_light_color_temp_kelvin": nl_k,
+        "color_shift_active": cshift,
+        "displays": displays,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    bool_checks = (
+        (spec.expect_hdr_active, hdr_on, "any_hdr_active", "display_hdr_active_mismatch"),
+        (spec.expect_hdr_supported, hdr_sup, "any_hdr_supported", "display_hdr_supported_mismatch"),
+        (spec.expect_night_light_active, nl_on, "night_light_active", "display_night_light_mismatch"),
+        (spec.expect_color_shift_active, cshift, "color_shift_active", "display_color_shift_mismatch"),
+    )
+    for exp_v, got_v, fname, err_code in bool_checks:
+        if exp_v is not None and got_v != exp_v:
+            return ReadDisplayHdrAndNightlightOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=f"read_display_hdr_and_nightlight expected {fname}={exp_v}, got {got_v} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    if spec.expect_min_bits_per_channel is not None and max_bpc < spec.expect_min_bits_per_channel:
+        return ReadDisplayHdrAndNightlightOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="display_bits_per_channel_below_min",
+            reason=(
+                f"read_display_hdr_and_nightlight expected max_bits_per_channel >= "
+                f"{spec.expect_min_bits_per_channel}, got {max_bpc} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadDisplayHdrAndNightlightOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_display_hdr_and_nightlight: displays={d_cnt}, hdr_active={hdr_on} "
+            f"(supported={hdr_sup}, wcg={wcg}, max_bpc={max_bpc}), night_light={nl_on}, "
+            f"color_shift={cshift} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
