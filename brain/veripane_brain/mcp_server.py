@@ -116,6 +116,7 @@ from veripane_brain.control_state import (
     ReadProgressBarSpec,
     ReadScreenOrientationSpec,
     ReadScrollPositionSpec,
+    ReadSecurityAndDefenderPostureSpec,
     ReadSleepAndDisplayTimeoutsSpec,
     ReadStatusBarSpec,
     ReadSystemLocaleSpec,
@@ -155,6 +156,7 @@ from veripane_brain.control_state import (
     execute_read_progress_bar,
     execute_read_screen_orientation,
     execute_read_scroll_position,
+    execute_read_security_and_defender_posture,
     execute_read_sleep_and_display_timeouts,
     execute_read_status_bar,
     execute_read_system_locale,
@@ -194,6 +196,7 @@ from veripane_brain.control_state import (
     parse_read_progress_bar_spec,
     parse_read_screen_orientation_spec,
     parse_read_scroll_position_spec,
+    parse_read_security_and_defender_posture_spec,
     parse_read_sleep_and_display_timeouts_spec,
     parse_read_status_bar_spec,
     parse_read_system_locale_spec,
@@ -355,6 +358,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_media_and_camera_privacy": parse_read_media_and_camera_privacy_spec,
     "read_sleep_and_display_timeouts": parse_read_sleep_and_display_timeouts_spec,
     "read_gpu_and_graphics_adapters": parse_read_gpu_and_graphics_adapters_spec,
+    "read_security_and_defender_posture": parse_read_security_and_defender_posture_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -419,6 +423,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadMediaAndCameraPrivacySpec,
     ReadSleepAndDisplayTimeoutsSpec,
     ReadGpuAndGraphicsAdaptersSpec,
+    ReadSecurityAndDefenderPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -469,6 +474,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadMediaAndCameraPrivacySpec,
     ReadSleepAndDisplayTimeoutsSpec,
     ReadGpuAndGraphicsAdaptersSpec,
+    ReadSecurityAndDefenderPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -1713,6 +1719,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_vendor": {"type": "string", "description": "Optional expected primary GPU vendor category (nvidia/amd/intel/microsoft_warp/qualcomm/vmware/parallels/virtio_qemu/other)."},
                 "min_vram_gb": {"type": "number", "minimum": 0.0, "maximum": 2048.0, "description": "Optional minimum primary GPU dedicated VRAM in GiB."},
                 "min_attached_outputs": {"type": "integer", "minimum": 0, "maximum": 32, "description": "Optional minimum total attached DXGI display outputs."},
+            },
+        },
+        {
+            "title": "ReadSecurityAndDefenderPostureAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_security_and_defender_posture"},
+                "expect_uac_enabled": {"type": "boolean", "description": "Optional assertion on Windows UAC (EnableLUA) state."},
+                "expect_not_elevated": {"type": "boolean", "description": "Optional assertion that VeriPane is running un-elevated (UIPI standard user safety)."},
+                "expect_firewall_all_enabled": {"type": "boolean", "description": "Optional assertion that Domain, Private, and Public Windows Firewall profiles are all enabled."},
+                "expect_defender_realtime": {"type": "boolean", "description": "Optional assertion on Windows Defender Real-Time Protection state."},
+                "expect_tamper_protection": {"type": "boolean", "description": "Optional assertion on Windows Defender Tamper Protection state."},
+                "expect_smart_app_control_state": {"type": "string", "enum": ["enforced", "evaluation", "off"], "description": "Optional expected Smart App Control policy state."},
+                "expect_rdp_enabled": {"type": "boolean", "description": "Optional assertion on Remote Desktop server enablement."},
             },
         },
     ]
@@ -6369,6 +6390,56 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
+            if isinstance(act, ReadSecurityAndDefenderPostureSpec):
+                dispatched_count += 1
+                sec_out = await execute_read_security_and_defender_posture(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_sec: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": sec_out.ok,
+                    "executed": sec_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": sec_out.blocked_by_emergency_stop,
+                    "tier": sec_out.tier,
+                    "rule_id": sec_out.rule_id,
+                    "message": sec_out.reason,
+                    "security_posture_result": sec_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_security_and_defender_posture_{sec_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_sec)
+                if not sec_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if sec_out.status == "denied"
+                        else "read_security_and_defender_posture"
+                    )
+                    failed_tier = sec_out.tier
+                    failed_rule_id = sec_out.rule_id
+                    top_status = sec_out.status
+                    top_error_code = sec_out.error_code
+                    top_reason = sec_out.reason
+                    if sec_out.blocked_by_emergency_stop or sec_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
             if isinstance(act, FillFormSpec):
                 dispatched_count += 1
 
@@ -8463,8 +8534,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 69 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 70 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

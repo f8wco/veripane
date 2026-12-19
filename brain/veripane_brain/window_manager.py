@@ -16,6 +16,7 @@ from ctypes import wintypes
 from pathlib import Path
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from typing import Any, Callable
@@ -407,6 +408,8 @@ if IS_WINDOWS:
         _WM_USER32 = ctypes.WinDLL("user32", use_last_error=True)
         _WM_USER32.GetForegroundWindow.argtypes = []
         _WM_USER32.GetForegroundWindow.restype = wintypes.HWND
+        _WM_USER32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
+        _WM_USER32.GetCursorPos.restype = wintypes.BOOL
         _WM_USER32.IsWindowVisible.argtypes = [wintypes.HWND]
         _WM_USER32.IsWindowVisible.restype = wintypes.BOOL
         _WM_USER32.IsIconic.argtypes = [wintypes.HWND]
@@ -505,10 +508,28 @@ def list_desktop_windows(
 
     entries: list[WindowEntry] = []
     pid_cache: dict[int, str] = {}
-    pid_out = wintypes.DWORD(0)
+    wm_sc = getattr(_WM_TLS, "sc", None)
+    if wm_sc is None:
+        _pid_out = wintypes.DWORD(0)
+        _rc_buf = wintypes.RECT()
+        _tbuf_sh = ctypes.create_unicode_buffer(256)
+        wm_sc = (
+            _pid_out,
+            ctypes.byref(_pid_out),
+            _rc_buf,
+            ctypes.byref(_rc_buf),
+            _tbuf_sh,
+        )
+        _WM_TLS.sc = wm_sc
+    pid_out, p_pid_out, rc_buf, p_rc_buf, tbuf_shared = wm_sc
     now_mono = time.monotonic()
-    rc_buf = wintypes.RECT()
-    tbuf_shared = ctypes.create_unicode_buffer(256)
+    is_vis = u32.IsWindowVisible
+    get_wl = u32.GetWindowLongW
+    get_wtl = u32.GetWindowTextLengthW
+    is_ic = u32.IsIconic
+    get_wr = u32.GetWindowRect
+    get_wt = u32.GetWindowTextW
+    get_tid = u32.GetWindowThreadProcessId
     fast_gk = type(gatekeeper) is PreActionGatekeeper if gatekeeper is not None else False
     has_gk = gatekeeper is not None
     ignored_procs = _IGNORED_SHELL_PROCS
@@ -521,18 +542,18 @@ def list_desktop_windows(
 
     @_WM_WNDENUMPROC
     def _cb(hwnd_val: int, _lp: int) -> bool:
-        if not u32.IsWindowVisible(hwnd_val):
+        if not is_vis(hwnd_val):
             return True
-        ex_style = u32.GetWindowLongW(hwnd_val, _GWL_EXSTYLE)
+        ex_style = get_wl(hwnd_val, _GWL_EXSTYLE)
         if (ex_style & _WS_EX_TOOLWINDOW) and not (ex_style & _WS_EX_APPWINDOW):
             return True
         # Fast-reject empty-title windows BEFORE calling OpenProcess or GetWindowRect!
-        tlen = u32.GetWindowTextLengthW(hwnd_val)
+        tlen = get_wtl(hwnd_val)
         if tlen <= 0:
             return True
 
-        minimized = bool(u32.IsIconic(hwnd_val))
-        has_rc = bool(u32.GetWindowRect(hwnd_val, ctypes.byref(rc_buf)))
+        minimized = bool(is_ic(hwnd_val))
+        has_rc = bool(get_wr(hwnd_val, p_rc_buf))
         if has_rc:
             rl = rc_buf.left
             rt = rc_buf.top
@@ -545,11 +566,11 @@ def list_desktop_windows(
                 return True
 
         if tlen < 255:
-            u32.GetWindowTextW(hwnd_val, tbuf_shared, tlen + 1)
+            get_wt(hwnd_val, tbuf_shared, tlen + 1)
             title = tbuf_shared.value[:tlen].strip()
         else:
             tbuf = ctypes.create_unicode_buffer(tlen + 1)
-            u32.GetWindowTextW(hwnd_val, tbuf, tlen + 1)
+            get_wt(hwnd_val, tbuf, tlen + 1)
             title = tbuf.value.strip()
         if not title:
             return True
@@ -559,7 +580,7 @@ def list_desktop_windows(
                 return True
 
         pid_out.value = 0
-        u32.GetWindowThreadProcessId(hwnd_val, ctypes.byref(pid_out))
+        get_tid(hwnd_val, p_pid_out)
         pid_i = pid_out.value
         proc_name = _query_process_name_cached(pid_i, pid_cache, now_mono)
         if proc_name and proc_name.lower() in ignored_procs:
@@ -1911,14 +1932,20 @@ def parse_read_monitors_spec(raw: dict[str, Any], *, index: int = 0) -> ReadMoni
     return ReadMonitorsSpec(include_cursor=inc_cur, primary_only=prim_only)
 
 
+_WM_TLS = threading.local()
+
+
 def _get_cursor_pos_px() -> tuple[int, int] | None:
-    if sys.platform != "win32":
+    if not IS_WINDOWS or _WM_USER32 is None:
         return None
     try:
-        from ctypes import wintypes
-
-        pt = wintypes.POINT()
-        if ctypes.windll.user32.GetCursorPos(ctypes.byref(pt)):
+        pt_pair = getattr(_WM_TLS, "pt", None)
+        if pt_pair is None:
+            pt = wintypes.POINT()
+            pt_pair = (pt, ctypes.byref(pt))
+            _WM_TLS.pt = pt_pair
+        pt, p_pt = pt_pair
+        if _WM_USER32.GetCursorPos(p_pt):
             return (int(pt.x), int(pt.y))
     except Exception:
         return None

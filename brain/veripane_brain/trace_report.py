@@ -73,6 +73,7 @@ _STEP_DURATION_KEYS = (
     "media_camera_privacy_result",
     "sleep_display_timeouts_result",
     "gpu_adapters_result",
+    "security_posture_result",
     "form_result",
     "window_list_result",
     "monitors_result",

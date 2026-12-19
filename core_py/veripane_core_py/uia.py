@@ -2866,6 +2866,32 @@ def _read_window_pattern_state(elem_ptr: ctypes.c_void_p) -> dict[str, Any]:
             _com_release(wp)
 
 
+_DLG_U32_LOCK = threading.Lock()
+_DLG_U32: Any = None
+
+
+def _get_dlg_u32() -> Any:
+    global _DLG_U32
+    if _DLG_U32 is not None:
+        return _DLG_U32
+    with _DLG_U32_LOCK:
+        if _DLG_U32 is not None:
+            return _DLG_U32
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindow.argtypes = [wintypes.HWND]
+        u32.IsWindow.restype = wintypes.BOOL
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.IsWindowEnabled.argtypes = [wintypes.HWND]
+        u32.IsWindowEnabled.restype = wintypes.BOOL
+        u32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+        u32.GetWindow.restype = wintypes.HWND
+        u32.GetLastActivePopup.argtypes = [wintypes.HWND]
+        u32.GetLastActivePopup.restype = wintypes.HWND
+        _DLG_U32 = u32
+        return u32
+
+
 def inspect_com_uia_active_dialog(
     fg_hwnd: int,
     monitor: MonitorInfo | None = None,
@@ -2891,17 +2917,7 @@ def inspect_com_uia_active_dialog(
 
     to_release: list[ctypes.c_void_p] = []
     try:
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        u32.IsWindow.argtypes = [wintypes.HWND]
-        u32.IsWindow.restype = wintypes.BOOL
-        u32.IsWindowVisible.argtypes = [wintypes.HWND]
-        u32.IsWindowVisible.restype = wintypes.BOOL
-        u32.IsWindowEnabled.argtypes = [wintypes.HWND]
-        u32.IsWindowEnabled.restype = wintypes.BOOL
-        u32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
-        u32.GetWindow.restype = wintypes.HWND
-        u32.GetLastActivePopup.argtypes = [wintypes.HWND]
-        u32.GetLastActivePopup.restype = wintypes.HWND
+        u32 = _get_dlg_u32()
 
         if not u32.IsWindow(int(fg_hwnd)):
             return None
@@ -3960,6 +3976,49 @@ class _BITMAPINFOHEADER_PX(ctypes.Structure):
     ]
 
 
+_PX_DLL_LOCK = threading.Lock()
+_PX_DLLS: tuple[Any, Any] | None = None
+
+
+def _get_px_dlls() -> tuple[Any, Any]:
+    global _PX_DLLS
+    if _PX_DLLS is not None:
+        return _PX_DLLS
+    with _PX_DLL_LOCK:
+        if _PX_DLLS is not None:
+            return _PX_DLLS
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetDC.argtypes = [wintypes.HWND]
+        u32.GetDC.restype = wintypes.HDC
+        u32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        u32.ReleaseDC.restype = ctypes.c_int
+        g32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        g32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        g32.GetPixel.restype = wintypes.DWORD
+        g32.CreateCompatibleDC.argtypes = [wintypes.HDC]
+        g32.CreateCompatibleDC.restype = wintypes.HDC
+        g32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
+        g32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
+        g32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
+        g32.SelectObject.restype = wintypes.HGDIOBJ
+        g32.BitBlt.argtypes = [
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
+            wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
+        ]
+        g32.BitBlt.restype = wintypes.BOOL
+        g32.GetDIBits.argtypes = [
+            wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
+            ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
+        ]
+        g32.GetDIBits.restype = ctypes.c_int
+        g32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
+        g32.DeleteObject.restype = wintypes.BOOL
+        g32.DeleteDC.argtypes = [wintypes.HDC]
+        g32.DeleteDC.restype = wintypes.BOOL
+        _PX_DLLS = (u32, g32)
+        return _PX_DLLS
+
+
 def sample_screen_pixel_color(
     px_x: int,
     px_y: int,
@@ -3975,20 +4034,13 @@ def sample_screen_pixel_color(
         return None
     rad = max(0, min(25, int(radius_px)))
     try:
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        g32 = ctypes.WinDLL("gdi32", use_last_error=True)
-        u32.GetDC.argtypes = [wintypes.HWND]
-        u32.GetDC.restype = wintypes.HDC
-        u32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
-        u32.ReleaseDC.restype = ctypes.c_int
+        u32, g32 = _get_px_dlls()
 
         hdc = u32.GetDC(None)
         if not hdc:
             return None
         try:
             if rad == 0:
-                g32.GetPixel.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-                g32.GetPixel.restype = wintypes.DWORD
                 cr = int(g32.GetPixel(hdc, int(px_x), int(px_y)))
                 if cr != 0xFFFFFFFF:
                     return (cr & 0xFF, (cr >> 8) & 0xFF, (cr >> 16) & 0xFF, 1)
@@ -3997,27 +4049,6 @@ def sample_screen_pixel_color(
             size = (2 * rad) + 1
             src_x = int(px_x) - rad
             src_y = int(px_y) - rad
-
-            g32.CreateCompatibleDC.argtypes = [wintypes.HDC]
-            g32.CreateCompatibleDC.restype = wintypes.HDC
-            g32.CreateCompatibleBitmap.argtypes = [wintypes.HDC, ctypes.c_int, ctypes.c_int]
-            g32.CreateCompatibleBitmap.restype = wintypes.HBITMAP
-            g32.SelectObject.argtypes = [wintypes.HDC, wintypes.HGDIOBJ]
-            g32.SelectObject.restype = wintypes.HGDIOBJ
-            g32.BitBlt.argtypes = [
-                wintypes.HDC, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_int,
-                wintypes.HDC, ctypes.c_int, ctypes.c_int, wintypes.DWORD,
-            ]
-            g32.BitBlt.restype = wintypes.BOOL
-            g32.GetDIBits.argtypes = [
-                wintypes.HDC, wintypes.HBITMAP, wintypes.UINT, wintypes.UINT,
-                ctypes.c_void_p, ctypes.c_void_p, wintypes.UINT,
-            ]
-            g32.GetDIBits.restype = ctypes.c_int
-            g32.DeleteObject.argtypes = [wintypes.HGDIOBJ]
-            g32.DeleteObject.restype = wintypes.BOOL
-            g32.DeleteDC.argtypes = [wintypes.HDC]
-            g32.DeleteDC.restype = wintypes.BOOL
 
             mem_dc = g32.CreateCompatibleDC(hdc)
             if not mem_dc:
@@ -4444,6 +4475,39 @@ def read_com_uia_progress_bars(
                 _com_release(p)
 
 
+_TT_U32_LOCK = threading.Lock()
+_TT_U32: Any = None
+_TT_TLS = threading.local()
+
+
+def _get_tt_u32() -> Any:
+    global _TT_U32
+    if _TT_U32 is not None:
+        return _TT_U32
+    with _TT_U32_LOCK:
+        if _TT_U32 is not None:
+            return _TT_U32
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetClassNameW.restype = ctypes.c_int
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u32.SendMessageTimeoutW.argtypes = [
+            wintypes.HWND,
+            wintypes.UINT,
+            wintypes.WPARAM,
+            wintypes.LPARAM,
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.POINTER(ctypes.c_size_t),
+        ]
+        u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+        _TT_U32 = u32
+        return u32
+
+
 def read_com_uia_tooltips(
     fg_hwnd: int,
     monitor: MonitorInfo | None = None,
@@ -4453,7 +4517,7 @@ def read_com_uia_tooltips(
     """Zero-screenshot active Windows ToolTip reader combining Win32 `tooltips_class32` + COM UIA `50022`.
 
     Engine 1: Enumerates visible top-level Win32 tooltip popups (`tooltips_class32`, `msctls_tooltip32`,
-    `*tooltip*`) via `EnumWindows` + `GetWindowTextW`/`WM_GETTEXT` in ~0.5-1.5 ms.
+    `*tooltip*`) via `EnumWindows` + `GetWindowTextW`/`WM_GETTEXT` in ~0.2-0.5 ms.
     Engine 2: Targeted COM UIA `FindAll(ControlType == 50022 [ToolTip])` on the foreground window
     (and same-PID popup hosts) to catch modern WinUI 3 / XAML / WPF / Chromium / Electron tooltips.
     """
@@ -4469,25 +4533,40 @@ def read_com_uia_tooltips(
             mon = query_monitors()[0]
 
         cap = max(1, min(30, int(max_items)))
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        u32.IsWindowVisible.argtypes = [wintypes.HWND]
-        u32.IsWindowVisible.restype = wintypes.BOOL
-        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
-        u32.SendMessageTimeoutW.argtypes = [
-            wintypes.HWND,
-            wintypes.UINT,
-            wintypes.WPARAM,
-            wintypes.LPARAM,
-            wintypes.UINT,
-            wintypes.UINT,
-            ctypes.POINTER(ctypes.c_size_t),
-        ]
-        u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+        u32 = _get_tt_u32()
+        sc = getattr(_TT_TLS, "sc", None)
+        if sc is None:
+            cbuf = ctypes.create_unicode_buffer(128)
+            rc = RECT()
+            fg_pid_dw = wintypes.DWORD(0)
+            p_dw = wintypes.DWORD(0)
+            tbuf = ctypes.create_unicode_buffer(512)
+            out_len = ctypes.c_size_t(0)
+            sc = (
+                cbuf,
+                rc,
+                ctypes.byref(rc),
+                fg_pid_dw,
+                ctypes.byref(fg_pid_dw),
+                p_dw,
+                ctypes.byref(p_dw),
+                tbuf,
+                ctypes.addressof(tbuf),
+                out_len,
+                ctypes.byref(out_len),
+            )
+            _TT_TLS.sc = sc
+        cbuf, rc, p_rc, fg_pid_dw, p_fg_pid, p_dw, pp_dw, tbuf, tbuf_addr, out_len, p_out_len = sc
+        is_vis = u32.IsWindowVisible
+        get_cls = u32.GetClassNameW
+        get_tid = u32.GetWindowThreadProcessId
+        send_mt = u32.SendMessageTimeoutW
+        get_wr = user32.GetWindowRect
 
-        fg_pid_dw = wintypes.DWORD(0)
-        if fg_hwnd:
-            u32.GetWindowThreadProcessId(int(fg_hwnd), ctypes.byref(fg_pid_dw))
+        fg_pid_dw.value = 0
+        fg_i = int(fg_hwnd) if fg_hwnd else 0
+        if fg_i:
+            get_tid(fg_i, p_fg_pid)
         fg_pid = int(fg_pid_dw.value)
 
         items: list[dict[str, Any]] = []
@@ -4496,29 +4575,26 @@ def read_com_uia_tooltips(
         WM_GETTEXT = 0x000D
         SMTO_ABORTIFHUNG = 0x0002
 
-        # Engine 1: Fast top-level Win32 tooltip popup scan (~0.5 ms)
-        @WNDENUMPROC
-        def _tt_cb(hwnd_val, _lparam):
-            h = int(hwnd_val)
-            if not u32.IsWindowVisible(h):
+        # Engine 1: Fast top-level Win32 tooltip popup scan (zero per-window heap allocations)
+        def _tt_cb(hwnd_val: int, _lparam: int) -> bool:
+            if not is_vis(hwnd_val):
                 return True
-            cls = _get_class_name(h)
+            ln = get_cls(hwnd_val, cbuf, 128)
+            if ln <= 0:
+                return True
+            cls = cbuf.value[:ln]
             cls_low = cls.lower()
             is_tt_cls = ("tooltip" in cls_low) or (cls_low == "tooltips_class32") or (cls_low == "msctls_tooltip32")
             if is_tt_cls:
-                rc = RECT()
-                if not user32.GetWindowRect(h, ctypes.byref(rc)):
+                if not get_wr(hwnd_val, p_rc):
                     return True
                 if (rc.right - rc.left) < 4 or (rc.bottom - rc.top) < 4:
                     return True
-                txt = _get_window_text(h).strip()
+                txt = _get_window_text(hwnd_val).strip()
                 if not txt:
-                    buf = ctypes.create_unicode_buffer(512)
-                    out_len = ctypes.c_size_t(0)
-                    if u32.SendMessageTimeoutW(
-                        h, WM_GETTEXT, 512, ctypes.addressof(buf), SMTO_ABORTIFHUNG, 60, ctypes.byref(out_len)
-                    ):
-                        txt = buf.value.strip()
+                    out_len.value = 0
+                    if send_mt(hwnd_val, WM_GETTEXT, 512, tbuf_addr, SMTO_ABORTIFHUNG, 60, p_out_len):
+                        txt = tbuf.value.strip()
                 txt = " ".join(txt.split())[:500]
                 if txt:
                     sig = txt.lower()
@@ -4535,15 +4611,15 @@ def read_com_uia_tooltips(
                                 "source": "win32_tooltip",
                             }
                         )
-            elif fg_pid and h != int(fg_hwnd) and len(extra_popup_hwnds) < 6:
+            elif fg_pid and hwnd_val != fg_i and len(extra_popup_hwnds) < 6:
                 if "popup" in cls_low or "xaml" in cls_low or "netui" in cls_low or "chrome_widgetwin" in cls_low:
-                    p_dw = wintypes.DWORD(0)
-                    u32.GetWindowThreadProcessId(h, ctypes.byref(p_dw))
+                    p_dw.value = 0
+                    get_tid(hwnd_val, pp_dw)
                     if int(p_dw.value) == fg_pid:
-                        extra_popup_hwnds.append(h)
+                        extra_popup_hwnds.append(int(hwnd_val))
             return True
 
-        user32.EnumWindows(_tt_cb, 0)
+        user32.EnumWindows(_MENU_ENUM_PROC_T(_tt_cb), 0)
 
         # Engine 2: Targeted COM UIA FindAll(ControlType == 50022 [ToolTip]) on foreground + same-PID popups
         ctx = _get_thread_uia()
@@ -14150,4 +14226,141 @@ def read_win32_gpu_and_graphics_adapters(*, include_software: bool = True) -> di
         }
     except Exception as exc:
         logger.debug("read_win32_gpu_and_graphics_adapters failed: %s", exc)
+        return None
+
+
+_UAC_CONSENT_LEVELS = {
+    0: "elevate_without_prompt",
+    1: "prompt_credentials_secure",
+    2: "prompt_consent_secure",
+    3: "prompt_credentials",
+    4: "prompt_consent",
+    5: "prompt_consent_non_windows",
+}
+_SAC_POLICY_STATES = {0: "off", 1: "enforced", 2: "evaluation"}
+_SEC_DLL_LOCK = threading.Lock()
+_SEC_DLLS: tuple[Any, Any] | None = None
+_SEC_TLS = threading.local()
+
+
+def _get_sec_posture_dlls() -> tuple[Any, Any]:
+    global _SEC_DLLS
+    if _SEC_DLLS is not None:
+        return _SEC_DLLS
+    with _SEC_DLL_LOCK:
+        if _SEC_DLLS is not None:
+            return _SEC_DLLS
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        adv.OpenProcessToken.argtypes = [wintypes.HANDLE, wintypes.DWORD, ctypes.POINTER(wintypes.HANDLE)]
+        adv.OpenProcessToken.restype = wintypes.BOOL
+        adv.GetTokenInformation.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        adv.GetTokenInformation.restype = wintypes.BOOL
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcess.argtypes = []
+        k32.GetCurrentProcess.restype = wintypes.HANDLE
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+        _SEC_DLLS = (adv, k32)
+        return _SEC_DLLS
+
+
+def read_win32_security_and_defender_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows UAC, UIPI elevation, Firewall, Defender, SAC & RDP posture sentinel.
+
+    Uses only Python stdlib `winreg` + Microsoft-signed `advapi32.dll` (`OpenProcessToken`,
+    `GetTokenInformation(TokenElevation)`) + `kernel32.dll`. Strictly zero usernames, domain names,
+    SIDs, firewall rules/IPs/ports, exclusion paths, or threat/malware names.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+
+        def _reg_int(subkey: str, val_name: str) -> int | None:
+            try:
+                with winreg.OpenKey(hklm, subkey) as k:
+                    v = winreg.QueryValueEx(k, val_name)[0]
+                    return int(v)
+            except (OSError, ValueError, TypeError):
+                return None
+
+        uac_sub = r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System"
+        uac_en_raw = _reg_int(uac_sub, "EnableLUA")
+        uac_sd_raw = _reg_int(uac_sub, "PromptOnSecureDesktop")
+        uac_lvl_raw = _reg_int(uac_sub, "ConsentPromptBehaviorAdmin")
+        uac_enabled = bool(uac_en_raw != 0) if uac_en_raw is not None else True
+        uac_secure_desktop = bool(uac_sd_raw == 1) if uac_sd_raw is not None else True
+        uac_consent_level = _UAC_CONSENT_LEVELS.get(uac_lvl_raw, "unknown") if uac_lvl_raw is not None else "unknown"
+
+        adv, k32 = _get_sec_posture_dlls()
+        sc = getattr(_SEC_TLS, "sc", None)
+        if sc is None:
+            tok = wintypes.HANDLE()
+            elev = wintypes.DWORD(0)
+            ret_len = wintypes.DWORD(0)
+            sc = (tok, ctypes.byref(tok), elev, ctypes.byref(elev), ret_len, ctypes.byref(ret_len))
+            _SEC_TLS.sc = sc
+        tok, p_tok, elev, p_elev, ret_len, p_ret_len = sc
+        tok.value = None
+        elev.value = 0
+        is_elevated = False
+        if adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, p_tok) and tok.value:
+            try:
+                if adv.GetTokenInformation(tok.value, 20, p_elev, 4, p_ret_len):
+                    is_elevated = bool(elev.value)
+            finally:
+                k32.CloseHandle(tok.value)
+        uipi_isolated = bool(uac_enabled and not is_elevated)
+
+        fw_base = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy"
+        fw_dom_v = _reg_int(fw_base + r"\DomainProfile", "EnableFirewall")
+        fw_prv_v = _reg_int(fw_base + r"\StandardProfile", "EnableFirewall")
+        fw_pub_v = _reg_int(fw_base + r"\PublicProfile", "EnableFirewall")
+        fw_domain = bool(fw_dom_v == 1) if fw_dom_v is not None else False
+        fw_private = bool(fw_prv_v == 1) if fw_prv_v is not None else False
+        fw_public = bool(fw_pub_v == 1) if fw_pub_v is not None else False
+        fw_all = bool(fw_domain and fw_private and fw_public)
+
+        def_dis_rt = _reg_int(r"SOFTWARE\Microsoft\Windows Defender\Real-Time Protection", "DisableRealtimeMonitoring")
+        def_dis_as = _reg_int(r"SOFTWARE\Microsoft\Windows Defender", "DisableAntiSpyware")
+        def_tp_v = _reg_int(r"SOFTWARE\Microsoft\Windows Defender\Features", "TamperProtection")
+        defender_rt = bool((def_dis_rt != 1) and (def_dis_as != 1))
+        defender_tp = bool(def_tp_v in (1, 5)) if def_tp_v is not None else False
+
+        sac_raw = _reg_int(r"SYSTEM\CurrentControlSet\Control\CI\Policy", "VerifiedAndReputablePolicyState")
+        sac_state = _SAC_POLICY_STATES.get(sac_raw, "unknown") if sac_raw is not None else "unknown"
+        rdp_deny = _reg_int(r"SYSTEM\CurrentControlSet\Control\Terminal Server", "fDenyTSConnections")
+        rdp_enabled = bool(rdp_deny == 0) if rdp_deny is not None else False
+        dev_raw = _reg_int(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock",
+            "AllowDevelopmentWithoutDevLicense",
+        )
+        dev_mode = bool(dev_raw == 1) if dev_raw is not None else False
+
+        return {
+            "uac_enabled": uac_enabled,
+            "uac_secure_desktop_prompts": uac_secure_desktop,
+            "uac_consent_level": uac_consent_level,
+            "current_process_elevated": is_elevated,
+            "uipi_admin_windows_isolated": uipi_isolated,
+            "firewall_domain_enabled": fw_domain,
+            "firewall_private_enabled": fw_private,
+            "firewall_public_enabled": fw_public,
+            "firewall_all_profiles_enabled": fw_all,
+            "defender_realtime_enabled": defender_rt,
+            "defender_tamper_protection_enabled": defender_tp,
+            "smart_app_control_state": sac_state,
+            "rdp_server_enabled": rdp_enabled,
+            "developer_mode_enabled": dev_mode,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_security_and_defender_posture failed: %s", exc)
         return None

@@ -13145,3 +13145,287 @@ async def execute_read_gpu_and_graphics_adapters(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 70th Zero-Coordinate Primitive Milestone: `read_security_and_defender_posture` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_READ_SEC_POSTURE_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_uac_enabled",
+        "expect_not_elevated",
+        "expect_firewall_all_enabled",
+        "expect_defender_realtime",
+        "expect_tamper_protection",
+        "expect_smart_app_control_state",
+        "expect_rdp_enabled",
+    }
+)
+_VALID_SAC_EXPECT = frozenset({"", "enforced", "evaluation", "off"})
+
+
+@dataclass(frozen=True)
+class ReadSecurityAndDefenderPostureSpec:
+    expect_uac_enabled: bool | None = None
+    expect_not_elevated: bool | None = None
+    expect_firewall_all_enabled: bool | None = None
+    expect_defender_realtime: bool | None = None
+    expect_tamper_protection: bool | None = None
+    expect_smart_app_control_state: str = ""
+    expect_rdp_enabled: bool | None = None
+
+
+@dataclass
+class ReadSecurityAndDefenderPostureOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    uac_enabled: bool = False
+    uac_secure_desktop_prompts: bool = False
+    uac_consent_level: str = "unknown"
+    current_process_elevated: bool = False
+    uipi_admin_windows_isolated: bool = False
+    firewall_domain_enabled: bool = False
+    firewall_private_enabled: bool = False
+    firewall_public_enabled: bool = False
+    firewall_all_profiles_enabled: bool = False
+    defender_realtime_enabled: bool = False
+    defender_tamper_protection_enabled: bool = False
+    smart_app_control_state: str = "unknown"
+    rdp_server_enabled: bool = False
+    developer_mode_enabled: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    blocked_by_emergency_stop: bool = False
+    elapsed_ms: float = 0.0
+    last_uia: UiaSnapshotMessage | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "uac_enabled": self.uac_enabled,
+            "uac_secure_desktop_prompts": self.uac_secure_desktop_prompts,
+            "uac_consent_level": self.uac_consent_level,
+            "current_process_elevated": self.current_process_elevated,
+            "uipi_admin_windows_isolated": self.uipi_admin_windows_isolated,
+            "firewall_domain_enabled": self.firewall_domain_enabled,
+            "firewall_private_enabled": self.firewall_private_enabled,
+            "firewall_public_enabled": self.firewall_public_enabled,
+            "firewall_all_profiles_enabled": self.firewall_all_profiles_enabled,
+            "defender_realtime_enabled": self.defender_realtime_enabled,
+            "defender_tamper_protection_enabled": self.defender_tamper_protection_enabled,
+            "smart_app_control_state": self.smart_app_control_state,
+            "rdp_server_enabled": self.rdp_server_enabled,
+            "developer_mode_enabled": self.developer_mode_enabled,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_security_and_defender_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadSecurityAndDefenderPostureSpec:
+    """Validates a `kind: 'read_security_and_defender_posture'` action dictionary."""
+    _ = index
+    if not isinstance(raw, dict):
+        raise ValueError("read_security_and_defender_posture action must be an object")
+    if str(raw.get("kind") or "").strip().lower() != "read_security_and_defender_posture":
+        raise ValueError("action kind must be 'read_security_and_defender_posture'")
+    if not (raw.keys() <= _READ_SEC_POSTURE_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_SEC_POSTURE_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_security_and_defender_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    def _opt_bool(name: str) -> bool | None:
+        v = raw.get(name)
+        if v is None:
+            return None
+        if not isinstance(v, bool):
+            raise ValueError(f"read_security_and_defender_posture.{name} must be a boolean")
+        return v
+
+    sac_raw = raw.get("expect_smart_app_control_state", "")
+    if sac_raw is None:
+        sac_raw = ""
+    if not isinstance(sac_raw, str):
+        raise ValueError("read_security_and_defender_posture.expect_smart_app_control_state must be a string")
+    sac_s = sac_raw.strip().lower()
+    if sac_s not in _VALID_SAC_EXPECT:
+        raise ValueError(
+            "read_security_and_defender_posture.expect_smart_app_control_state must be one of ['enforced', 'evaluation', 'off']"
+        )
+
+    return ReadSecurityAndDefenderPostureSpec(
+        expect_uac_enabled=_opt_bool("expect_uac_enabled"),
+        expect_not_elevated=_opt_bool("expect_not_elevated"),
+        expect_firewall_all_enabled=_opt_bool("expect_firewall_all_enabled"),
+        expect_defender_realtime=_opt_bool("expect_defender_realtime"),
+        expect_tamper_protection=_opt_bool("expect_tamper_protection"),
+        expect_smart_app_control_state=sac_s,
+        expect_rdp_enabled=_opt_bool("expect_rdp_enabled"),
+    )
+
+
+def _default_native_security_and_defender_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_security_and_defender_posture
+
+        return read_win32_security_and_defender_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_security_and_defender_posture(
+    spec: ReadSecurityAndDefenderPostureSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_security_posture_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadSecurityAndDefenderPostureOutcome:
+    """Executes `kind: 'read_security_and_defender_posture'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadSecurityAndDefenderPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_security_and_defender_posture",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadSecurityAndDefenderPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_security_and_defender_posture blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_security_posture_fn
+        if native_security_posture_fn is not None
+        else _default_native_security_and_defender_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadSecurityAndDefenderPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="security_posture_unavailable",
+            reason=f"read_security_and_defender_posture: Windows security posture unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    uac_en = bool(raw.get("uac_enabled", False))
+    uac_sd = bool(raw.get("uac_secure_desktop_prompts", False))
+    uac_lvl = str(raw.get("uac_consent_level") or "unknown")
+    elev = bool(raw.get("current_process_elevated", False))
+    uipi = bool(raw.get("uipi_admin_windows_isolated", uac_en and not elev))
+    fw_dom = bool(raw.get("firewall_domain_enabled", False))
+    fw_prv = bool(raw.get("firewall_private_enabled", False))
+    fw_pub = bool(raw.get("firewall_public_enabled", False))
+    fw_all = bool(raw.get("firewall_all_profiles_enabled", fw_dom and fw_prv and fw_pub))
+    def_rt = bool(raw.get("defender_realtime_enabled", False))
+    def_tp = bool(raw.get("defender_tamper_protection_enabled", False))
+    sac_st = str(raw.get("smart_app_control_state") or "unknown").lower()
+    rdp_en = bool(raw.get("rdp_server_enabled", False))
+    dev_en = bool(raw.get("developer_mode_enabled", False))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "uac_enabled": uac_en,
+        "uac_secure_desktop_prompts": uac_sd,
+        "uac_consent_level": uac_lvl,
+        "current_process_elevated": elev,
+        "uipi_admin_windows_isolated": uipi,
+        "firewall_domain_enabled": fw_dom,
+        "firewall_private_enabled": fw_prv,
+        "firewall_public_enabled": fw_pub,
+        "firewall_all_profiles_enabled": fw_all,
+        "defender_realtime_enabled": def_rt,
+        "defender_tamper_protection_enabled": def_tp,
+        "smart_app_control_state": sac_st,
+        "rdp_server_enabled": rdp_en,
+        "developer_mode_enabled": dev_en,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_uac_enabled, uac_en, "uac_enabled", "uac_enabled_mismatch"),
+        (spec.expect_not_elevated, not elev, "not_elevated", "process_elevation_mismatch"),
+        (spec.expect_firewall_all_enabled, fw_all, "firewall_all_profiles_enabled", "firewall_posture_mismatch"),
+        (spec.expect_defender_realtime, def_rt, "defender_realtime_enabled", "defender_realtime_mismatch"),
+        (spec.expect_tamper_protection, def_tp, "defender_tamper_protection_enabled", "tamper_protection_mismatch"),
+        (spec.expect_rdp_enabled, rdp_en, "rdp_server_enabled", "rdp_posture_mismatch"),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadSecurityAndDefenderPostureOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=f"read_security_and_defender_posture expected {fname}={exp_v}, got {got_v} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    if spec.expect_smart_app_control_state and sac_st != spec.expect_smart_app_control_state:
+        return ReadSecurityAndDefenderPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="smart_app_control_state_mismatch",
+            reason=(
+                f"read_security_and_defender_posture expected smart_app_control_state={spec.expect_smart_app_control_state!r}, "
+                f"got {sac_st!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadSecurityAndDefenderPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_security_and_defender_posture: uac={uac_en}, elevated={elev}, fw_all={fw_all}, "
+            f"defender_rt={def_rt}, tamper={def_tp}, sac={sac_st}, rdp={rdp_en} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
