@@ -14016,3 +14016,382 @@ async def execute_read_wireless_and_bluetooth_radios(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 73rd Zero-Coordinate Primitive: read_font_and_cleartype_settings
+# ---------------------------------------------------------------------------
+
+_READ_FONT_CT_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    (
+        "kind",
+        "expect_font_smoothing",
+        "expect_cleartype",
+        "expect_subpixel_orientation",
+        "expect_min_dpi_scale_percent",
+        "expect_max_dpi_scale_percent",
+        "expect_min_ui_font_pt",
+    )
+)
+_VALID_SUBPIXEL_ORIENTS: frozenset[str] = frozenset(("", "rgb", "bgr"))
+
+
+@dataclass(frozen=True, slots=True)
+class ReadFontAndClearTypeSettingsSpec:
+    expect_font_smoothing: bool | None = None
+    expect_cleartype: bool | None = None
+    expect_subpixel_orientation: str = ""
+    expect_min_dpi_scale_percent: int | None = None
+    expect_max_dpi_scale_percent: int | None = None
+    expect_min_ui_font_pt: float | None = None
+
+
+@dataclass
+class ReadFontAndClearTypeSettingsOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    font_smoothing_enabled: bool = False
+    smoothing_type: str = "unknown"
+    cleartype_enabled: bool = False
+    cleartype_contrast: int = 1200
+    subpixel_orientation: str = "unknown"
+    system_dpi_x: int = 96
+    system_dpi_y: int = 96
+    dpi_scale_percent: int = 100
+    ui_message_font_size_pt: float = 9.0
+    ui_menu_font_size_pt: float = 9.0
+    ui_caption_font_size_pt: float = 9.0
+    scrollbar_width_px: int = 17
+    caption_height_px: int = 22
+    ocr_text_rendering_quality: str = "unknown"
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    blocked_by_emergency_stop: bool = False
+    elapsed_ms: float = 0.0
+    last_uia: UiaSnapshotMessage | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "font_smoothing_enabled": self.font_smoothing_enabled,
+            "smoothing_type": self.smoothing_type,
+            "cleartype_enabled": self.cleartype_enabled,
+            "cleartype_contrast": self.cleartype_contrast,
+            "subpixel_orientation": self.subpixel_orientation,
+            "system_dpi_x": self.system_dpi_x,
+            "system_dpi_y": self.system_dpi_y,
+            "dpi_scale_percent": self.dpi_scale_percent,
+            "ui_message_font_size_pt": self.ui_message_font_size_pt,
+            "ui_menu_font_size_pt": self.ui_menu_font_size_pt,
+            "ui_caption_font_size_pt": self.ui_caption_font_size_pt,
+            "scrollbar_width_px": self.scrollbar_width_px,
+            "caption_height_px": self.caption_height_px,
+            "ocr_text_rendering_quality": self.ocr_text_rendering_quality,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_font_and_cleartype_settings_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadFontAndClearTypeSettingsSpec:
+    """Validates a `kind: 'read_font_and_cleartype_settings'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_font_and_cleartype_settings action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_font_and_cleartype_settings"
+        and kind_v.strip().lower() != "read_font_and_cleartype_settings"
+    ):
+        raise ValueError("action kind must be 'read_font_and_cleartype_settings'")
+    if not (raw.keys() <= _READ_FONT_CT_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_FONT_CT_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_font_and_cleartype_settings has unsupported fields: {', '.join(unknown)}"
+        )
+
+    if len(raw) == 1:
+        return ReadFontAndClearTypeSettingsSpec()
+
+    exp_fs: bool | None = None
+    if "expect_font_smoothing" in raw:
+        v = raw["expect_font_smoothing"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_font_and_cleartype_settings.expect_font_smoothing must be a boolean")
+            exp_fs = v
+
+    exp_ct: bool | None = None
+    if "expect_cleartype" in raw:
+        v = raw["expect_cleartype"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_font_and_cleartype_settings.expect_cleartype must be a boolean")
+            exp_ct = v
+
+    exp_ori = ""
+    if "expect_subpixel_orientation" in raw:
+        v = raw["expect_subpixel_orientation"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_font_and_cleartype_settings.expect_subpixel_orientation must be a string")
+            exp_ori = v.strip().lower()
+            if exp_ori not in _VALID_SUBPIXEL_ORIENTS:
+                raise ValueError(
+                    "read_font_and_cleartype_settings.expect_subpixel_orientation must be 'rgb' or 'bgr'"
+                )
+
+    exp_min_dpi: int | None = None
+    if "expect_min_dpi_scale_percent" in raw:
+        v = raw["expect_min_dpi_scale_percent"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 50 or v > 500:
+                raise ValueError(
+                    "read_font_and_cleartype_settings.expect_min_dpi_scale_percent must be an integer in [50, 500]"
+                )
+            exp_min_dpi = v if type(v) is int else int(v)
+
+    exp_max_dpi: int | None = None
+    if "expect_max_dpi_scale_percent" in raw:
+        v = raw["expect_max_dpi_scale_percent"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 50 or v > 500:
+                raise ValueError(
+                    "read_font_and_cleartype_settings.expect_max_dpi_scale_percent must be an integer in [50, 500]"
+                )
+            exp_max_dpi = v if type(v) is int else int(v)
+
+    if exp_min_dpi is not None and exp_max_dpi is not None and exp_min_dpi > exp_max_dpi:
+        raise ValueError(
+            "read_font_and_cleartype_settings.expect_min_dpi_scale_percent cannot exceed expect_max_dpi_scale_percent"
+        )
+
+    exp_min_pt: float | None = None
+    if "expect_min_ui_font_pt" in raw:
+        v = raw["expect_min_ui_font_pt"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                fv = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(
+                    "read_font_and_cleartype_settings.expect_min_ui_font_pt must be a number in [4, 72]"
+                )
+            else:
+                fv = float(v)
+            if fv < 4.0 or fv > 72.0:
+                raise ValueError(
+                    "read_font_and_cleartype_settings.expect_min_ui_font_pt must be a number in [4, 72]"
+                )
+            exp_min_pt = fv
+
+    return ReadFontAndClearTypeSettingsSpec(
+        exp_fs,
+        exp_ct,
+        exp_ori,
+        exp_min_dpi,
+        exp_max_dpi,
+        exp_min_pt,
+    )
+
+
+def _default_native_font_and_cleartype_settings() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_font_and_cleartype_settings
+
+        return read_win32_font_and_cleartype_settings()
+    except Exception:
+        return None
+
+
+async def execute_read_font_and_cleartype_settings(
+    spec: ReadFontAndClearTypeSettingsSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_font_ct_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadFontAndClearTypeSettingsOutcome:
+    """Executes `kind: 'read_font_and_cleartype_settings'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadFontAndClearTypeSettingsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_font_and_cleartype_settings",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadFontAndClearTypeSettingsOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_font_and_cleartype_settings blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_font_ct_fn if native_font_ct_fn is not None else _default_native_font_and_cleartype_settings
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadFontAndClearTypeSettingsOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="font_cleartype_unavailable",
+            reason=f"read_font_and_cleartype_settings: Win32 font/ClearType API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    fs_on = bool(raw.get("font_smoothing_enabled", False))
+    s_type = str(raw.get("smoothing_type") or "unknown").lower()
+    ct_on = bool(raw.get("cleartype_enabled", fs_on and s_type == "cleartype"))
+    ct_con = max(0, int(raw.get("cleartype_contrast") or 1200))
+    sub_ori = str(raw.get("subpixel_orientation") or "unknown").lower()
+    dpi_x = max(72, int(raw.get("system_dpi_x") or 96))
+    dpi_y = max(72, int(raw.get("system_dpi_y") or 96))
+    dpi_pct = max(50, int(raw.get("dpi_scale_percent") or round(dpi_x * 100.0 / 96.0)))
+    msg_pt = round(float(raw.get("ui_message_font_size_pt") or 9.0), 1)
+    menu_pt = round(float(raw.get("ui_menu_font_size_pt") or 9.0), 1)
+    cap_pt = round(float(raw.get("ui_caption_font_size_pt") or 9.0), 1)
+    scr_w = max(1, int(raw.get("scrollbar_width_px") or 17))
+    cap_h = max(1, int(raw.get("caption_height_px") or 22))
+    ocr_q = str(
+        raw.get("ocr_text_rendering_quality")
+        or ("crisp_cleartype" if ct_on else ("standard_grayscale" if fs_on else "aliased_unsmoothed"))
+    )
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "font_smoothing_enabled": fs_on,
+        "smoothing_type": s_type,
+        "cleartype_enabled": ct_on,
+        "cleartype_contrast": ct_con,
+        "subpixel_orientation": sub_ori,
+        "system_dpi_x": dpi_x,
+        "system_dpi_y": dpi_y,
+        "dpi_scale_percent": dpi_pct,
+        "ui_message_font_size_pt": msg_pt,
+        "ui_menu_font_size_pt": menu_pt,
+        "ui_caption_font_size_pt": cap_pt,
+        "scrollbar_width_px": scr_w,
+        "caption_height_px": cap_h,
+        "ocr_text_rendering_quality": ocr_q,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_font_smoothing is not None and fs_on != spec.expect_font_smoothing:
+        return ReadFontAndClearTypeSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="font_smoothing_mismatch",
+            reason=(
+                f"read_font_and_cleartype_settings expected font_smoothing_enabled={spec.expect_font_smoothing}, "
+                f"got {fs_on} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_cleartype is not None and ct_on != spec.expect_cleartype:
+        return ReadFontAndClearTypeSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="cleartype_mismatch",
+            reason=(
+                f"read_font_and_cleartype_settings expected cleartype_enabled={spec.expect_cleartype}, "
+                f"got {ct_on} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_subpixel_orientation and sub_ori != spec.expect_subpixel_orientation:
+        return ReadFontAndClearTypeSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="subpixel_orientation_mismatch",
+            reason=(
+                f"read_font_and_cleartype_settings expected subpixel_orientation={spec.expect_subpixel_orientation!r}, "
+                f"got {sub_ori!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_min_dpi_scale_percent is not None and dpi_pct < spec.expect_min_dpi_scale_percent:
+        return ReadFontAndClearTypeSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="dpi_scale_below_min",
+            reason=(
+                f"read_font_and_cleartype_settings expected dpi_scale_percent >= {spec.expect_min_dpi_scale_percent}, "
+                f"got {dpi_pct} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_max_dpi_scale_percent is not None and dpi_pct > spec.expect_max_dpi_scale_percent:
+        return ReadFontAndClearTypeSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="dpi_scale_above_max",
+            reason=(
+                f"read_font_and_cleartype_settings expected dpi_scale_percent <= {spec.expect_max_dpi_scale_percent}, "
+                f"got {dpi_pct} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_min_ui_font_pt is not None and msg_pt < spec.expect_min_ui_font_pt:
+        return ReadFontAndClearTypeSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="ui_font_size_below_min",
+            reason=(
+                f"read_font_and_cleartype_settings expected ui_message_font_size_pt >= {spec.expect_min_ui_font_pt}, "
+                f"got {msg_pt} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadFontAndClearTypeSettingsOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_font_and_cleartype_settings: smoothing={s_type} (cleartype={ct_on}, "
+            f"contrast={ct_con}, subpixel={sub_ori}), dpi={dpi_pct}% ({dpi_x}x{dpi_y}), "
+            f"ui_font={msg_pt}pt ({ocr_q}) in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

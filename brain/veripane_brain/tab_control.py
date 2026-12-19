@@ -26,7 +26,7 @@ from veripane_brain.protocol import ClickAction, UiaElementInfo
 from veripane_brain.text_grounding import ClickTextSpec, VALID_MATCH_MODES, select_best_uia_match
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SelectTabSpec:
     target: str = ""
     index: int = 0
@@ -72,50 +72,52 @@ class SelectTabOutcome:
         }
 
 
+_SELECT_TAB_ALLOWED = frozenset(("kind", "target", "index", "match_mode"))
+
+
 def parse_select_tab_spec(raw: dict[str, Any], *, index: int = 0) -> SelectTabSpec:
     """Strictly validates a `select_tab` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "target", "index", "match_mode"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _SELECT_TAB_ALLOWED):
+        extra = sorted(raw.keys() - _SELECT_TAB_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    target_raw = raw.get("target", "")
-    if target_raw is None:
-        target_raw = ""
-    if not isinstance(target_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.target': string required")
-    target = target_raw.strip()
+    target = ""
+    if "target" in raw:
+        t_raw = raw["target"]
+        if t_raw is not None:
+            if type(t_raw) is str or isinstance(t_raw, str):
+                target = t_raw.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
 
-    idx_v = raw.get("index", 0)
-    if not isinstance(idx_v, int) or isinstance(idx_v, bool) or idx_v < 0 or idx_v > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
+    has_idx = "index" in raw
+    idx_v = 0
+    if has_idx:
+        iv = raw["index"]
+        if (type(iv) is not int and (isinstance(iv, bool) or not isinstance(iv, int))) or iv < 0 or iv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_v = iv if type(iv) is int else int(iv)
+    elif not target:
+        raise ValueError(f"Validation failed at 'actions[{index}]': provide 'target' or explicit 'index'")
 
-    if not target and "index" not in raw:
-        raise ValueError(f"Validation failed at '{prefix}': provide 'target' or explicit 'index'")
-
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
-
+    match_mode = "contains"
     compiled: re.Pattern[str] | None = None
-    if target and match_mode == "regex":
-        try:
-            compiled = re.compile(target, re.IGNORECASE)
-        except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex ({exc})") from exc
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if target and match_mode == "regex":
+            try:
+                compiled = re.compile(target, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': invalid regex ({exc})") from exc
 
-    return SelectTabSpec(
-        target=target,
-        index=int(idx_v),
-        match_mode=match_mode,
-        compiled_regex=compiled,
-    )
+    return SelectTabSpec(target, idx_v, match_mode, compiled)
 
 
 def _default_native_tab_fn(hwnd: int, spec: SelectTabSpec, *, dry_run: bool) -> dict[str, Any] | None:

@@ -122,7 +122,7 @@ def is_sensitive_file_path(path: Path | str) -> str:
     return ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FileDialogSpec:
     path: str
     mode: str  # "open" | "save"
@@ -161,48 +161,53 @@ class FileDialogOutcome:
         }
 
 
+_FILE_DIALOG_ALLOWED = frozenset(("kind", "path", "mode", "overwrite", "timeout_ms", "verify_file"))
+
+
 def parse_file_dialog_spec(raw: dict[str, Any], *, index: int = 0) -> FileDialogSpec:
     """Strictly validates a `file_dialog` action item before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "path", "mode", "overwrite", "timeout_ms", "verify_file"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _FILE_DIALOG_ALLOWED):
+        extra = sorted(raw.keys() - _FILE_DIALOG_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     path_raw = raw.get("path")
-    if not isinstance(path_raw, str) or not path_raw.strip():
-        raise ValueError(f"Validation failed at '{prefix}.path': non-empty file path string required")
+    if (type(path_raw) is not str and not isinstance(path_raw, str)) or not (path_s := path_raw.strip()):
+        raise ValueError(f"Validation failed at 'actions[{index}].path': non-empty file path string required")
     if "\x00" in path_raw or "\n" in path_raw or "\r" in path_raw:
-        raise ValueError(f"Validation failed at '{prefix}.path': path contains illegal control characters")
+        raise ValueError(f"Validation failed at 'actions[{index}].path': path contains illegal control characters")
 
     mode = raw.get("mode")
-    if not isinstance(mode, str) or mode not in _VALID_FILE_DIALOG_MODES:
+    if (type(mode) is not str and not isinstance(mode, str)) or mode not in _VALID_FILE_DIALOG_MODES:
         raise ValueError(
-            f"Validation failed at '{prefix}.mode': must be one of {sorted(_VALID_FILE_DIALOG_MODES)}"
+            f"Validation failed at 'actions[{index}].mode': must be one of {sorted(_VALID_FILE_DIALOG_MODES)}"
         )
 
-    overwrite = raw.get("overwrite", False)
-    if not isinstance(overwrite, bool):
-        raise ValueError(f"Validation failed at '{prefix}.overwrite': boolean required")
+    if len(raw) == 3 and "kind" in raw:
+        return FileDialogSpec(path_s, mode)
 
-    timeout_ms = raw.get("timeout_ms", 4000)
-    if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or timeout_ms < 500 or timeout_ms > 15000:
-        raise ValueError(f"Validation failed at '{prefix}.timeout_ms': integer in [500, 15000] required")
+    overwrite = False
+    if "overwrite" in raw:
+        overwrite = raw["overwrite"]
+        if type(overwrite) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].overwrite': boolean required")
 
-    verify_file = raw.get("verify_file", True)
-    if not isinstance(verify_file, bool):
-        raise ValueError(f"Validation failed at '{prefix}.verify_file': boolean required")
+    timeout_ms = 4000
+    if "timeout_ms" in raw:
+        t_raw = raw["timeout_ms"]
+        if (type(t_raw) is not int and (isinstance(t_raw, bool) or not isinstance(t_raw, int))) or t_raw < 500 or t_raw > 15000:
+            raise ValueError(f"Validation failed at 'actions[{index}].timeout_ms': integer in [500, 15000] required")
+        timeout_ms = t_raw if type(t_raw) is int else int(t_raw)
 
-    return FileDialogSpec(
-        path=path_raw.strip(),
-        mode=mode,
-        overwrite=overwrite,
-        timeout_ms=int(timeout_ms),
-        verify_file=verify_file,
-    )
+    verify_file = True
+    if "verify_file" in raw:
+        verify_file = raw["verify_file"]
+        if type(verify_file) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].verify_file': boolean required")
+
+    return FileDialogSpec(path_s, mode, overwrite, timeout_ms, verify_file)
 
 
 def find_file_dialog_controls(

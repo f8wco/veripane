@@ -28,7 +28,7 @@ from veripane_brain.protocol import ClickAction, UiaElementInfo
 from veripane_brain.text_grounding import ClickTextSpec, VALID_MATCH_MODES, select_best_uia_match
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SetSliderSpec:
     target: str = ""
     value: float | None = None
@@ -78,77 +78,97 @@ class SetSliderOutcome:
         }
 
 
+_SET_SLIDER_ALLOWED = frozenset(
+    ("kind", "target", "value", "percent", "match_mode", "index", "tolerance", "clamp")
+)
+
+
 def parse_set_slider_spec(raw: dict[str, Any], *, index: int = 0) -> SetSliderSpec:
     """Strictly validates a `set_slider` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "target", "value", "percent", "match_mode", "index", "tolerance", "clamp"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _SET_SLIDER_ALLOWED):
+        extra = sorted(raw.keys() - _SET_SLIDER_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    target_raw = raw.get("target", "")
-    if target_raw is None:
-        target_raw = ""
-    if not isinstance(target_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.target': string required")
-    target = target_raw.strip()
+    target = ""
+    if "target" in raw:
+        t_raw = raw["target"]
+        if t_raw is not None:
+            if type(t_raw) is str or isinstance(t_raw, str):
+                target = t_raw.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
 
     val_raw = raw.get("value")
     pct_raw = raw.get("percent")
-    if val_raw is None and pct_raw is None:
-        raise ValueError(f"Validation failed at '{prefix}': provide either 'value' or 'percent'")
-    if val_raw is not None and pct_raw is not None:
-        raise ValueError(f"Validation failed at '{prefix}': provide either 'value' or 'percent', not both")
+    if val_raw is None:
+        if pct_raw is None:
+            raise ValueError(f"Validation failed at 'actions[{index}]': provide either 'value' or 'percent'")
+        value: float | None = None
+        tp = type(pct_raw)
+        if tp is int or tp is float:
+            percent: float | None = float(pct_raw)
+        elif isinstance(pct_raw, bool) or not isinstance(pct_raw, (int, float)):
+            raise ValueError(f"Validation failed at 'actions[{index}].percent': number in [0, 100] required")
+        else:
+            percent = float(pct_raw)
+        if percent < 0.0 or percent > 100.0:
+            raise ValueError(f"Validation failed at 'actions[{index}].percent': number in [0, 100] required")
+    else:
+        if pct_raw is not None:
+            raise ValueError(f"Validation failed at 'actions[{index}]': provide either 'value' or 'percent', not both")
+        percent = None
+        tv = type(val_raw)
+        if tv is int or tv is float:
+            value = float(val_raw)
+        elif isinstance(val_raw, bool) or not isinstance(val_raw, (int, float)):
+            raise ValueError(f"Validation failed at 'actions[{index}].value': number required")
+        else:
+            value = float(val_raw)
 
-    value: float | None = None
-    percent: float | None = None
-    if val_raw is not None:
-        if isinstance(val_raw, bool) or not isinstance(val_raw, (int, float)):
-            raise ValueError(f"Validation failed at '{prefix}.value': number required")
-        value = float(val_raw)
-    if pct_raw is not None:
-        if isinstance(pct_raw, bool) or not isinstance(pct_raw, (int, float)) or float(pct_raw) < 0.0 or float(pct_raw) > 100.0:
-            raise ValueError(f"Validation failed at '{prefix}.percent': number in [0, 100] required")
-        percent = float(pct_raw)
-
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
-
-    idx_v = raw.get("index", 0)
-    if not isinstance(idx_v, int) or isinstance(idx_v, bool) or idx_v < 0 or idx_v > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
-
-    tol_v = raw.get("tolerance", 0.01)
-    if isinstance(tol_v, bool) or not isinstance(tol_v, (int, float)) or float(tol_v) < 0.0 or float(tol_v) > 100.0:
-        raise ValueError(f"Validation failed at '{prefix}.tolerance': number in [0, 100] required")
-
-    clamp_v = raw.get("clamp", True)
-    if not isinstance(clamp_v, bool):
-        raise ValueError(f"Validation failed at '{prefix}.clamp': boolean required")
-
+    match_mode = "contains"
     compiled: re.Pattern[str] | None = None
-    if target and match_mode == "regex":
-        try:
-            compiled = re.compile(target, re.IGNORECASE)
-        except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex ({exc})") from exc
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if target and match_mode == "regex":
+            try:
+                compiled = re.compile(target, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': invalid regex ({exc})") from exc
 
-    return SetSliderSpec(
-        target=target,
-        value=value,
-        percent=percent,
-        match_mode=match_mode,
-        index=int(idx_v),
-        tolerance=float(tol_v),
-        clamp=clamp_v,
-        compiled_regex=compiled,
-    )
+    idx_v = 0
+    if "index" in raw:
+        iv = raw["index"]
+        if (type(iv) is not int and (isinstance(iv, bool) or not isinstance(iv, int))) or iv < 0 or iv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_v = iv if type(iv) is int else int(iv)
+
+    tol_f = 0.01
+    if "tolerance" in raw:
+        tol_v = raw["tolerance"]
+        tt = type(tol_v)
+        if tt is int or tt is float:
+            tol_f = float(tol_v)
+        elif isinstance(tol_v, bool) or not isinstance(tol_v, (int, float)):
+            raise ValueError(f"Validation failed at 'actions[{index}].tolerance': number in [0, 100] required")
+        else:
+            tol_f = float(tol_v)
+        if tol_f < 0.0 or tol_f > 100.0:
+            raise ValueError(f"Validation failed at 'actions[{index}].tolerance': number in [0, 100] required")
+
+    clamp_v = True
+    if "clamp" in raw:
+        clamp_v = raw["clamp"]
+        if type(clamp_v) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].clamp': boolean required")
+
+    return SetSliderSpec(target, value, percent, match_mode, idx_v, tol_f, clamp_v, compiled)
 
 
 def _default_native_slider_fn(

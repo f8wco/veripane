@@ -100,7 +100,7 @@ def normalize_menu_label(label: str) -> str:
     return s
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class MenuBarSpec:
     menu_path: tuple[str, ...]
     source: str = "auto"  # "auto" | "uia" | "ocr"
@@ -143,13 +143,8 @@ class MenuBarOutcome:
         }
 
 
-def parse_menu_bar_spec(raw: dict[str, Any], *, index: int = 0) -> MenuBarSpec:
-    """Strictly validates an `invoke_menu_bar` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_MENU_BAR_ALLOWED = frozenset(
+    (
         "kind",
         "menu_path",
         "path",
@@ -160,71 +155,117 @@ def parse_menu_bar_spec(raw: dict[str, Any], *, index: int = 0) -> MenuBarSpec:
         "timeout_ms",
         "submenu_delay_ms",
         "dismiss_on_miss",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    )
+)
+_MENU_NONE_TUPLES: tuple[tuple[None, ...], ...] = tuple((None,) * k for k in range(6))
+
+
+def parse_menu_bar_spec(raw: dict[str, Any], *, index: int = 0) -> MenuBarSpec:
+    """Strictly validates an `invoke_menu_bar` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _MENU_BAR_ALLOWED):
+        extra = sorted(raw.keys() - _MENU_BAR_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     mp_raw = raw.get("menu_path")
     p_raw = raw.get("path")
-    if mp_raw is not None and p_raw is not None:
-        raise ValueError(f"Validation failed at '{prefix}': specify either 'menu_path' or 'path', not both")
-    raw_seq = mp_raw if mp_raw is not None else p_raw
-    field_name = "menu_path" if mp_raw is not None else "path"
+    if mp_raw is not None:
+        if p_raw is not None:
+            raise ValueError(f"Validation failed at 'actions[{index}]': specify either 'menu_path' or 'path', not both")
+        raw_seq = mp_raw
+        field_name = "menu_path"
+    else:
+        raw_seq = p_raw
+        field_name = "path"
 
-    if not isinstance(raw_seq, list) or not raw_seq or len(raw_seq) > 5:
-        raise ValueError(f"Validation failed at '{prefix}.{field_name}': non-empty list of 1..5 strings required")
+    if (type(raw_seq) is not list and not isinstance(raw_seq, list)) or not raw_seq or len(raw_seq) > 5:
+        raise ValueError(
+            f"Validation failed at 'actions[{index}].{field_name}': non-empty list of 1..5 strings required"
+        )
 
     menu_path: list[str] = []
     for j, seg in enumerate(raw_seq):
-        if not isinstance(seg, str) or not seg.strip():
-            raise ValueError(f"Validation failed at '{prefix}.{field_name}[{j}]': non-empty string required")
-        menu_path.append(seg.strip())
+        if (type(seg) is not str and not isinstance(seg, str)) or not (seg_s := seg.strip()):
+            raise ValueError(f"Validation failed at 'actions[{index}].{field_name}[{j}]': non-empty string required")
+        menu_path.append(seg_s)
 
-    source = raw.get("source", "auto")
-    if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}"
-        )
+    n_seg = len(menu_path)
+    if len(raw) == 2 and "kind" in raw:
+        return MenuBarSpec(tuple(menu_path), "auto", "contains", False, False, 2000, 220, True, _MENU_NONE_TUPLES[n_seg])
 
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
+    source = "auto"
+    if "source" in raw:
+        source = raw["source"]
+        if (type(source) is not str and not isinstance(source, str)) or source not in VALID_CLICK_TEXT_SOURCES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}"
+            )
 
-    def _check_bool(name: str, default: bool) -> bool:
-        v = raw.get(name, default)
-        if not isinstance(v, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': boolean required")
-        return v
+    match_mode = "contains"
+    menu_res_t: tuple[re.Pattern[str] | None, ...] = _MENU_NONE_TUPLES[n_seg]
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if match_mode == "regex":
+            compiled_list: list[re.Pattern[str] | None] = []
+            for j, seg in enumerate(menu_path):
+                try:
+                    compiled_list.append(re.compile(seg, re.IGNORECASE))
+                except re.error as exc:
+                    raise ValueError(
+                        f"Validation failed at 'actions[{index}].{field_name}[{j}]': invalid regex ({exc})"
+                    ) from exc
+            menu_res_t = tuple(compiled_list)
 
-    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
-        v = raw.get(name, default)
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
-            raise ValueError(f"Validation failed at '{prefix}.{name}': integer in [{lo}, {hi}] required")
-        return int(v)
+    open_only = False
+    if "open_only" in raw:
+        open_only = raw["open_only"]
+        if type(open_only) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].open_only': boolean required")
 
-    menu_res: list[re.Pattern[str] | None] = []
-    if match_mode == "regex":
-        for j, seg in enumerate(menu_path):
-            try:
-                menu_res.append(re.compile(seg, re.IGNORECASE))
-            except re.error as exc:
-                raise ValueError(f"Validation failed at '{prefix}.{field_name}[{j}]': invalid regex ({exc})") from exc
-    else:
-        menu_res = [None] * len(menu_path)
+    inc_sys = False
+    if "include_system_menu" in raw:
+        inc_sys = raw["include_system_menu"]
+        if type(inc_sys) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_system_menu': boolean required")
+
+    timeout_ms = 2000
+    if "timeout_ms" in raw:
+        v = raw["timeout_ms"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 100 or v > 10000:
+            raise ValueError(f"Validation failed at 'actions[{index}].timeout_ms': integer in [100, 10000] required")
+        timeout_ms = v if type(v) is int else int(v)
+
+    sub_delay = 220
+    if "submenu_delay_ms" in raw:
+        v = raw["submenu_delay_ms"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 50 or v > 1500:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].submenu_delay_ms': integer in [50, 1500] required"
+            )
+        sub_delay = v if type(v) is int else int(v)
+
+    dismiss = True
+    if "dismiss_on_miss" in raw:
+        dismiss = raw["dismiss_on_miss"]
+        if type(dismiss) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].dismiss_on_miss': boolean required")
 
     return MenuBarSpec(
-        menu_path=tuple(menu_path),
-        source=source,
-        match_mode=match_mode,
-        open_only=_check_bool("open_only", False),
-        include_system_menu=_check_bool("include_system_menu", False),
-        timeout_ms=_check_int("timeout_ms", 2000, 100, 10000),
-        submenu_delay_ms=_check_int("submenu_delay_ms", 220, 50, 1500),
-        dismiss_on_miss=_check_bool("dismiss_on_miss", True),
-        menu_regexes=tuple(menu_res),
+        tuple(menu_path),
+        source,
+        match_mode,
+        open_only,
+        inc_sys,
+        timeout_ms,
+        sub_delay,
+        dismiss,
+        menu_res_t,
     )
 
 

@@ -26,7 +26,7 @@ from veripane_brain.text_grounding import VALID_MATCH_MODES
 _VALID_TREE_STATES = frozenset({"expand", "collapse", "select"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ExpandTreeSpec:
     path: tuple[str, ...]
     state: str = "expand"  # "expand" | "collapse" | "select"
@@ -73,78 +73,92 @@ class ExpandTreeOutcome:
         }
 
 
+_EXPAND_TREE_ALLOWED = frozenset(
+    ("kind", "target", "path", "state", "select_target", "match_mode", "index", "step_delay_ms")
+)
+_TREE_NONE_TUPLES: tuple[tuple[None, ...], ...] = tuple((None,) * k for k in range(7))
+
+
 def parse_expand_tree_spec(raw: dict[str, Any], *, index: int = 0) -> ExpandTreeSpec:
     """Strictly validates an `expand_tree` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "target", "path", "state", "select_target", "match_mode", "index", "step_delay_ms"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _EXPAND_TREE_ALLOWED):
+        extra = sorted(raw.keys() - _EXPAND_TREE_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     target_raw = raw.get("target")
     path_raw = raw.get("path")
     if target_raw is not None and path_raw is not None:
-        raise ValueError(f"Validation failed at '{prefix}': specify either 'target' or 'path', not both")
+        raise ValueError(f"Validation failed at 'actions[{index}]': specify either 'target' or 'path', not both")
 
-    nodes: list[str] = []
+    nodes: list[str]
     if path_raw is not None:
-        if not isinstance(path_raw, list) or not path_raw or len(path_raw) > 6:
-            raise ValueError(f"Validation failed at '{prefix}.path': non-empty list of 1..6 strings required")
+        if (type(path_raw) is not list and not isinstance(path_raw, list)) or not path_raw or len(path_raw) > 6:
+            raise ValueError(f"Validation failed at 'actions[{index}].path': non-empty list of 1..6 strings required")
+        nodes = []
         for j, seg in enumerate(path_raw):
-            if not isinstance(seg, str) or not seg.strip():
-                raise ValueError(f"Validation failed at '{prefix}.path[{j}]': non-empty string required")
-            nodes.append(seg.strip())
+            if (type(seg) is not str and not isinstance(seg, str)) or not (seg_s := seg.strip()):
+                raise ValueError(f"Validation failed at 'actions[{index}].path[{j}]': non-empty string required")
+            nodes.append(seg_s)
     elif target_raw is not None:
-        if not isinstance(target_raw, str) or not target_raw.strip():
-            raise ValueError(f"Validation failed at '{prefix}.target': non-empty string required")
-        nodes = [target_raw.strip()]
+        if (type(target_raw) is not str and not isinstance(target_raw, str)) or not (tgt_s := target_raw.strip()):
+            raise ValueError(f"Validation failed at 'actions[{index}].target': non-empty string required")
+        nodes = [tgt_s]
     else:
-        raise ValueError(f"Validation failed at '{prefix}': either 'target' or 'path' is required")
+        raise ValueError(f"Validation failed at 'actions[{index}]': either 'target' or 'path' is required")
 
-    state = raw.get("state", "expand")
-    if not isinstance(state, str) or state not in _VALID_TREE_STATES:
-        raise ValueError(f"Validation failed at '{prefix}.state': must be one of {sorted(_VALID_TREE_STATES)}")
+    n_nodes = len(nodes)
+    if len(raw) == 2 and "kind" in raw:
+        return ExpandTreeSpec(tuple(nodes), "expand", False, "contains", 0, 80, _TREE_NONE_TUPLES[n_nodes])
 
-    sel_target = raw.get("select_target", False)
-    if not isinstance(sel_target, bool):
-        raise ValueError(f"Validation failed at '{prefix}.select_target': boolean required")
+    state = "expand"
+    if "state" in raw:
+        state = raw["state"]
+        if (type(state) is not str and not isinstance(state, str)) or state not in _VALID_TREE_STATES:
+            raise ValueError(f"Validation failed at 'actions[{index}].state': must be one of {sorted(_VALID_TREE_STATES)}")
 
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
+    sel_target = False
+    if "select_target" in raw:
+        sel_target = raw["select_target"]
+        if type(sel_target) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].select_target': boolean required")
 
-    idx_v = raw.get("index", 0)
-    if not isinstance(idx_v, int) or isinstance(idx_v, bool) or idx_v < 0 or idx_v > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
+    match_mode = "contains"
+    compiled_t: tuple[re.Pattern[str] | None, ...] = _TREE_NONE_TUPLES[n_nodes]
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if match_mode == "regex":
+            compiled: list[re.Pattern[str] | None] = []
+            for j, seg in enumerate(nodes):
+                try:
+                    compiled.append(re.compile(seg, re.IGNORECASE))
+                except re.error as exc:
+                    raise ValueError(
+                        f"Validation failed at 'actions[{index}].path[{j}]': invalid regex ({exc})"
+                    ) from exc
+            compiled_t = tuple(compiled)
 
-    delay_v = raw.get("step_delay_ms", 80)
-    if not isinstance(delay_v, int) or isinstance(delay_v, bool) or delay_v < 0 or delay_v > 1000:
-        raise ValueError(f"Validation failed at '{prefix}.step_delay_ms': integer in [0, 1000] required")
+    idx_v = 0
+    if "index" in raw:
+        iv = raw["index"]
+        if (type(iv) is not int and (isinstance(iv, bool) or not isinstance(iv, int))) or iv < 0 or iv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_v = iv if type(iv) is int else int(iv)
 
-    compiled: list[re.Pattern[str] | None] = []
-    if match_mode == "regex":
-        for j, seg in enumerate(nodes):
-            try:
-                compiled.append(re.compile(seg, re.IGNORECASE))
-            except re.error as exc:
-                raise ValueError(f"Validation failed at '{prefix}.path[{j}]': invalid regex ({exc})") from exc
-    else:
-        compiled = [None] * len(nodes)
+    delay_v = 80
+    if "step_delay_ms" in raw:
+        dv = raw["step_delay_ms"]
+        if (type(dv) is not int and (isinstance(dv, bool) or not isinstance(dv, int))) or dv < 0 or dv > 1000:
+            raise ValueError(f"Validation failed at 'actions[{index}].step_delay_ms': integer in [0, 1000] required")
+        delay_v = dv if type(dv) is int else int(dv)
 
-    return ExpandTreeSpec(
-        path=tuple(nodes),
-        state=state,
-        select_target=sel_target,
-        match_mode=match_mode,
-        index=int(idx_v),
-        step_delay_ms=int(delay_v),
-        compiled_regexes=tuple(compiled),
-    )
+    return ExpandTreeSpec(tuple(nodes), state, sel_target, match_mode, idx_v, delay_v, compiled_t)
 
 
 def _default_native_tree_fn(hwnd: int, spec: ExpandTreeSpec, *, dry_run: bool) -> dict[str, Any] | None:

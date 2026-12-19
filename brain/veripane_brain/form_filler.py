@@ -48,7 +48,7 @@ from veripane_brain.text_grounding import (
 _VALID_FIELD_TYPES = frozenset({"auto", "text", "toggle", "select", "slider"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FormFieldSpec:
     target: str
     value: Any
@@ -58,7 +58,7 @@ class FormFieldSpec:
     index: int = 0
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FillFormSpec:
     fields: tuple[FormFieldSpec, ...]
     submit_button: str = ""
@@ -114,116 +114,148 @@ def _normalize_toggle_state(val: Any) -> str:
     raise ValueError(f"invalid toggle value {val!r}; expected bool or 'on'/'off'")
 
 
+_FILL_FORM_ALLOWED = frozenset(
+    ("kind", "fields", "submit_button", "submit_match_mode", "source", "timeout_ms", "stop_on_error")
+)
+_FORM_FIELD_ALLOWED = frozenset(
+    ("target", "value", "field_type", "type", "clear_first", "match_mode", "index")
+)
+_FORM_FIELD_VAL_TYPES = (str, bool, int, float)
+
+
 def parse_fill_form_spec(raw: dict[str, Any], *, index: int = 0) -> FillFormSpec:
     """Strictly validates a `fill_form` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {
-        "kind",
-        "fields",
-        "submit_button",
-        "submit_match_mode",
-        "source",
-        "timeout_ms",
-        "stop_on_error",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _FILL_FORM_ALLOWED):
+        extra = sorted(raw.keys() - _FILL_FORM_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     raw_fields = raw.get("fields")
-    if not isinstance(raw_fields, list) or not raw_fields or len(raw_fields) > 20:
-        raise ValueError(f"Validation failed at '{prefix}.fields': non-empty list of 1..20 field objects required")
+    if (type(raw_fields) is not list and not isinstance(raw_fields, list)) or not raw_fields or len(raw_fields) > 20:
+        raise ValueError(
+            f"Validation failed at 'actions[{index}].fields': non-empty list of 1..20 field objects required"
+        )
 
-    field_allowed = {"target", "value", "field_type", "type", "clear_first", "match_mode", "index"}
     parsed_fields: list[FormFieldSpec] = []
+    _append = parsed_fields.append
     for j, rf in enumerate(raw_fields):
-        fpref = f"{prefix}.fields[{j}]"
-        if not isinstance(rf, dict):
-            raise ValueError(f"Validation failed at '{fpref}': expected object")
-        f_extra = sorted(set(rf.keys()) - field_allowed)
-        if f_extra:
-            raise ValueError(f"Validation failed at '{fpref}.{f_extra[0]}': unknown field '{f_extra[0]}'")
-        tgt = rf.get("target")
-        if not isinstance(tgt, str) or not tgt.strip():
-            raise ValueError(f"Validation failed at '{fpref}.target': non-empty string required")
-        if "value" not in rf or rf["value"] is None:
-            raise ValueError(f"Validation failed at '{fpref}.value': value required")
-        val = rf["value"]
-        if not isinstance(val, (str, bool, int, float)):
-            raise ValueError(f"Validation failed at '{fpref}.value': string, boolean, or number required")
-
-        ft_raw = rf.get("field_type") if "field_type" in rf else rf.get("type", "auto")
-        if not isinstance(ft_raw, str) or ft_raw not in _VALID_FIELD_TYPES:
+        if type(rf) is not dict and not isinstance(rf, dict):
+            raise ValueError(f"Validation failed at 'actions[{index}].fields[{j}]': expected object")
+        if not (rf.keys() <= _FORM_FIELD_ALLOWED):
+            f_extra = sorted(rf.keys() - _FORM_FIELD_ALLOWED)
             raise ValueError(
-                f"Validation failed at '{fpref}.field_type': must be one of {sorted(_VALID_FIELD_TYPES)}"
+                f"Validation failed at 'actions[{index}].fields[{j}].{f_extra[0]}': unknown field '{f_extra[0]}'"
             )
+        tgt = rf.get("target")
+        if (type(tgt) is not str and not isinstance(tgt, str)) or not (tgt_s := tgt.strip()):
+            raise ValueError(f"Validation failed at 'actions[{index}].fields[{j}].target': non-empty string required")
+        val = rf.get("value")
+        if val is None:
+            raise ValueError(f"Validation failed at 'actions[{index}].fields[{j}].value': value required")
+        tv = type(val)
+        if tv is not str and tv is not bool and tv is not int and tv is not float and not isinstance(val, _FORM_FIELD_VAL_TYPES):
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].fields[{j}].value': string, boolean, or number required"
+            )
+
+        if len(rf) == 2:
+            _append(FormFieldSpec(tgt_s, val))
+            continue
+
+        if "field_type" in rf:
+            ft_raw = rf["field_type"]
+            if (type(ft_raw) is not str and not isinstance(ft_raw, str)) or ft_raw not in _VALID_FIELD_TYPES:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].fields[{j}].field_type': must be one of {sorted(_VALID_FIELD_TYPES)}"
+                )
+        elif "type" in rf:
+            ft_raw = rf["type"]
+            if (type(ft_raw) is not str and not isinstance(ft_raw, str)) or ft_raw not in _VALID_FIELD_TYPES:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].fields[{j}].field_type': must be one of {sorted(_VALID_FIELD_TYPES)}"
+                )
+        else:
+            ft_raw = "auto"
+
         if ft_raw == "toggle":
             try:
                 _normalize_toggle_state(val)
             except ValueError as exc:
-                raise ValueError(f"Validation failed at '{fpref}.value': {exc}") from exc
-        if ft_raw == "slider" and (isinstance(val, bool) or not isinstance(val, (int, float))):
-            raise ValueError(f"Validation failed at '{fpref}.value': numeric value required for slider field")
-
-        clear_first = rf.get("clear_first", True)
-        if not isinstance(clear_first, bool):
-            raise ValueError(f"Validation failed at '{fpref}.clear_first': boolean required")
-        mm = rf.get("match_mode", "contains")
-        if not isinstance(mm, str) or mm not in VALID_MATCH_MODES:
-            raise ValueError(f"Validation failed at '{fpref}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}")
-        fidx = rf.get("index", 0)
-        if not isinstance(fidx, int) or isinstance(fidx, bool) or fidx < 0 or fidx > 50:
-            raise ValueError(f"Validation failed at '{fpref}.index': integer in [0, 50] required")
-
-        parsed_fields.append(
-            FormFieldSpec(
-                target=tgt.strip(),
-                value=val,
-                field_type=ft_raw,
-                clear_first=clear_first,
-                match_mode=mm,
-                index=int(fidx),
+                raise ValueError(f"Validation failed at 'actions[{index}].fields[{j}].value': {exc}") from exc
+        elif ft_raw == "slider" and (tv is bool or (tv is not int and tv is not float and (isinstance(val, bool) or not isinstance(val, (int, float))))):
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].fields[{j}].value': numeric value required for slider field"
             )
-        )
 
-    sub_btn = raw.get("submit_button", "")
-    if sub_btn is None:
-        sub_btn = ""
-    if not isinstance(sub_btn, str):
-        raise ValueError(f"Validation failed at '{prefix}.submit_button': string required")
-    sub_btn = sub_btn.strip()
+        clear_first = True
+        if "clear_first" in rf:
+            clear_first = rf["clear_first"]
+            if type(clear_first) is not bool:
+                raise ValueError(f"Validation failed at 'actions[{index}].fields[{j}].clear_first': boolean required")
 
-    sub_mm = raw.get("submit_match_mode", "contains")
-    if not isinstance(sub_mm, str) or sub_mm not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.submit_match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
+        mm = "contains"
+        if "match_mode" in rf:
+            mm = rf["match_mode"]
+            if (type(mm) is not str and not isinstance(mm, str)) or mm not in VALID_MATCH_MODES:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].fields[{j}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+                )
 
-    src = raw.get("source", "auto")
-    if not isinstance(src, str) or src not in VALID_CLICK_TEXT_SOURCES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}"
-        )
+        fidx = 0
+        if "index" in rf:
+            fi = rf["index"]
+            if (type(fi) is not int and (isinstance(fi, bool) or not isinstance(fi, int))) or fi < 0 or fi > 50:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].fields[{j}].index': integer in [0, 50] required"
+                )
+            fidx = fi if type(fi) is int else int(fi)
 
-    tmo = raw.get("timeout_ms", 2000)
-    if not isinstance(tmo, int) or isinstance(tmo, bool) or tmo < 100 or tmo > 10000:
-        raise ValueError(f"Validation failed at '{prefix}.timeout_ms': integer in [100, 10000] required")
+        _append(FormFieldSpec(tgt_s, val, ft_raw, clear_first, mm, fidx))
 
-    stop_err = raw.get("stop_on_error", True)
-    if not isinstance(stop_err, bool):
-        raise ValueError(f"Validation failed at '{prefix}.stop_on_error': boolean required")
+    if len(raw) == 2 and "kind" in raw:
+        return FillFormSpec(tuple(parsed_fields))
 
-    return FillFormSpec(
-        fields=tuple(parsed_fields),
-        submit_button=sub_btn,
-        submit_match_mode=sub_mm,
-        source=src,
-        timeout_ms=int(tmo),
-        stop_on_error=stop_err,
-    )
+    sub_btn = ""
+    if "submit_button" in raw:
+        sb = raw["submit_button"]
+        if sb is not None:
+            if type(sb) is str or isinstance(sb, str):
+                sub_btn = sb.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].submit_button': string required")
+
+    sub_mm = "contains"
+    if "submit_match_mode" in raw:
+        sub_mm = raw["submit_match_mode"]
+        if (type(sub_mm) is not str and not isinstance(sub_mm, str)) or sub_mm not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].submit_match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+
+    src = "auto"
+    if "source" in raw:
+        src = raw["source"]
+        if (type(src) is not str and not isinstance(src, str)) or src not in VALID_CLICK_TEXT_SOURCES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}"
+            )
+
+    tmo = 2000
+    if "timeout_ms" in raw:
+        tv_m = raw["timeout_ms"]
+        if (type(tv_m) is not int and (isinstance(tv_m, bool) or not isinstance(tv_m, int))) or tv_m < 100 or tv_m > 10000:
+            raise ValueError(f"Validation failed at 'actions[{index}].timeout_ms': integer in [100, 10000] required")
+        tmo = tv_m if type(tv_m) is int else int(tv_m)
+
+    stop_err = True
+    if "stop_on_error" in raw:
+        stop_err = raw["stop_on_error"]
+        if type(stop_err) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].stop_on_error': boolean required")
+
+    return FillFormSpec(tuple(parsed_fields), sub_btn, sub_mm, src, tmo, stop_err)
 
 
 def _infer_field_type(f: FormFieldSpec, elements: list[UiaElementInfo]) -> str:

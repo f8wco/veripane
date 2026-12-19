@@ -14859,3 +14859,205 @@ def read_win32_wireless_and_bluetooth_radios() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_wireless_and_bluetooth_radios failed: %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 73rd Zero-Coordinate Primitive: read_font_and_cleartype_settings
+# ---------------------------------------------------------------------------
+
+_FONT_CT_DLLS: tuple[Any, Any] | None = None
+_FONT_CT_LOCK = threading.Lock()
+_FONT_CT_TLS = threading.local()
+
+
+class _LOGFONTW_CT(ctypes.Structure):
+    _fields_ = [
+        ("lfHeight", wintypes.LONG),
+        ("lfWidth", wintypes.LONG),
+        ("lfEscapement", wintypes.LONG),
+        ("lfOrientation", wintypes.LONG),
+        ("lfWeight", wintypes.LONG),
+        ("lfItalic", ctypes.c_byte),
+        ("lfUnderline", ctypes.c_byte),
+        ("lfStrikeOut", ctypes.c_byte),
+        ("lfCharSet", ctypes.c_byte),
+        ("lfOutPrecision", ctypes.c_byte),
+        ("lfClipPrecision", ctypes.c_byte),
+        ("lfQuality", ctypes.c_byte),
+        ("lfPitchAndFamily", ctypes.c_byte),
+        ("lfFaceName", wintypes.WCHAR * 32),
+    ]
+
+
+class _NONCLIENTMETRICSW_CT(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.UINT),
+        ("iBorderWidth", ctypes.c_int),
+        ("iScrollWidth", ctypes.c_int),
+        ("iScrollHeight", ctypes.c_int),
+        ("iCaptionWidth", ctypes.c_int),
+        ("iCaptionHeight", ctypes.c_int),
+        ("lfCaptionFont", _LOGFONTW_CT),
+        ("iSmCaptionWidth", ctypes.c_int),
+        ("iSmCaptionHeight", ctypes.c_int),
+        ("lfSmCaptionFont", _LOGFONTW_CT),
+        ("iMenuWidth", ctypes.c_int),
+        ("iMenuHeight", ctypes.c_int),
+        ("lfMenuFont", _LOGFONTW_CT),
+        ("lfStatusFont", _LOGFONTW_CT),
+        ("lfMessageFont", _LOGFONTW_CT),
+        ("iPaddedBorderWidth", ctypes.c_int),
+    ]
+
+
+def _get_font_ct_dlls() -> tuple[Any, Any]:
+    global _FONT_CT_DLLS
+    if _FONT_CT_DLLS is not None:
+        return _FONT_CT_DLLS
+    with _FONT_CT_LOCK:
+        if _FONT_CT_DLLS is not None:
+            return _FONT_CT_DLLS
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.SystemParametersInfoW.argtypes = [
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        u32.SystemParametersInfoW.restype = wintypes.BOOL
+        u32.GetDC.argtypes = [wintypes.HWND]
+        u32.GetDC.restype = wintypes.HDC
+        u32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        u32.ReleaseDC.restype = ctypes.c_int
+
+        gdi = ctypes.WinDLL("gdi32", use_last_error=True)
+        gdi.GetDeviceCaps.argtypes = [wintypes.HDC, ctypes.c_int]
+        gdi.GetDeviceCaps.restype = ctypes.c_int
+
+        _FONT_CT_DLLS = (u32, gdi)
+        return _FONT_CT_DLLS
+
+
+def read_win32_font_and_cleartype_settings() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows font smoothing, ClearType & UI font-size telemetry.
+
+    Uses only Microsoft-signed `user32.dll` (`SystemParametersInfoW` SPI_GETFONTSMOOTHING*,
+    SPI_GETNONCLIENTMETRICS, GetDC/ReleaseDC) and `gdi32.dll` (`GetDeviceCaps`).
+    Never enumerates installed user fonts, font face names, or font file paths.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        u32, gdi = _get_font_ct_dlls()
+        sc = getattr(_FONT_CT_TLS, "sc", None)
+        if sc is None:
+            en = wintypes.BOOL(0)
+            st = wintypes.UINT(0)
+            ct = wintypes.UINT(0)
+            ori = wintypes.UINT(0)
+            ncm = _NONCLIENTMETRICSW_CT()
+            ncm_sz = ctypes.sizeof(_NONCLIENTMETRICSW_CT)
+            ncm.cbSize = ncm_sz
+            sc = (
+                en,
+                ctypes.byref(en),
+                st,
+                ctypes.byref(st),
+                ct,
+                ctypes.byref(ct),
+                ori,
+                ctypes.byref(ori),
+                ncm,
+                ctypes.byref(ncm),
+                ncm_sz,
+            )
+            _FONT_CT_TLS.sc = sc
+        en, p_en, st, p_st, ct, p_ct, ori, p_ori, ncm, p_ncm, ncm_sz = sc
+
+        spi = u32.SystemParametersInfoW
+        en.value = 0
+        st.value = 0
+        ct.value = 0
+        ori.value = 0
+        spi(0x004A, 0, p_en, 0)  # SPI_GETFONTSMOOTHING
+        spi(0x200A, 0, p_st, 0)  # SPI_GETFONTSMOOTHINGTYPE (1=standard, 2=ClearType)
+        spi(0x200C, 0, p_ct, 0)  # SPI_GETFONTSMOOTHINGCONTRAST (1000..2200)
+        spi(0x2012, 0, p_ori, 0)  # SPI_GETFONTSMOOTHINGORIENTATION (0=BGR, 1=RGB)
+
+        smoothing_on = bool(en.value)
+        st_code = int(st.value)
+        if not smoothing_on:
+            smoothing_type = "none"
+        elif st_code == 2:
+            smoothing_type = "cleartype"
+        elif st_code == 1:
+            smoothing_type = "standard"
+        else:
+            smoothing_type = "unknown"
+
+        cleartype_on = bool(smoothing_on and smoothing_type == "cleartype")
+        contrast_val = int(ct.value) if int(ct.value) > 0 else 1200
+        ori_code = int(ori.value)
+        subpixel_ori = "rgb" if ori_code == 1 else ("bgr" if ori_code == 0 else "unknown")
+
+        dpi_x = 96
+        dpi_y = 96
+        hdc = u32.GetDC(None)
+        if hdc:
+            try:
+                dx = int(gdi.GetDeviceCaps(hdc, 88))  # LOGPIXELSX
+                dy = int(gdi.GetDeviceCaps(hdc, 90))  # LOGPIXELSY
+                if dx >= 72:
+                    dpi_x = dx
+                if dy >= 72:
+                    dpi_y = dy
+            finally:
+                u32.ReleaseDC(None, hdc)
+
+        dpi_scale_pct = int(round((dpi_x * 100.0) / 96.0))
+
+        ncm.cbSize = ncm_sz
+        msg_pt = 9.0
+        menu_pt = 9.0
+        cap_pt = 9.0
+        scroll_w = 17
+        cap_h = 22
+        if spi(0x0029, ncm_sz, p_ncm, 0):  # SPI_GETNONCLIENTMETRICS
+            denom = float(max(72, dpi_y))
+            if ncm.lfMessageFont.lfHeight != 0:
+                msg_pt = round(abs(int(ncm.lfMessageFont.lfHeight)) * 72.0 / denom, 1)
+            if ncm.lfMenuFont.lfHeight != 0:
+                menu_pt = round(abs(int(ncm.lfMenuFont.lfHeight)) * 72.0 / denom, 1)
+            if ncm.lfCaptionFont.lfHeight != 0:
+                cap_pt = round(abs(int(ncm.lfCaptionFont.lfHeight)) * 72.0 / denom, 1)
+            if ncm.iScrollWidth > 0:
+                scroll_w = int(ncm.iScrollWidth)
+            if ncm.iCaptionHeight > 0:
+                cap_h = int(ncm.iCaptionHeight)
+
+        if cleartype_on:
+            ocr_quality = "crisp_cleartype"
+        elif smoothing_on:
+            ocr_quality = "standard_grayscale"
+        else:
+            ocr_quality = "aliased_unsmoothed"
+
+        return {
+            "font_smoothing_enabled": smoothing_on,
+            "smoothing_type": smoothing_type,
+            "cleartype_enabled": cleartype_on,
+            "cleartype_contrast": contrast_val,
+            "subpixel_orientation": subpixel_ori,
+            "system_dpi_x": dpi_x,
+            "system_dpi_y": dpi_y,
+            "dpi_scale_percent": dpi_scale_pct,
+            "ui_message_font_size_pt": msg_pt,
+            "ui_menu_font_size_pt": menu_pt,
+            "ui_caption_font_size_pt": cap_pt,
+            "scrollbar_width_px": scroll_w,
+            "caption_height_px": cap_h,
+            "ocr_text_rendering_quality": ocr_quality,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_font_and_cleartype_settings failed: %s", exc)
+        return None

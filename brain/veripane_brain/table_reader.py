@@ -61,7 +61,7 @@ _CHROME_SKIP_LOW = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadTableSpec:
     source: str = "auto"  # "auto" | "uia" | "ocr"
     max_rows: int = 50
@@ -108,13 +108,8 @@ class ReadTableOutcome:
         }
 
 
-def parse_read_table_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTableSpec:
-    """Strictly validates a `read_table` action item before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_READ_TABLE_ALLOWED = frozenset(
+    (
         "kind",
         "source",
         "max_rows",
@@ -123,58 +118,77 @@ def parse_read_table_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTableSp
         "match_mode",
         "include_headers",
         "require_match",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
-
-    source = raw.get("source", "auto")
-    if not isinstance(source, str) or source not in _VALID_TABLE_SOURCES:
-        raise ValueError(f"Validation failed at '{prefix}.source': must be one of {sorted(_VALID_TABLE_SOURCES)}")
-
-    max_rows = raw.get("max_rows", 50)
-    if not isinstance(max_rows, int) or isinstance(max_rows, bool) or max_rows < 1 or max_rows > 200:
-        raise ValueError(f"Validation failed at '{prefix}.max_rows': integer in [1, 200] required")
-
-    tol = raw.get("row_tolerance_norm", 10)
-    if not isinstance(tol, int) or isinstance(tol, bool) or tol < 2 or tol > 50:
-        raise ValueError(f"Validation failed at '{prefix}.row_tolerance_norm': integer in [2, 50] required")
-
-    flt = raw.get("filter", "")
-    if not isinstance(flt, str):
-        raise ValueError(f"Validation failed at '{prefix}.filter': string required")
-
-    mm = raw.get("match_mode", "contains")
-    if not isinstance(mm, str) or mm not in _VALID_TABLE_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(_VALID_TABLE_MATCH_MODES)}"
-        )
-
-    inc_hdr = raw.get("include_headers", True)
-    if not isinstance(inc_hdr, bool):
-        raise ValueError(f"Validation failed at '{prefix}.include_headers': boolean required")
-
-    req_match = raw.get("require_match", False)
-    if not isinstance(req_match, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_match': boolean required")
-
-    compiled: re.Pattern[str] | None = None
-    if flt and mm == "regex":
-        try:
-            compiled = re.compile(flt, re.IGNORECASE)
-        except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.filter': invalid regex ({exc})") from exc
-
-    return ReadTableSpec(
-        source=source,
-        max_rows=int(max_rows),
-        row_tolerance_norm=int(tol),
-        filter=flt,
-        match_mode=mm,
-        include_headers=inc_hdr,
-        require_match=req_match,
-        compiled_regex=compiled,
     )
+)
+
+
+def parse_read_table_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTableSpec:
+    """Strictly validates a `read_table` action item before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _READ_TABLE_ALLOWED):
+        extra = sorted(raw.keys() - _READ_TABLE_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    if len(raw) <= 1:
+        return ReadTableSpec()
+
+    source = "auto"
+    if "source" in raw:
+        source = raw["source"]
+        if (type(source) is not str and not isinstance(source, str)) or source not in _VALID_TABLE_SOURCES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].source': must be one of {sorted(_VALID_TABLE_SOURCES)}"
+            )
+
+    max_rows = 50
+    if "max_rows" in raw:
+        mr = raw["max_rows"]
+        if (type(mr) is not int and (isinstance(mr, bool) or not isinstance(mr, int))) or mr < 1 or mr > 200:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_rows': integer in [1, 200] required")
+        max_rows = mr if type(mr) is int else int(mr)
+
+    tol = 10
+    if "row_tolerance_norm" in raw:
+        tv = raw["row_tolerance_norm"]
+        if (type(tv) is not int and (isinstance(tv, bool) or not isinstance(tv, int))) or tv < 2 or tv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].row_tolerance_norm': integer in [2, 50] required")
+        tol = tv if type(tv) is int else int(tv)
+
+    flt = ""
+    if "filter" in raw:
+        flt = raw["filter"]
+        if type(flt) is not str and not isinstance(flt, str):
+            raise ValueError(f"Validation failed at 'actions[{index}].filter': string required")
+
+    mm = "contains"
+    compiled: re.Pattern[str] | None = None
+    if "match_mode" in raw:
+        mm = raw["match_mode"]
+        if (type(mm) is not str and not isinstance(mm, str)) or mm not in _VALID_TABLE_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(_VALID_TABLE_MATCH_MODES)}"
+            )
+        if flt and mm == "regex":
+            try:
+                compiled = re.compile(flt, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at 'actions[{index}].filter': invalid regex ({exc})") from exc
+
+    inc_hdr = True
+    if "include_headers" in raw:
+        inc_hdr = raw["include_headers"]
+        if type(inc_hdr) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_headers': boolean required")
+
+    req_match = False
+    if "require_match" in raw:
+        req_match = raw["require_match"]
+        if type(req_match) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_match': boolean required")
+
+    return ReadTableSpec(source, max_rows, tol, flt, mm, inc_hdr, req_match, compiled)
 
 
 def _cell_text(el: UiaElementInfo) -> str:

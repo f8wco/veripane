@@ -76,7 +76,7 @@ def contains_sensitive_secret(text: str) -> str:
     return ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ClipboardOpsSpec:
     op: str  # "read" | "write" | "clear" | "copy_selection"
     text: str = ""
@@ -117,53 +117,60 @@ class ClipboardOpsOutcome:
         }
 
 
+_CLIPBOARD_OPS_ALLOWED = frozenset(("kind", "op", "text", "max_chars", "timeout_ms", "restore_clipboard"))
+
+
 def parse_clipboard_ops_spec(raw: dict[str, Any], *, index: int = 0) -> ClipboardOpsSpec:
     """Strictly validates a `clipboard_ops` action item before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "op", "text", "max_chars", "timeout_ms", "restore_clipboard"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _CLIPBOARD_OPS_ALLOWED):
+        extra = sorted(raw.keys() - _CLIPBOARD_OPS_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     op = raw.get("op")
-    if not isinstance(op, str) or op not in _VALID_CLIPBOARD_OPS:
+    if (type(op) is not str and not isinstance(op, str)) or op not in _VALID_CLIPBOARD_OPS:
         raise ValueError(
-            f"Validation failed at '{prefix}.op': must be one of {sorted(_VALID_CLIPBOARD_OPS)}"
+            f"Validation failed at 'actions[{index}].op': must be one of {sorted(_VALID_CLIPBOARD_OPS)}"
         )
 
-    text_raw = raw.get("text")
     text = ""
     if op == "write":
-        if not isinstance(text_raw, str):
-            raise ValueError(f"Validation failed at '{prefix}.text': string required when op='write'")
+        text_raw = raw.get("text")
+        if type(text_raw) is not str and not isinstance(text_raw, str):
+            raise ValueError(f"Validation failed at 'actions[{index}].text': string required when op='write'")
         if len(text_raw) > 200_000:
-            raise ValueError(f"Validation failed at '{prefix}.text': exceeds max length 200000 chars")
+            raise ValueError(f"Validation failed at 'actions[{index}].text': exceeds max length 200000 chars")
         text = text_raw
-    elif text_raw is not None:
-        raise ValueError(f"Validation failed at '{prefix}.text': only valid when op='write'")
+        if len(raw) == 3 and "kind" in raw:
+            return ClipboardOpsSpec(op, text)
+    elif "text" in raw and raw["text"] is not None:
+        raise ValueError(f"Validation failed at 'actions[{index}].text': only valid when op='write'")
+    elif len(raw) == 2 and "kind" in raw:
+        return ClipboardOpsSpec(op)
 
-    max_chars = raw.get("max_chars", 8000)
-    if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 1 or max_chars > 65536:
-        raise ValueError(f"Validation failed at '{prefix}.max_chars': integer in [1, 65536] required")
+    max_chars = 8000
+    if "max_chars" in raw:
+        mc = raw["max_chars"]
+        if (type(mc) is not int and (isinstance(mc, bool) or not isinstance(mc, int))) or mc < 1 or mc > 65536:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_chars': integer in [1, 65536] required")
+        max_chars = mc if type(mc) is int else int(mc)
 
-    timeout_ms = raw.get("timeout_ms", 600)
-    if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or timeout_ms < 50 or timeout_ms > 5000:
-        raise ValueError(f"Validation failed at '{prefix}.timeout_ms': integer in [50, 5000] required")
+    timeout_ms = 600
+    if "timeout_ms" in raw:
+        tm = raw["timeout_ms"]
+        if (type(tm) is not int and (isinstance(tm, bool) or not isinstance(tm, int))) or tm < 50 or tm > 5000:
+            raise ValueError(f"Validation failed at 'actions[{index}].timeout_ms': integer in [50, 5000] required")
+        timeout_ms = tm if type(tm) is int else int(tm)
 
-    restore_clip = raw.get("restore_clipboard", False)
-    if not isinstance(restore_clip, bool):
-        raise ValueError(f"Validation failed at '{prefix}.restore_clipboard': boolean required")
+    restore_clip = False
+    if "restore_clipboard" in raw:
+        restore_clip = raw["restore_clipboard"]
+        if type(restore_clip) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].restore_clipboard': boolean required")
 
-    return ClipboardOpsSpec(
-        op=op,
-        text=text,
-        max_chars=int(max_chars),
-        timeout_ms=int(timeout_ms),
-        restore_clipboard=restore_clip,
-    )
+    return ClipboardOpsSpec(op, text, max_chars, timeout_ms, restore_clip)
 
 
 def _default_read_clipboard() -> str:
