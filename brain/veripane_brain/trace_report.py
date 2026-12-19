@@ -98,6 +98,7 @@ _STEP_DURATION_KEYS = (
     "remote_access_smb_posture_result",
     "smartscreen_exploit_posture_result",
     "sign_in_lock_policy_result",
+    "automation_readiness_digest_result",
     "form_result",
     "window_list_result",
     "monitors_result",

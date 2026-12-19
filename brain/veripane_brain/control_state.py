@@ -24713,6 +24713,373 @@ async def execute_read_windows_sign_in_and_lock_policy_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 95th Zero-Coordinate Semantic Primitive (v1.0.0 Flagship): `read_windows_automation_readiness_digest`
+# ---------------------------------------------------------------------------
+
+_READ_AUTOMATION_READINESS_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_interactive_ready",
+        "expect_unattended_ready",
+        "expect_dpi_safe",
+        "expect_dwm_capture_ready",
+        "expect_no_imminent_reboot",
+        "expect_min_readiness_score",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsAutomationReadinessDigestSpec:
+    expect_interactive_ready: bool | None = None
+    expect_unattended_ready: bool | None = None
+    expect_dpi_safe: bool | None = None
+    expect_dwm_capture_ready: bool | None = None
+    expect_no_imminent_reboot: bool | None = None
+    expect_min_readiness_score: int | None = None
+
+
+_RARD_NEW = object.__new__
+_RARD_S0 = ReadWindowsAutomationReadinessDigestSpec.expect_interactive_ready.__set__
+_RARD_S1 = ReadWindowsAutomationReadinessDigestSpec.expect_unattended_ready.__set__
+_RARD_S2 = ReadWindowsAutomationReadinessDigestSpec.expect_dpi_safe.__set__
+_RARD_S3 = ReadWindowsAutomationReadinessDigestSpec.expect_dwm_capture_ready.__set__
+_RARD_S4 = ReadWindowsAutomationReadinessDigestSpec.expect_no_imminent_reboot.__set__
+_RARD_S5 = ReadWindowsAutomationReadinessDigestSpec.expect_min_readiness_score.__set__
+
+
+def _new_read_windows_automation_readiness_digest_spec(
+    expect_interactive_ready: bool | None = None,
+    expect_unattended_ready: bool | None = None,
+    expect_dpi_safe: bool | None = None,
+    expect_dwm_capture_ready: bool | None = None,
+    expect_no_imminent_reboot: bool | None = None,
+    expect_min_readiness_score: int | None = None,
+    _new: Any = _RARD_NEW,
+    _cls: Any = ReadWindowsAutomationReadinessDigestSpec,
+    _s0: Any = _RARD_S0,
+    _s1: Any = _RARD_S1,
+    _s2: Any = _RARD_S2,
+    _s3: Any = _RARD_S3,
+    _s4: Any = _RARD_S4,
+    _s5: Any = _RARD_S5,
+) -> ReadWindowsAutomationReadinessDigestSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_interactive_ready)
+    _s1(obj, expect_unattended_ready)
+    _s2(obj, expect_dpi_safe)
+    _s3(obj, expect_dwm_capture_ready)
+    _s4(obj, expect_no_imminent_reboot)
+    _s5(obj, expect_min_readiness_score)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsAutomationReadinessDigestOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | denied | unavailable | blocked_by_emergency_stop
+    interactive_automation_ready: bool = False
+    unattended_automation_ready: bool = False
+    readiness_score: int = 0
+    blocking_reasons: list[str] = field(default_factory=list)
+    advisory_warnings: list[str] = field(default_factory=list)
+    interactive_desktop_ready: bool = False
+    session_protocol_type: str = "unknown"
+    session_locked: bool | None = None
+    dpi_coordinate_mapping_safe: bool = False
+    is_per_monitor_v2: bool = False
+    primary_scale_percent: int = 100
+    monitor_count: int = 0
+    dwm_capture_ready: bool = False
+    display_refresh_hz: float = 0.0
+    unattended_lock_policy_safe: bool = False
+    safe_from_imminent_update_reboot: bool = False
+    reboot_pending: bool = False
+    smart_app_control_mode: str = "unknown"
+    dep_enabled: bool = False
+    lsa_protection_run_as_ppl: bool = False
+    exploit_and_smartscreen_baseline_ok: bool = False
+    memory_load_percent: float = 0.0
+    memory_available_gb: float = 0.0
+    system_pressure_level: str = "unknown"
+    redacted: bool = False
+    error_code: str = ""
+    tier: int | None = None
+    rule_id: str | None = None
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: UiaTreeSnapshot | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "interactive_automation_ready": self.interactive_automation_ready,
+            "unattended_automation_ready": self.unattended_automation_ready,
+            "readiness_score": self.readiness_score,
+            "blocking_reasons": list(self.blocking_reasons),
+            "advisory_warnings": list(self.advisory_warnings),
+            "interactive_desktop_ready": self.interactive_desktop_ready,
+            "session_protocol_type": self.session_protocol_type,
+            "session_locked": self.session_locked,
+            "dpi_coordinate_mapping_safe": self.dpi_coordinate_mapping_safe,
+            "is_per_monitor_v2": self.is_per_monitor_v2,
+            "primary_scale_percent": self.primary_scale_percent,
+            "monitor_count": self.monitor_count,
+            "dwm_capture_ready": self.dwm_capture_ready,
+            "display_refresh_hz": self.display_refresh_hz,
+            "unattended_lock_policy_safe": self.unattended_lock_policy_safe,
+            "safe_from_imminent_update_reboot": self.safe_from_imminent_update_reboot,
+            "reboot_pending": self.reboot_pending,
+            "smart_app_control_mode": self.smart_app_control_mode,
+            "dep_enabled": self.dep_enabled,
+            "lsa_protection_run_as_ppl": self.lsa_protection_run_as_ppl,
+            "exploit_and_smartscreen_baseline_ok": self.exploit_and_smartscreen_baseline_ok,
+            "memory_load_percent": self.memory_load_percent,
+            "memory_available_gb": self.memory_available_gb,
+            "system_pressure_level": self.system_pressure_level,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_automation_readiness_digest_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsAutomationReadinessDigestSpec:
+    """Validates a `kind: 'read_windows_automation_readiness_digest'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_automation_readiness_digest action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_automation_readiness_digest"
+        and kind_v.strip().lower() != "read_windows_automation_readiness_digest"
+    ):
+        raise ValueError("action kind must be 'read_windows_automation_readiness_digest'")
+    if len(raw) == 1:
+        return _new_read_windows_automation_readiness_digest_spec()
+    if not (raw.keys() <= _READ_AUTOMATION_READINESS_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_AUTOMATION_READINESS_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_automation_readiness_digest has unsupported fields: {', '.join(unknown)}"
+        )
+
+    bvals: list[bool | None] = []
+    for fname in (
+        "expect_interactive_ready",
+        "expect_unattended_ready",
+        "expect_dpi_safe",
+        "expect_dwm_capture_ready",
+        "expect_no_imminent_reboot",
+    ):
+        v = raw.get(fname)
+        if v is not None and type(v) is not bool:
+            raise ValueError(f"read_windows_automation_readiness_digest.{fname} must be a boolean")
+        bvals.append(v)
+
+    min_score_raw = raw.get("expect_min_readiness_score")
+    min_score: int | None = None
+    if min_score_raw is not None:
+        if type(min_score_raw) is bool or not isinstance(min_score_raw, int) or not (0 <= min_score_raw <= 100):
+            raise ValueError(
+                "read_windows_automation_readiness_digest.expect_min_readiness_score must be an int in [0, 100]"
+            )
+        min_score = int(min_score_raw)
+
+    return _new_read_windows_automation_readiness_digest_spec(*bvals, min_score)
+
+
+def _default_native_windows_automation_readiness_digest() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_automation_readiness_digest
+
+        return read_win32_windows_automation_readiness_digest()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_automation_readiness_digest(
+    spec: ReadWindowsAutomationReadinessDigestSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_readiness_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsAutomationReadinessDigestOutcome:
+    """Single-call < 2ms Go/No-Go Windows automation preflight scorecard (zero screenshots, zero elevation, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsAutomationReadinessDigestOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_automation_readiness_digest: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsAutomationReadinessDigestOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_automation_readiness_digest blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_readiness_fn
+        if native_readiness_fn is not None
+        else _default_native_windows_automation_readiness_digest
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsAutomationReadinessDigestOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="automation_readiness_digest_unavailable",
+            reason=(
+                f"read_windows_automation_readiness_digest: Windows automation readiness digest unavailable "
+                f"({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    blockers = [str(x) for x in (raw.get("blocking_reasons") or [])]
+    warnings = [str(x) for x in (raw.get("advisory_warnings") or [])]
+    inter_ready = bool(raw.get("interactive_automation_ready", len(blockers) == 0))
+    unatt_lock = bool(raw.get("unattended_lock_policy_safe", True))
+    safe_wu = bool(raw.get("safe_from_imminent_update_reboot", True))
+    unatt_ready = bool(raw.get("unattended_automation_ready", inter_ready and unatt_lock and safe_wu))
+    score = max(0, min(100, int(raw.get("readiness_score") if raw.get("readiness_score") is not None else 0)))
+    inter_desk = bool(raw.get("interactive_desktop_ready", False))
+    proto = str(raw.get("session_protocol_type") or "unknown").strip().lower()
+    sess_locked = raw.get("session_locked")
+    dpi_safe = bool(raw.get("dpi_coordinate_mapping_safe", False))
+    pmv2 = bool(raw.get("is_per_monitor_v2", False))
+    scale_pct = max(50, int(raw.get("primary_scale_percent") or 100))
+    mon_cnt = max(0, int(raw.get("monitor_count") or 0))
+    dwm_ready = bool(raw.get("dwm_capture_ready", False))
+    refresh_hz = round(float(raw.get("display_refresh_hz") or 0.0), 2)
+    reb_pend = bool(raw.get("reboot_pending", False))
+    sac_mode = str(raw.get("smart_app_control_mode") or "unknown").strip().lower()
+    dep_en = bool(raw.get("dep_enabled", False))
+    lsa_ppl = bool(raw.get("lsa_protection_run_as_ppl", False))
+    ss_base = bool(raw.get("exploit_and_smartscreen_baseline_ok", False))
+    mem_pct = round(float(raw.get("memory_load_percent") or 0.0), 1)
+    mem_gb = round(float(raw.get("memory_available_gb") or 0.0), 2)
+    pressure = str(raw.get("system_pressure_level") or "unknown").strip().lower()
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "interactive_automation_ready": inter_ready,
+        "unattended_automation_ready": unatt_ready,
+        "readiness_score": score,
+        "blocking_reasons": blockers,
+        "advisory_warnings": warnings,
+        "interactive_desktop_ready": inter_desk,
+        "session_protocol_type": proto,
+        "session_locked": sess_locked,
+        "dpi_coordinate_mapping_safe": dpi_safe,
+        "is_per_monitor_v2": pmv2,
+        "primary_scale_percent": scale_pct,
+        "monitor_count": mon_cnt,
+        "dwm_capture_ready": dwm_ready,
+        "display_refresh_hz": refresh_hz,
+        "unattended_lock_policy_safe": unatt_lock,
+        "safe_from_imminent_update_reboot": safe_wu,
+        "reboot_pending": reb_pend,
+        "smart_app_control_mode": sac_mode,
+        "dep_enabled": dep_en,
+        "lsa_protection_run_as_ppl": lsa_ppl,
+        "exploit_and_smartscreen_baseline_ok": ss_base,
+        "memory_load_percent": mem_pct,
+        "memory_available_gb": mem_gb,
+        "system_pressure_level": pressure,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_interactive_ready, inter_ready, "interactive_automation_ready", "interactive_automation_not_ready"),
+        (spec.expect_unattended_ready, unatt_ready, "unattended_automation_ready", "unattended_automation_not_ready"),
+        (spec.expect_dpi_safe, dpi_safe, "dpi_coordinate_mapping_safe", "dpi_mapping_not_safe"),
+        (spec.expect_dwm_capture_ready, dwm_ready, "dwm_capture_ready", "dwm_capture_not_ready"),
+        (
+            spec.expect_no_imminent_reboot,
+            safe_wu,
+            "safe_from_imminent_update_reboot",
+            "imminent_update_reboot_risk",
+        ),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsAutomationReadinessDigestOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=(
+                    f"read_windows_automation_readiness_digest expected {fname}={exp_v}, "
+                    f"got {got_v} (score={score}, blockers={blockers}) ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_min_readiness_score is not None and score < spec.expect_min_readiness_score:
+        return ReadWindowsAutomationReadinessDigestOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="readiness_score_below_minimum",
+            reason=(
+                f"read_windows_automation_readiness_digest expected readiness_score>={spec.expect_min_readiness_score}, "
+                f"got {score} (blockers={blockers}, warnings={warnings}) ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadWindowsAutomationReadinessDigestOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_automation_readiness_digest: score={score}/100, interactive={inter_ready}, "
+            f"unattended={unatt_ready}, sac={sac_mode}, mem={mem_pct}%({mem_gb}GB free) in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+
 
 
 
