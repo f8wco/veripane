@@ -11256,3 +11256,319 @@ async def execute_read_display_hdr_and_nightlight(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 64th Zero-Coordinate Semantic Primitive: `kind: "read_windows_services"`
+# ---------------------------------------------------------------------------
+
+_CURATED_WINDOWS_SERVICE_NAMES: dict[str, str] = {
+    "spooler": "Spooler",
+    "audiosrv": "Audiosrv",
+    "audioendpointbuilder": "AudioEndpointBuilder",
+    "themes": "Themes",
+    "wsearch": "WSearch",
+    "windefend": "WinDefend",
+    "mpssvc": "mpssvc",
+    "nlasvc": "NlaSvc",
+    "dnscache": "Dnscache",
+    "dhcp": "Dhcp",
+    "lanmanworkstation": "LanmanWorkstation",
+    "bits": "BITS",
+    "wuauserv": "wuauserv",
+    "termservice": "TermService",
+}
+
+
+@dataclass(frozen=True)
+class ReadWindowsServicesSpec:
+    """Zero-screenshot, zero-PII curated 14-service Windows core desktop services sentinel."""
+
+    services: tuple[str, ...] = ()
+    expect_running: tuple[str, ...] = ()
+    expect_stopped: tuple[str, ...] = ()
+    expect_audio_ready: bool | None = None
+    expect_print_spooler_running: bool | None = None
+    expect_firewall_running: bool | None = None
+
+
+@dataclass
+class ReadWindowsServicesOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    checked_count: int = 0
+    running_count: int = 0
+    stopped_count: int = 0
+    audio_ready: bool = False
+    print_spooler_running: bool = False
+    windows_search_running: bool = False
+    firewall_running: bool = False
+    defender_running: bool = False
+    windows_update_running: bool = False
+    services: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "checked_count": self.checked_count,
+            "running_count": self.running_count,
+            "stopped_count": self.stopped_count,
+            "audio_ready": self.audio_ready,
+            "print_spooler_running": self.print_spooler_running,
+            "windows_search_running": self.windows_search_running,
+            "firewall_running": self.firewall_running,
+            "defender_running": self.defender_running,
+            "windows_update_running": self.windows_update_running,
+            "services": self.services,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_WINDOWS_SERVICES_ALLOWED = frozenset(
+    {
+        "kind",
+        "services",
+        "expect_running",
+        "expect_stopped",
+        "expect_audio_ready",
+        "expect_print_spooler_running",
+        "expect_firewall_running",
+    }
+)
+
+
+def _parse_curated_service_list(raw_val: Any, *, field_path: str) -> tuple[str, ...]:
+    if raw_val is None:
+        return ()
+    if not isinstance(raw_val, list) or len(raw_val) > 14:
+        raise ValueError(f"Validation failed at '{field_path}': list of up to 14 curated service names required")
+    out: list[str] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw_val):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"Validation failed at '{field_path}[{i}]': non-empty string required")
+        canon = _CURATED_WINDOWS_SERVICE_NAMES.get(item.strip().lower())
+        if canon is None:
+            raise ValueError(
+                f"Validation failed at '{field_path}[{i}]': service '{item}' is not in the curated 14-service Windows core whitelist"
+            )
+        if canon not in seen:
+            seen.add(canon)
+            out.append(canon)
+    return tuple(out)
+
+
+def parse_read_windows_services_spec(
+    raw: dict[str, Any], *, index: int = 0
+) -> ReadWindowsServicesSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if raw.get("kind") != "read_windows_services":
+        raise ValueError(
+            f"Validation failed at '{prefix}.kind': expected 'read_windows_services'"
+        )
+    extra = sorted(set(raw.keys()) - _READ_WINDOWS_SERVICES_ALLOWED)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    svcs = _parse_curated_service_list(raw.get("services"), field_path=f"{prefix}.services")
+    exp_run = _parse_curated_service_list(raw.get("expect_running"), field_path=f"{prefix}.expect_running")
+    exp_stp = _parse_curated_service_list(raw.get("expect_stopped"), field_path=f"{prefix}.expect_stopped")
+
+    overlap = set(exp_run) & set(exp_stp)
+    if overlap:
+        raise ValueError(
+            f"Validation failed at '{prefix}': service '{sorted(overlap)[0]}' cannot be in both expect_running and expect_stopped"
+        )
+
+    opt_bools: dict[str, bool | None] = {}
+    for bk in ("expect_audio_ready", "expect_print_spooler_running", "expect_firewall_running"):
+        bv = raw.get(bk)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
+        opt_bools[bk] = bv
+
+    return ReadWindowsServicesSpec(
+        services=svcs,
+        expect_running=exp_run,
+        expect_stopped=exp_stp,
+        expect_audio_ready=opt_bools["expect_audio_ready"],
+        expect_print_spooler_running=opt_bools["expect_print_spooler_running"],
+        expect_firewall_running=opt_bools["expect_firewall_running"],
+    )
+
+
+def _default_native_windows_services(*, services: tuple[str, ...] | None = None) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_services
+
+        return read_win32_windows_services(services=services)
+    except Exception:
+        return None
+
+
+async def execute_read_windows_services(
+    spec: ReadWindowsServicesSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_services_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> ReadWindowsServicesOutcome:
+    """Zero-screenshot, zero-PII curated Windows core desktop services sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsServicesOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_services: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsServicesOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_windows_services blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    req_set: list[str] | None = None
+    if spec.services:
+        merged: list[str] = list(spec.services)
+        for extra_s in (*spec.expect_running, *spec.expect_stopped):
+            if extra_s not in merged:
+                merged.append(extra_s)
+        if spec.expect_audio_ready is not None:
+            for a_s in ("Audiosrv", "AudioEndpointBuilder"):
+                if a_s not in merged:
+                    merged.append(a_s)
+        if spec.expect_print_spooler_running is not None and "Spooler" not in merged:
+            merged.append("Spooler")
+        if spec.expect_firewall_running is not None and "mpssvc" not in merged:
+            merged.append("mpssvc")
+        req_set = merged
+
+    reader = native_services_fn if native_services_fn is not None else _default_native_windows_services
+    raw = await asyncio.to_thread(reader, services=tuple(req_set) if req_set else None)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsServicesOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="windows_services_unavailable",
+            reason=f"read_windows_services: Windows SCM API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    entries = list(raw.get("services") or [])
+    by_name = {str(e.get("name", "")): str(e.get("state", "unknown")) for e in entries if isinstance(e, dict)}
+    chk_cnt = int(raw.get("checked_count", len(entries)))
+    run_cnt = int(raw.get("running_count", sum(1 for e in entries if isinstance(e, dict) and e.get("is_running"))))
+    stp_cnt = int(raw.get("stopped_count", sum(1 for e in entries if isinstance(e, dict) and e.get("is_stopped"))))
+    aud_ok = bool(raw.get("audio_ready", by_name.get("Audiosrv") == "running" and by_name.get("AudioEndpointBuilder") == "running"))
+    spl_ok = bool(raw.get("print_spooler_running", by_name.get("Spooler") == "running"))
+    ws_ok = bool(raw.get("windows_search_running", by_name.get("WSearch") == "running"))
+    fw_ok = bool(raw.get("firewall_running", by_name.get("mpssvc") == "running"))
+    def_ok = bool(raw.get("defender_running", by_name.get("WinDefend") == "running"))
+    wu_ok = bool(raw.get("windows_update_running", by_name.get("wuauserv") == "running"))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "checked_count": chk_cnt,
+        "running_count": run_cnt,
+        "stopped_count": stp_cnt,
+        "audio_ready": aud_ok,
+        "print_spooler_running": spl_ok,
+        "windows_search_running": ws_ok,
+        "firewall_running": fw_ok,
+        "defender_running": def_ok,
+        "windows_update_running": wu_ok,
+        "services": entries,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for req_s in spec.expect_running:
+        got = by_name.get(req_s, "unknown")
+        if got != "running":
+            return ReadWindowsServicesOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="windows_service_not_running",
+                reason=f"read_windows_services expected '{req_s}' running, got '{got}' ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    for req_s in spec.expect_stopped:
+        got = by_name.get(req_s, "unknown")
+        if got not in ("stopped", "not_installed"):
+            return ReadWindowsServicesOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="windows_service_not_stopped",
+                reason=f"read_windows_services expected '{req_s}' stopped, got '{got}' ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_audio_ready, aud_ok, "audio_ready", "windows_services_audio_mismatch"),
+        (spec.expect_print_spooler_running, spl_ok, "print_spooler_running", "windows_services_spooler_mismatch"),
+        (spec.expect_firewall_running, fw_ok, "firewall_running", "windows_services_firewall_mismatch"),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsServicesOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=f"read_windows_services expected {fname}={exp_v}, got {got_v} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    return ReadWindowsServicesOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_services: {run_cnt}/{chk_cnt} running "
+            f"(audio={aud_ok}, spooler={spl_ok}, firewall={fw_ok}, defender={def_ok}) in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

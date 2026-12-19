@@ -121,6 +121,7 @@ from veripane_brain.control_state import (
     ReadVirtualDesktopSpec,
     ReadWindowStateSpec,
     ReadWindowZOrderSpec,
+    ReadWindowsServicesSpec,
     execute_read_accessibility_settings,
     execute_read_active_dialog,
     execute_read_active_menu,
@@ -154,6 +155,7 @@ from veripane_brain.control_state import (
     execute_read_virtual_desktop,
     execute_read_window_state,
     execute_read_window_zorder,
+    execute_read_windows_services,
     parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
@@ -187,6 +189,7 @@ from veripane_brain.control_state import (
     parse_read_virtual_desktop_spec,
     parse_read_window_state_spec,
     parse_read_window_zorder_spec,
+    parse_read_windows_services_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -331,6 +334,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_printer_status": parse_read_printer_status_spec,
     "read_accessibility_settings": parse_read_accessibility_settings_spec,
     "read_display_hdr_and_nightlight": parse_read_display_hdr_and_nightlight_spec,
+    "read_windows_services": parse_read_windows_services_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -389,6 +393,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadPrinterStatusSpec,
     ReadAccessibilitySettingsSpec,
     ReadDisplayHdrAndNightlightSpec,
+    ReadWindowsServicesSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -433,6 +438,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadPrinterStatusSpec,
     ReadAccessibilitySettingsSpec,
     ReadDisplayHdrAndNightlightSpec,
+    ReadWindowsServicesSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -1581,6 +1587,25 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_night_light_active": {"type": "boolean", "description": "Optional assertion on whether Windows Night Light blue-light filter is currently active."},
                 "expect_color_shift_active": {"type": "boolean", "description": "Optional assertion on whether HDR or Night Light color shift is active."},
                 "expect_min_bits_per_channel": {"type": "integer", "minimum": 6, "maximum": 16, "description": "Optional minimum bits-per-color-channel assertion (e.g. 8 or 10)."},
+            },
+        },
+        {
+            "title": "ReadWindowsServicesAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_windows_services"},
+                "services": {
+                    "type": "array",
+                    "maxItems": 14,
+                    "items": {"type": "string"},
+                    "description": "Optional subset of curated Windows core desktop services (Spooler, Audiosrv, AudioEndpointBuilder, Themes, WSearch, WinDefend, mpssvc, NlaSvc, Dnscache, Dhcp, LanmanWorkstation, BITS, wuauserv, TermService). Zero third-party/path/account PII.",
+                },
+                "expect_running": {"type": "array", "maxItems": 14, "items": {"type": "string"}, "description": "Optional curated service names that must be running."},
+                "expect_stopped": {"type": "array", "maxItems": 14, "items": {"type": "string"}, "description": "Optional curated service names that must be stopped or not installed."},
+                "expect_audio_ready": {"type": "boolean", "description": "Optional assertion that Windows Audio & AudioEndpointBuilder are running."},
+                "expect_print_spooler_running": {"type": "boolean", "description": "Optional assertion on Print Spooler running state."},
+                "expect_firewall_running": {"type": "boolean", "description": "Optional assertion on Windows Defender Firewall (mpssvc) running state."},
             },
         },
     ]
@@ -5945,6 +5970,54 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
+            if isinstance(act, ReadWindowsServicesSpec):
+                dispatched_count += 1
+                svc_out = await execute_read_windows_services(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_svc: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": svc_out.ok,
+                    "executed": svc_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": svc_out.blocked_by_emergency_stop,
+                    "tier": svc_out.tier,
+                    "rule_id": svc_out.rule_id,
+                    "message": svc_out.reason,
+                    "windows_services_result": svc_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_windows_services_{svc_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_svc)
+                if not svc_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper" if svc_out.status == "denied" else "read_windows_services"
+                    )
+                    failed_tier = svc_out.tier
+                    failed_rule_id = svc_out.rule_id
+                    top_status = svc_out.status
+                    top_error_code = svc_out.error_code
+                    top_reason = svc_out.reason
+                    if svc_out.blocked_by_emergency_stop or svc_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
             if isinstance(act, FillFormSpec):
                 dispatched_count += 1
 
@@ -8039,8 +8112,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 63 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 64 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

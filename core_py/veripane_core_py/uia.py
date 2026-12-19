@@ -5106,19 +5106,20 @@ class _GUITHREADINFO_KBD(ctypes.Structure):
     ]
 
 
-def read_win32_keyboard_state(hwnd: int = 0) -> dict[str, Any] | None:
-    """Sub-millisecond pure-`ctypes` keyboard layout, lock-key, modifier, and IME state reader.
+_KBD_DLL_LOCK = threading.Lock()
+_KBD_DLLS: tuple[Any, Any, Any] | None = None
+_KBD_TLS = threading.local()
 
-    Uses Microsoft-signed `user32.dll`, `kernel32.dll`, and `imm32.dll` (`GetKeyState`,
-    `GetAsyncKeyState`, `GetKeyboardLayout`, `LCIDToLocaleName`, `ImmGetDefaultIMEWnd` +
-    `SendMessageTimeoutW`) with zero screenshots, zero keystrokes, and zero cursor movement.
-    """
-    if not IS_WINDOWS or user32 is None:
-        return None
-    try:
+
+def _get_kbd_dlls() -> tuple[Any, Any, Any]:
+    global _KBD_DLLS
+    if _KBD_DLLS is not None:
+        return _KBD_DLLS
+    with _KBD_DLL_LOCK:
+        if _KBD_DLLS is not None:
+            return _KBD_DLLS
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-
         u32.GetForegroundWindow.restype = wintypes.HWND
         u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         u32.GetWindowThreadProcessId.restype = wintypes.DWORD
@@ -5140,24 +5141,66 @@ def read_win32_keyboard_state(hwnd: int = 0) -> dict[str, Any] | None:
             ctypes.POINTER(ctypes.c_size_t),
         ]
         u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
-
         k32.LCIDToLocaleName.argtypes = [wintypes.LCID, wintypes.LPWSTR, ctypes.c_int, wintypes.DWORD]
         k32.LCIDToLocaleName.restype = ctypes.c_int
         k32.GetLocaleInfoEx.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.LPWSTR, ctypes.c_int]
         k32.GetLocaleInfoEx.restype = ctypes.c_int
+        imm32: Any = None
+        try:
+            imm32 = ctypes.WinDLL("imm32", use_last_error=True)
+            imm32.ImmGetDefaultIMEWnd.argtypes = [wintypes.HWND]
+            imm32.ImmGetDefaultIMEWnd.restype = wintypes.HWND
+        except Exception:
+            imm32 = None
+        _KBD_DLLS = (u32, k32, imm32)
+        return _KBD_DLLS
+
+
+def _get_kbd_tls() -> tuple[Any, Any, Any, Any, Any, Any, Any, Any, Any, Any]:
+    buf = getattr(_KBD_TLS, "buf", None)
+    if buf is not None:
+        return buf
+    pid_out = wintypes.DWORD(0)
+    p_pid = ctypes.byref(pid_out)
+    gti = _GUITHREADINFO_KBD()
+    gti.cbSize = ctypes.sizeof(_GUITHREADINFO_KBD)
+    p_gti = ctypes.byref(gti)
+    loc_buf = ctypes.create_unicode_buffer(85)
+    lang_buf = ctypes.create_unicode_buffer(128)
+    res_open = ctypes.c_size_t(0)
+    p_open = ctypes.byref(res_open)
+    res_conv = ctypes.c_size_t(0)
+    p_conv = ctypes.byref(res_conv)
+    buf = (pid_out, p_pid, gti, p_gti, loc_buf, lang_buf, res_open, p_open, res_conv, p_conv)
+    _KBD_TLS.buf = buf
+    return buf
+
+
+def read_win32_keyboard_state(hwnd: int = 0) -> dict[str, Any] | None:
+    """Sub-millisecond pure-`ctypes` keyboard layout, lock-key, modifier, and IME state reader.
+
+    Uses pre-bound Microsoft-signed `user32.dll`, `kernel32.dll`, and `imm32.dll` (`GetKeyState`,
+    `GetAsyncKeyState`, `GetKeyboardLayout`, `LCIDToLocaleName`, `ImmGetDefaultIMEWnd` +
+    `SendMessageTimeoutW`) with TLS scratch buffers, zero screenshots, zero keystrokes, and zero
+    cursor movement.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+    try:
+        u32, k32, imm32 = _get_kbd_dlls()
+        pid_out, p_pid, gti, p_gti, loc_buf, lang_buf, res_open, p_open, res_conv, p_conv = _get_kbd_tls()
 
         fg_h = int(hwnd or 0)
         if not fg_h:
             fg_h = int(u32.GetForegroundWindow() or 0)
 
-        pid_out = wintypes.DWORD(0)
-        fg_tid = int(u32.GetWindowThreadProcessId(wintypes.HWND(fg_h), ctypes.byref(pid_out)) or 0) if fg_h else 0
+        pid_out.value = 0
+        fg_tid = int(u32.GetWindowThreadProcessId(wintypes.HWND(fg_h), p_pid) or 0) if fg_h else 0
 
         focus_h = 0
         if fg_tid:
-            gti = _GUITHREADINFO_KBD()
-            gti.cbSize = ctypes.sizeof(_GUITHREADINFO_KBD)
-            if u32.GetGUIThreadInfo(fg_tid, ctypes.byref(gti)):
+            gti.hwndFocus = None
+            if u32.GetGUIThreadInfo(fg_tid, p_gti):
                 focus_h = int(gti.hwndFocus or 0)
 
         raw_hkl = u32.GetKeyboardLayout(fg_tid) if fg_tid else u32.GetKeyboardLayout(0)
@@ -5169,7 +5212,6 @@ def read_win32_keyboard_state(hwnd: int = 0) -> dict[str, Any] | None:
 
         locale_name = ""
         if lang_id:
-            loc_buf = ctypes.create_unicode_buffer(85)
             if k32.LCIDToLocaleName(lang_id, loc_buf, 85, 0) > 0:
                 locale_name = loc_buf.value
         if not locale_name:
@@ -5178,20 +5220,19 @@ def read_win32_keyboard_state(hwnd: int = 0) -> dict[str, Any] | None:
         language_name = ""
         if locale_name:
             # LOCALE_SENGLISHLANGUAGENAME = 0x00001001
-            lang_buf = ctypes.create_unicode_buffer(128)
             if k32.GetLocaleInfoEx(locale_name, 0x00001001, lang_buf, 128) > 0:
                 language_name = lang_buf.value
 
-        caps_lock = bool(u32.GetKeyState(0x14) & 0x0001)   # VK_CAPITAL
-        num_lock = bool(u32.GetKeyState(0x90) & 0x0001)    # VK_NUMLOCK
-        scroll_lock = bool(u32.GetKeyState(0x91) & 0x0001)  # VK_SCROLL
+        get_ks = u32.GetKeyState
+        get_aks = u32.GetAsyncKeyState
+        caps_lock = bool(get_ks(0x14) & 0x0001)   # VK_CAPITAL
+        num_lock = bool(get_ks(0x90) & 0x0001)    # VK_NUMLOCK
+        scroll_lock = bool(get_ks(0x91) & 0x0001)  # VK_SCROLL
 
-        ctrl_down = bool(u32.GetAsyncKeyState(0x11) & 0x8000)
-        shift_down = bool(u32.GetAsyncKeyState(0x10) & 0x8000)
-        alt_down = bool(u32.GetAsyncKeyState(0x12) & 0x8000)
-        win_down = bool(
-            (u32.GetAsyncKeyState(0x5B) & 0x8000) or (u32.GetAsyncKeyState(0x5C) & 0x8000)
-        )
+        ctrl_down = bool(get_aks(0x11) & 0x8000)
+        shift_down = bool(get_aks(0x10) & 0x8000)
+        alt_down = bool(get_aks(0x12) & 0x8000)
+        win_down = bool((get_aks(0x5B) & 0x8000) or (get_aks(0x5C) & 0x8000))
         modifiers = {
             "ctrl": ctrl_down,
             "shift": shift_down,
@@ -5204,31 +5245,26 @@ def read_win32_keyboard_state(hwnd: int = 0) -> dict[str, Any] | None:
         ime_native_mode: bool | None = None
         ime_fullshape: bool | None = None
         ime_conversion_mode: int | None = None
-        try:
-            imm32 = ctypes.WinDLL("imm32", use_last_error=True)
-            imm32.ImmGetDefaultIMEWnd.argtypes = [wintypes.HWND]
-            imm32.ImmGetDefaultIMEWnd.restype = wintypes.HWND
-            ime_target = focus_h or fg_h
-            ime_hwnd = int(imm32.ImmGetDefaultIMEWnd(wintypes.HWND(ime_target)) or 0) if ime_target else 0
-            if not ime_hwnd and fg_h and focus_h and fg_h != focus_h:
-                ime_hwnd = int(imm32.ImmGetDefaultIMEWnd(wintypes.HWND(fg_h)) or 0)
-            if ime_hwnd:
-                # WM_IME_CONTROL = 0x0283, SMTO_ABORTIFHUNG = 0x0002
-                res_open = ctypes.c_size_t(0)
-                if u32.SendMessageTimeoutW(
-                    wintypes.HWND(ime_hwnd), 0x0283, 0x0005, 0, 0x0002, 200, ctypes.byref(res_open)
-                ):
-                    ime_open = bool(res_open.value)
-                res_conv = ctypes.c_size_t(0)
-                if u32.SendMessageTimeoutW(
-                    wintypes.HWND(ime_hwnd), 0x0283, 0x0001, 0, 0x0002, 200, ctypes.byref(res_conv)
-                ):
-                    conv_val = int(res_conv.value)
-                    ime_conversion_mode = conv_val
-                    ime_native_mode = bool(conv_val & 0x0001)   # IME_CMODE_NATIVE
-                    ime_fullshape = bool(conv_val & 0x0008)     # IME_CMODE_FULLSHAPE
-        except Exception:
-            pass
+        if imm32 is not None:
+            try:
+                ime_target = focus_h or fg_h
+                ime_hwnd = int(imm32.ImmGetDefaultIMEWnd(wintypes.HWND(ime_target)) or 0) if ime_target else 0
+                if not ime_hwnd and fg_h and focus_h and fg_h != focus_h:
+                    ime_hwnd = int(imm32.ImmGetDefaultIMEWnd(wintypes.HWND(fg_h)) or 0)
+                if ime_hwnd:
+                    # WM_IME_CONTROL = 0x0283, SMTO_ABORTIFHUNG = 0x0002
+                    h_ime = wintypes.HWND(ime_hwnd)
+                    res_open.value = 0
+                    if u32.SendMessageTimeoutW(h_ime, 0x0283, 0x0005, 0, 0x0002, 200, p_open):
+                        ime_open = bool(res_open.value)
+                    res_conv.value = 0
+                    if u32.SendMessageTimeoutW(h_ime, 0x0283, 0x0001, 0, 0x0002, 200, p_conv):
+                        conv_val = int(res_conv.value)
+                        ime_conversion_mode = conv_val
+                        ime_native_mode = bool(conv_val & 0x0001)   # IME_CMODE_NATIVE
+                        ime_fullshape = bool(conv_val & 0x0008)     # IME_CMODE_FULLSHAPE
+            except Exception:
+                pass
 
         return {
             "caps_lock": caps_lock,
@@ -5965,25 +6001,23 @@ _DWM_CLOAK_REASONS: dict[int, str] = {
 }
 
 
-def read_win32_window_state(
-    hwnd: int = 0,
-    monitor: MonitorInfo | None = None,
-) -> dict[str, Any] | None:
-    """Sub-millisecond pure-`ctypes` window health, DWM bounds, DPI, responsiveness & UIPI elevation reader.
+_WSTATE_DLL_LOCK = threading.Lock()
+_WSTATE_DLLS: tuple[Any, Any, Any, Any, Any] | None = None
+_WSTATE_TLS = threading.local()
+_PMC_SZ = ctypes.sizeof(_PROCESS_MEMORY_COUNTERS)
 
-    Uses Microsoft-signed `user32.dll`, `dwmapi.dll`, `kernel32.dll`, and `advapi32.dll`
-    with zero screenshots and zero cursor movement.
-    """
-    if not IS_WINDOWS or user32 is None:
-        return None
-    try:
-        from veripane_core_py.dpi import query_monitors
 
+def _get_wstate_dlls() -> tuple[Any, Any, Any, Any, Any]:
+    global _WSTATE_DLLS
+    if _WSTATE_DLLS is not None:
+        return _WSTATE_DLLS
+    with _WSTATE_DLL_LOCK:
+        if _WSTATE_DLLS is not None:
+            return _WSTATE_DLLS
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         dwm = ctypes.WinDLL("dwmapi", use_last_error=True)
         adv = ctypes.WinDLL("advapi32", use_last_error=True)
-
         u32.GetForegroundWindow.restype = wintypes.HWND
         u32.IsWindow.argtypes = [wintypes.HWND]
         u32.IsWindow.restype = wintypes.BOOL
@@ -6007,6 +6041,10 @@ def read_win32_window_state(
         u32.GetWindowLongW.restype = ctypes.c_long
         u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        get_win_dpi = getattr(u32, "GetDpiForWindow", None)
+        if get_win_dpi is not None:
+            get_win_dpi.argtypes = [wintypes.HWND]
+            get_win_dpi.restype = wintypes.UINT
         dwm.DwmGetWindowAttribute.argtypes = [wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD]
         dwm.DwmGetWindowAttribute.restype = ctypes.c_long
         k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -6021,6 +6059,106 @@ def read_win32_window_state(
         adv.OpenProcessToken.restype = wintypes.BOOL
         adv.GetTokenInformation.argtypes = [wintypes.HANDLE, ctypes.c_int, ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
         adv.GetTokenInformation.restype = wintypes.BOOL
+        _WSTATE_DLLS = (u32, k32, dwm, adv, get_win_dpi)
+        return _WSTATE_DLLS
+
+
+def _get_wstate_tls() -> tuple[Any, ...]:
+    buf = getattr(_WSTATE_TLS, "buf", None)
+    if buf is not None:
+        return buf
+    pid_dw = wintypes.DWORD(0)
+    rc = RECT()
+    dwm_rc = RECT()
+    crc = RECT()
+    pt0 = wintypes.POINT()
+    pt1 = wintypes.POINT()
+    cloaked_dw = wintypes.DWORD(0)
+    pbuf = ctypes.create_unicode_buffer(512)
+    psz = wintypes.DWORD(512)
+    pmc = _PROCESS_MEMORY_COUNTERS(cb=_PMC_SZ)
+    htok = wintypes.HANDLE()
+    elev = wintypes.DWORD(0)
+    rlen = wintypes.DWORD(0)
+    buf = (
+        pid_dw,
+        ctypes.byref(pid_dw),
+        rc,
+        ctypes.byref(rc),
+        dwm_rc,
+        ctypes.byref(dwm_rc),
+        ctypes.sizeof(dwm_rc),
+        crc,
+        ctypes.byref(crc),
+        pt0,
+        ctypes.byref(pt0),
+        pt1,
+        ctypes.byref(pt1),
+        cloaked_dw,
+        ctypes.byref(cloaked_dw),
+        ctypes.sizeof(cloaked_dw),
+        pbuf,
+        psz,
+        ctypes.byref(psz),
+        pmc,
+        ctypes.byref(pmc),
+        htok,
+        ctypes.byref(htok),
+        elev,
+        ctypes.byref(elev),
+        ctypes.sizeof(elev),
+        rlen,
+        ctypes.byref(rlen),
+    )
+    _WSTATE_TLS.buf = buf
+    return buf
+
+
+def read_win32_window_state(
+    hwnd: int = 0,
+    monitor: MonitorInfo | None = None,
+) -> dict[str, Any] | None:
+    """Sub-millisecond pure-`ctypes` window health, DWM bounds, DPI, responsiveness & UIPI elevation reader.
+
+    Uses pre-bound Microsoft-signed `user32.dll`, `dwmapi.dll`, `kernel32.dll`, and `advapi32.dll`
+    with TLS scratch buffers, zero screenshots, and zero cursor movement.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+    try:
+        from veripane_core_py.dpi import query_monitors
+
+        u32, k32, dwm, adv, get_win_dpi = _get_wstate_dlls()
+        (
+            pid_dw,
+            p_pid,
+            rc,
+            p_rc,
+            dwm_rc,
+            p_dwm_rc,
+            dwm_rc_sz,
+            crc,
+            p_crc,
+            pt0,
+            p_pt0,
+            pt1,
+            p_pt1,
+            cloaked_dw,
+            p_cloaked,
+            cloaked_sz,
+            pbuf,
+            psz,
+            p_psz,
+            pmc,
+            p_pmc,
+            htok,
+            p_htok,
+            elev,
+            p_elev,
+            elev_sz,
+            rlen,
+            p_rlen,
+        ) = _get_wstate_tls()
 
         fg_now = int(u32.GetForegroundWindow() or 0)
         target_h = int(hwnd or 0) or fg_now
@@ -6028,8 +6166,8 @@ def read_win32_window_state(
             return None
 
         h_win = wintypes.HWND(target_h)
-        pid_dw = wintypes.DWORD(0)
-        tid = int(u32.GetWindowThreadProcessId(h_win, ctypes.byref(pid_dw)) or 0)
+        pid_dw.value = 0
+        tid = int(u32.GetWindowThreadProcessId(h_win, p_pid) or 0)
         pid = int(pid_dw.value)
         title = _get_window_text(target_h)
         cls_name = _get_class_name(target_h)
@@ -6042,42 +6180,38 @@ def read_win32_window_state(
         ex_style = int(u32.GetWindowLongW(h_win, -20)) & 0xFFFFFFFF  # GWL_EXSTYLE
         is_topmost = bool(ex_style & 0x00000008)  # WS_EX_TOPMOST
 
-        rc = RECT()
-        has_rc = bool(u32.GetWindowRect(h_win, ctypes.byref(rc)))
+        has_rc = bool(u32.GetWindowRect(h_win, p_rc))
         rect_px = [int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)] if has_rc else [0, 0, 0, 0]
 
-        dwm_rc = RECT()
-        if dwm.DwmGetWindowAttribute(h_win, 9, ctypes.byref(dwm_rc), ctypes.sizeof(dwm_rc)) == 0:  # DWMWA_EXTENDED_FRAME_BOUNDS
+        if dwm.DwmGetWindowAttribute(h_win, 9, p_dwm_rc, dwm_rc_sz) == 0:  # DWMWA_EXTENDED_FRAME_BOUNDS
             dwm_rect_px = [int(dwm_rc.left), int(dwm_rc.top), int(dwm_rc.right), int(dwm_rc.bottom)]
         else:
             dwm_rect_px = list(rect_px)
 
-        crc = RECT()
         client_rect_px = [0, 0, 0, 0]
-        if u32.GetClientRect(h_win, ctypes.byref(crc)):
-            pt0 = wintypes.POINT(int(crc.left), int(crc.top))
-            pt1 = wintypes.POINT(int(crc.right), int(crc.bottom))
-            if u32.ClientToScreen(h_win, ctypes.byref(pt0)) and u32.ClientToScreen(h_win, ctypes.byref(pt1)):
+        if u32.GetClientRect(h_win, p_crc):
+            pt0.x = int(crc.left)
+            pt0.y = int(crc.top)
+            pt1.x = int(crc.right)
+            pt1.y = int(crc.bottom)
+            if u32.ClientToScreen(h_win, p_pt0) and u32.ClientToScreen(h_win, p_pt1):
                 client_rect_px = [int(pt0.x), int(pt0.y), int(pt1.x), int(pt1.y)]
 
-        cloaked_dw = wintypes.DWORD(0)
+        cloaked_dw.value = 0
         cloak_val = 0
-        if dwm.DwmGetWindowAttribute(h_win, 14, ctypes.byref(cloaked_dw), ctypes.sizeof(cloaked_dw)) == 0:  # DWMWA_CLOAKED
+        if dwm.DwmGetWindowAttribute(h_win, 14, p_cloaked, cloaked_sz) == 0:  # DWMWA_CLOAKED
             cloak_val = int(cloaked_dw.value)
         is_cloaked = cloak_val != 0
         cloak_reason = _DWM_CLOAK_REASONS.get(cloak_val, f"0x{cloak_val:X}" if cloak_val else "")
 
         dpi = 96
-        try:
-            get_win_dpi = getattr(u32, "GetDpiForWindow", None)
-            if get_win_dpi is not None:
-                get_win_dpi.argtypes = [wintypes.HWND]
-                get_win_dpi.restype = wintypes.UINT
+        if get_win_dpi is not None:
+            try:
                 d = int(get_win_dpi(h_win) or 96)
                 if d >= 48:
                     dpi = d
-        except Exception:
-            pass
+            except Exception:
+                pass
 
         all_mons = query_monitors()
         mon = monitor
@@ -6133,25 +6267,23 @@ def read_win32_window_state(
             hproc = k32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
             if hproc:
                 try:
-                    pbuf = ctypes.create_unicode_buffer(512)
-                    psz = wintypes.DWORD(512)
-                    if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(psz)):
+                    psz.value = 512
+                    if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, p_psz):
                         exe_path = pbuf.value
                         proc_name = exe_path.rsplit("\\", 1)[-1] if "\\" in exe_path else exe_path
-                    pmc = _PROCESS_MEMORY_COUNTERS(cb=ctypes.sizeof(_PROCESS_MEMORY_COUNTERS))
-                    if k32.K32GetProcessMemoryInfo(hproc, ctypes.byref(pmc), ctypes.sizeof(pmc)):
+                    pmc.cb = _PMC_SZ
+                    if k32.K32GetProcessMemoryInfo(hproc, p_pmc, _PMC_SZ):
                         working_set_mb = round(pmc.WorkingSetSize / (1024 * 1024), 1)
-                    htok = wintypes.HANDLE()
-                    if adv.OpenProcessToken(hproc, 0x0008, ctypes.byref(htok)):  # TOKEN_QUERY
+                    htok.value = None
+                    if adv.OpenProcessToken(hproc, 0x0008, p_htok):  # TOKEN_QUERY
                         try:
-                            elev = wintypes.DWORD(0)
-                            rlen = wintypes.DWORD(0)
-                            if adv.GetTokenInformation(htok, 20, ctypes.byref(elev), ctypes.sizeof(elev), ctypes.byref(rlen)):
+                            elev.value = 0
+                            rlen.value = 0
+                            if adv.GetTokenInformation(htok, 20, p_elev, elev_sz, p_rlen):
                                 is_elevated = bool(elev.value)
                         finally:
                             k32.CloseHandle(htok)
                     else:
-                        # ERROR_ACCESS_DENIED (5) on OpenProcessToken from standard IL strongly indicates elevated target
                         if ctypes.get_last_error() == 5:
                             is_elevated = True
                 finally:
@@ -11475,32 +11607,26 @@ _FOCUS_ASSIST_NAMES: dict[int, str] = {
 }
 
 
-def read_win32_notification_dnd() -> dict[str, Any] | None:
-    """Zero-screenshot, zero-PII Windows Focus Assist / Do-Not-Disturb & Presentation-Mode sentinel.
+_DND_DLL_LOCK = threading.Lock()
+_DND_DLLS: tuple[Any, Any, Any] | None = None
+_DND_TLS = threading.local()
+_WNF_QUIET_HOURS = _WNF_STATE_NAME((wintypes.ULONG * 2)(0xA3BF1C75, 0x0D83063E))
 
-    Uses only Microsoft-signed `shell32.dll` (`SHQueryUserNotificationState`), `ntdll.dll`
-    (`NtQueryWnfStateData` on `WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED`), `user32.dll`
-    (`SystemParametersInfoW` `SPI_GETSCREENSAVERRUNNING` / `SPI_GETMESSAGEDURATION`), and
-    optional boolean-only `winreg` keys. Never reads notification text, toast titles/bodies,
-    sender app names, or priority contact lists.
-    """
-    if not IS_WINDOWS:
-        return None
-    try:
-        shell32 = ctypes.WinDLL("shell32", use_last_error=True)
-        shell32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
-        shell32.SHQueryUserNotificationState.restype = ctypes.c_long
 
-        quns_val = ctypes.c_int(0)
-        hr_quns = int(shell32.SHQueryUserNotificationState(ctypes.byref(quns_val)))
-        if hr_quns < 0:
-            return None
-        notif_state = _QUNS_STATE_NAMES.get(int(quns_val.value), "unknown")
-
-        focus_assist = "unknown"
+def _get_dnd_dlls() -> tuple[Any, Any, Any]:
+    global _DND_DLLS
+    if _DND_DLLS is not None:
+        return _DND_DLLS
+    with _DND_DLL_LOCK:
+        if _DND_DLLS is not None:
+            return _DND_DLLS
+        s32 = ctypes.WinDLL("shell32", use_last_error=True)
+        s32.SHQueryUserNotificationState.argtypes = [ctypes.POINTER(ctypes.c_int)]
+        s32.SHQueryUserNotificationState.restype = ctypes.c_long
+        nt: Any = None
         try:
-            ntdll = ctypes.WinDLL("ntdll", use_last_error=True)
-            ntdll.NtQueryWnfStateData.argtypes = [
+            nt = ctypes.WinDLL("ntdll", use_last_error=True)
+            nt.NtQueryWnfStateData.argtypes = [
                 ctypes.POINTER(_WNF_STATE_NAME),
                 ctypes.c_void_p,
                 ctypes.c_void_p,
@@ -11508,45 +11634,107 @@ def read_win32_notification_dnd() -> dict[str, Any] | None:
                 ctypes.c_void_p,
                 ctypes.POINTER(wintypes.ULONG),
             ]
-            ntdll.NtQueryWnfStateData.restype = ctypes.c_long
-            sn = _WNF_STATE_NAME((wintypes.ULONG * 2)(0xA3BF1C75, 0x0D83063E))
-            stamp = wintypes.ULONG(0)
-            fa_buf = ctypes.c_uint32(0)
-            fa_sz = wintypes.ULONG(4)
-            if (
-                int(
-                    ntdll.NtQueryWnfStateData(
-                        ctypes.byref(sn),
-                        None,
-                        None,
-                        ctypes.byref(stamp),
-                        ctypes.byref(fa_buf),
-                        ctypes.byref(fa_sz),
-                    )
-                )
-                >= 0
-                and fa_sz.value >= 4
-            ):
-                focus_assist = _FOCUS_ASSIST_NAMES.get(int(fa_buf.value), "unknown")
+            nt.NtQueryWnfStateData.restype = ctypes.c_long
         except Exception:
-            pass
+            nt = None
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.SystemParametersInfoW.argtypes = [
+            wintypes.UINT,
+            wintypes.UINT,
+            ctypes.c_void_p,
+            wintypes.UINT,
+        ]
+        u32.SystemParametersInfoW.restype = wintypes.BOOL
+        _DND_DLLS = (s32, nt, u32)
+        return _DND_DLLS
+
+
+def _get_dnd_tls() -> tuple[Any, ...]:
+    buf = getattr(_DND_TLS, "buf", None)
+    if buf is not None:
+        return buf
+    quns = ctypes.c_int(0)
+    stamp = wintypes.ULONG(0)
+    fa_buf = ctypes.c_uint32(0)
+    fa_sz = wintypes.ULONG(4)
+    ss = wintypes.BOOL(0)
+    md = wintypes.DWORD(5)
+    buf = (
+        quns,
+        ctypes.byref(quns),
+        ctypes.byref(_WNF_QUIET_HOURS),
+        stamp,
+        ctypes.byref(stamp),
+        fa_buf,
+        ctypes.byref(fa_buf),
+        fa_sz,
+        ctypes.byref(fa_sz),
+        ss,
+        ctypes.byref(ss),
+        md,
+        ctypes.byref(md),
+    )
+    _DND_TLS.buf = buf
+    return buf
+
+
+def read_win32_notification_dnd() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Focus Assist / Do-Not-Disturb & Presentation-Mode sentinel.
+
+    Uses pre-bound Microsoft-signed `shell32.dll` (`SHQueryUserNotificationState`), `ntdll.dll`
+    (`NtQueryWnfStateData` on `WNF_SHEL_QUIETHOURS_ACTIVE_PROFILE_CHANGED`), `user32.dll`
+    (`SystemParametersInfoW` `SPI_GETSCREENSAVERRUNNING` / `SPI_GETMESSAGEDURATION`), and
+    optional boolean-only `winreg` keys with TLS scratch buffers. Never reads notification text,
+    toast titles/bodies, sender app names, or priority contact lists.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        shell32, ntdll, u32 = _get_dnd_dlls()
+        (
+            quns_val,
+            p_quns,
+            p_wnf,
+            stamp,
+            p_stamp,
+            fa_buf,
+            p_fa_buf,
+            fa_sz,
+            p_fa_sz,
+            ss,
+            p_ss,
+            md,
+            p_md,
+        ) = _get_dnd_tls()
+
+        quns_val.value = 0
+        hr_quns = int(shell32.SHQueryUserNotificationState(p_quns))
+        if hr_quns < 0:
+            return None
+        notif_state = _QUNS_STATE_NAMES.get(int(quns_val.value), "unknown")
+
+        focus_assist = "unknown"
+        if ntdll is not None:
+            try:
+                stamp.value = 0
+                fa_buf.value = 0
+                fa_sz.value = 4
+                if (
+                    int(ntdll.NtQueryWnfStateData(p_wnf, None, None, p_stamp, p_fa_buf, p_fa_sz)) >= 0
+                    and fa_sz.value >= 4
+                ):
+                    focus_assist = _FOCUS_ASSIST_NAMES.get(int(fa_buf.value), "unknown")
+            except Exception:
+                pass
 
         screensaver_running = False
         toast_duration_sec = 5
         try:
-            u32 = ctypes.WinDLL("user32", use_last_error=True)
-            u32.SystemParametersInfoW.argtypes = [
-                wintypes.UINT,
-                wintypes.UINT,
-                ctypes.c_void_p,
-                wintypes.UINT,
-            ]
-            u32.SystemParametersInfoW.restype = wintypes.BOOL
-            ss = wintypes.BOOL(0)
-            if u32.SystemParametersInfoW(0x0072, 0, ctypes.byref(ss), 0):  # SPI_GETSCREENSAVERRUNNING
+            ss.value = 0
+            if u32.SystemParametersInfoW(0x0072, 0, p_ss, 0):  # SPI_GETSCREENSAVERRUNNING
                 screensaver_running = bool(ss.value)
-            md = wintypes.DWORD(5)
-            if u32.SystemParametersInfoW(0x2016, 0, ctypes.byref(md), 0):  # SPI_GETMESSAGEDURATION
+            md.value = 5
+            if u32.SystemParametersInfoW(0x2016, 0, p_md, 0):  # SPI_GETMESSAGEDURATION
                 toast_duration_sec = max(0, int(md.value))
         except Exception:
             pass
@@ -12252,4 +12440,169 @@ def read_win32_display_hdr_and_nightlight(*, max_displays: int = 16) -> dict[str
         }
     except Exception as exc:
         logger.debug("read_win32_display_hdr_and_nightlight failed: %s", exc)
+        return None
+
+
+class _SERVICE_STATUS_PROCESS(ctypes.Structure):
+    _fields_ = [
+        ("dwServiceType", wintypes.DWORD),
+        ("dwCurrentState", wintypes.DWORD),
+        ("dwControlsAccepted", wintypes.DWORD),
+        ("dwWin32ExitCode", wintypes.DWORD),
+        ("dwServiceSpecificExitCode", wintypes.DWORD),
+        ("dwCheckPoint", wintypes.DWORD),
+        ("dwWaitHint", wintypes.DWORD),
+        ("dwProcessId", wintypes.DWORD),
+        ("dwServiceFlags", wintypes.DWORD),
+    ]
+
+
+CURATED_WINDOWS_CORE_SERVICES: tuple[tuple[str, str], ...] = (
+    ("Spooler", "print"),
+    ("Audiosrv", "audio"),
+    ("AudioEndpointBuilder", "audio"),
+    ("Themes", "ui"),
+    ("WSearch", "search"),
+    ("WinDefend", "security"),
+    ("mpssvc", "security"),
+    ("NlaSvc", "network"),
+    ("Dnscache", "network"),
+    ("Dhcp", "network"),
+    ("LanmanWorkstation", "network"),
+    ("BITS", "update"),
+    ("wuauserv", "update"),
+    ("TermService", "remote"),
+)
+CURATED_WINDOWS_SERVICE_CANONICAL: dict[str, tuple[str, str]] = {
+    name.lower(): (name, cat) for name, cat in CURATED_WINDOWS_CORE_SERVICES
+}
+_SCM_STATE_NAMES: dict[int, str] = {
+    1: "stopped",
+    2: "start_pending",
+    3: "stop_pending",
+    4: "running",
+    5: "continue_pending",
+    6: "pause_pending",
+    7: "paused",
+}
+_SCM_ADV_LOCK = threading.Lock()
+_SCM_ADV: Any = None
+_SCM_SSP_SZ = ctypes.sizeof(_SERVICE_STATUS_PROCESS)
+
+
+def _get_scm_adv() -> Any:
+    global _SCM_ADV
+    if _SCM_ADV is not None:
+        return _SCM_ADV
+    with _SCM_ADV_LOCK:
+        if _SCM_ADV is not None:
+            return _SCM_ADV
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        adv.OpenSCManagerW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+        adv.OpenSCManagerW.restype = wintypes.HANDLE
+        adv.OpenServiceW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD]
+        adv.OpenServiceW.restype = wintypes.HANDLE
+        adv.QueryServiceStatusEx.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        adv.QueryServiceStatusEx.restype = wintypes.BOOL
+        adv.CloseServiceHandle.argtypes = [wintypes.HANDLE]
+        adv.CloseServiceHandle.restype = wintypes.BOOL
+        _SCM_ADV = adv
+        return adv
+
+
+def read_win32_windows_services(
+    *,
+    services: tuple[str, ...] | None = None,
+) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII curated Windows core desktop services sentinel.
+
+    Uses only Microsoft-signed `advapi32.dll` (`OpenSCManagerW(SC_MANAGER_CONNECT)`,
+    `OpenServiceW(SERVICE_QUERY_STATUS)`, `QueryServiceStatusEx`). Strictly restricted to the
+    14-service Windows core desktop whitelist (`CURATED_WINDOWS_CORE_SERVICES`) — never probes
+    third-party/enterprise service names and never reads binary paths, service accounts, or CLI args.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        if services:
+            targets: list[tuple[str, str]] = []
+            seen: set[str] = set()
+            for raw_nm in services:
+                info = CURATED_WINDOWS_SERVICE_CANONICAL.get(str(raw_nm).strip().lower())
+                if info is not None and info[0] not in seen:
+                    seen.add(info[0])
+                    targets.append(info)
+            if not targets:
+                return None
+        else:
+            targets = list(CURATED_WINDOWS_CORE_SERVICES)
+
+        adv = _get_scm_adv()
+        scm = adv.OpenSCManagerW(None, None, 0x0001)  # SC_MANAGER_CONNECT
+        if not scm:
+            return None
+        try:
+            ssp = _SERVICE_STATUS_PROCESS()
+            p_ssp = ctypes.byref(ssp)
+            needed = wintypes.DWORD(0)
+            p_needed = ctypes.byref(needed)
+            entries: list[dict[str, Any]] = []
+            by_name: dict[str, str] = {}
+            running_cnt = 0
+            stopped_cnt = 0
+            for svc_name, cat in targets:
+                hs = adv.OpenServiceW(scm, svc_name, 0x0004)  # SERVICE_QUERY_STATUS
+                if hs:
+                    try:
+                        ssp.dwCurrentState = 0
+                        if adv.QueryServiceStatusEx(hs, 0, p_ssp, _SCM_SSP_SZ, p_needed):
+                            st = _SCM_STATE_NAMES.get(int(ssp.dwCurrentState), "unknown")
+                        else:
+                            st = "query_failed"
+                    finally:
+                        adv.CloseServiceHandle(hs)
+                else:
+                    err = ctypes.get_last_error()
+                    st = "access_denied" if err == 5 else "not_installed"
+                is_run = st == "running"
+                is_stp = st in ("stopped", "not_installed")
+                is_pnd = st.endswith("_pending")
+                if is_run:
+                    running_cnt += 1
+                elif is_stp:
+                    stopped_cnt += 1
+                by_name[svc_name] = st
+                entries.append(
+                    {
+                        "name": svc_name,
+                        "category": cat,
+                        "state": st,
+                        "is_running": is_run,
+                        "is_stopped": is_stp,
+                        "is_pending": is_pnd,
+                    }
+                )
+        finally:
+            adv.CloseServiceHandle(scm)
+
+        return {
+            "checked_count": len(entries),
+            "running_count": running_cnt,
+            "stopped_count": stopped_cnt,
+            "audio_ready": by_name.get("Audiosrv") == "running" and by_name.get("AudioEndpointBuilder") == "running",
+            "print_spooler_running": by_name.get("Spooler") == "running",
+            "windows_search_running": by_name.get("WSearch") == "running",
+            "firewall_running": by_name.get("mpssvc") == "running",
+            "defender_running": by_name.get("WinDefend") == "running",
+            "windows_update_running": by_name.get("wuauserv") == "running",
+            "services": entries,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_services failed: %s", exc)
         return None
