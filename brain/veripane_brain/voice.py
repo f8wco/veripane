@@ -80,7 +80,7 @@ def is_stop_phrase(text: str) -> bool:
     return False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class VoiceTranscript:
     text: str
     language: str
@@ -637,7 +637,7 @@ class VoiceCommander:
         return VoiceTranscript(text=cleaned, language=language or "zh", source="text_override")
 
 
-@dataclass
+@dataclass(slots=True)
 class VoiceStopEvent:
     triggered: bool
     transcript: str

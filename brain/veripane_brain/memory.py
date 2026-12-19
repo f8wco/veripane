@@ -13,7 +13,7 @@ def _normalize_pattern(text: str) -> str:
     return " ".join(text.lower().split())
 
 
-@dataclass
+@dataclass(slots=True)
 class MemoryEntry:
     skill_key: str
     app_name: str

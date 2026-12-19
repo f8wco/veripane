@@ -46,7 +46,7 @@ from veripane_core_py.win32_types import (
 logger = logging.getLogger(__name__)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CachedFrame:
     frame_id: int
     timestamp_ms: int
@@ -55,7 +55,7 @@ class CachedFrame:
     is_bgra: bool = False
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CapturedFramePacket:
     frame_id: int
     timestamp_ms: int

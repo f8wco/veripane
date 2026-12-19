@@ -17827,6 +17827,162 @@ def read_win32_windows_speech_and_dictation_posture() -> dict[str, Any] | None:
         return None
 
 
+_DOH_MODE_MAP: dict[int, str] = {
+    0: "off",
+    1: "off",
+    2: "allow_fallback",
+    3: "require",
+}
+_DNS_FW_TLS = threading.local()
+
+
+def read_win32_windows_network_firewall_and_dns_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-packet, zero-elevation, zero-PII Windows DNS/DoH, Hosts count & Firewall defaults reader.
+
+    Uses only pre-bound Microsoft-signed `advapi32.dll` SCM (`Dnscache`, `mpssvc`), non-elevated HKLM `winreg`,
+    and integer non-comment line counting on `%SystemRoot%\\System32\\drivers\\etc\\hosts`.
+    Strictly zero PII: never sends network packets and never reads DNS server IPs, hosts-file IPs or hostnames,
+    search suffixes, firewall rule names, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import os
+        import winreg
+
+        dns_st = "unknown"
+        fw_st = "unknown"
+        adv = _get_scm_adv()
+        scm = adv.OpenSCManagerW(None, None, 0x0001)  # SC_MANAGER_CONNECT
+        if scm:
+            try:
+                buf = getattr(_DNS_FW_TLS, "scm_buf", None)
+                if buf is None:
+                    ssp = _SERVICE_STATUS_PROCESS()
+                    needed = wintypes.DWORD(0)
+                    buf = (ssp, ctypes.byref(ssp), needed, ctypes.byref(needed))
+                    _DNS_FW_TLS.scm_buf = buf
+                ssp, p_ssp, needed, p_needed = buf
+                for svc_name in ("Dnscache", "mpssvc"):
+                    hs = adv.OpenServiceW(scm, svc_name, 0x0004)  # SERVICE_QUERY_STATUS
+                    if hs:
+                        try:
+                            ssp.dwCurrentState = 0
+                            if adv.QueryServiceStatusEx(hs, 0, p_ssp, _SCM_SSP_SZ, p_needed):
+                                st = _SCM_STATE_NAMES.get(int(ssp.dwCurrentState), "unknown")
+                            else:
+                                st = "unknown"
+                        finally:
+                            adv.CloseServiceHandle(hs)
+                    else:
+                        err = ctypes.get_last_error()
+                        st = "access_denied" if err == 5 else "not_installed"
+                    if svc_name == "Dnscache":
+                        dns_st = st
+                    else:
+                        fw_st = st
+            finally:
+                adv.CloseServiceHandle(scm)
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        kread = winreg.KEY_READ
+
+        def _q(subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(hklm, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        dns_start_v = _q(r"SYSTEM\CurrentControlSet\Services\Dnscache", "Start")
+        dns_start = _SVC_START_MAP.get(dns_start_v, "unknown") if isinstance(dns_start_v, int) else "unknown"
+
+        fw_start_v = _q(r"SYSTEM\CurrentControlSet\Services\mpssvc", "Start")
+        fw_start = _SVC_START_MAP.get(fw_start_v, "unknown") if isinstance(fw_start_v, int) else "unknown"
+
+        doh_pol_v = _q(r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient", "DoHPolicy")
+        auto_doh_v = _q(r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters", "EnableAutoDoh")
+        if isinstance(doh_pol_v, int):
+            doh_mode = _DOH_MODE_MAP.get(doh_pol_v, "default")
+        elif isinstance(auto_doh_v, int):
+            doh_mode = _DOH_MODE_MAP.get(auto_doh_v, "default")
+        else:
+            doh_mode = "default"
+
+        llmnr_v = _q(r"SOFTWARE\Policies\Microsoft\Windows NT\DNSClient", "EnableMulticast")
+        llmnr_dis = bool(isinstance(llmnr_v, int) and llmnr_v == 0)
+
+        mdns_v = _q(r"SYSTEM\CurrentControlSet\Services\Dnscache\Parameters", "EnableMDNS")
+        mdns_dis = bool(isinstance(mdns_v, int) and mdns_v == 0)
+
+        ipv6_v = _q(r"SYSTEM\CurrentControlSet\Services\Tcpip6\Parameters", "DisabledComponents")
+        ipv6_mask_set = bool(isinstance(ipv6_v, int) and ipv6_v != 0)
+
+        hosts_readable = False
+        hosts_cnt = 0
+        sys_root = os.environ.get("SystemRoot") or r"C:\Windows"
+        hosts_path = os.path.join(sys_root, "System32", "drivers", "etc", "hosts")
+        try:
+            with open(hosts_path, "rb") as hf:
+                hosts_readable = True
+                for raw_ln in hf:
+                    stripped = raw_ln.strip()
+                    if stripped and not stripped.startswith(b"#"):
+                        hosts_cnt += 1
+        except OSError:
+            hosts_readable = False
+
+        fw_base = r"SYSTEM\CurrentControlSet\Services\SharedAccess\Parameters\FirewallPolicy"
+
+        def _fw_prof(prof: str) -> tuple[bool, bool, bool]:
+            sk = f"{fw_base}\\{prof}"
+            en_v = _q(sk, "EnableFirewall")
+            in_v = _q(sk, "DefaultInboundAction")
+            out_v = _q(sk, "DefaultOutboundAction")
+            enabled = True if not isinstance(en_v, int) else (en_v != 0)
+            # Windows default: Inbound=Block (1 when absent), Outbound=Allow (0 when absent)
+            in_block = True if not isinstance(in_v, int) else (in_v != 0)
+            out_block = False if not isinstance(out_v, int) else (out_v != 0)
+            return (enabled, in_block, out_block)
+
+        dom_en, dom_in_blk, dom_out_blk = _fw_prof("DomainProfile")
+        prv_en, prv_in_blk, prv_out_blk = _fw_prof("StandardProfile")
+        pub_en, pub_in_blk, pub_out_blk = _fw_prof("PublicProfile")
+
+        all_fw_en = bool(dom_en and prv_en and pub_en)
+        healthy = bool(dns_st == "running" and fw_st == "running")
+
+        return {
+            "dnscache_service_state": dns_st,
+            "dnscache_start_type": dns_start,
+            "firewall_service_state": fw_st,
+            "firewall_start_type": fw_start,
+            "doh_auto_upgrade_mode": doh_mode,
+            "llmnr_disabled_by_policy": llmnr_dis,
+            "mdns_disabled": mdns_dis,
+            "ipv6_disabled_components_nonzero": ipv6_mask_set,
+            "hosts_file_readable": hosts_readable,
+            "hosts_file_custom_entry_count": hosts_cnt,
+            "hosts_file_has_custom_overrides": hosts_cnt > 0,
+            "domain_firewall_enabled": dom_en,
+            "private_firewall_enabled": prv_en,
+            "public_firewall_enabled": pub_en,
+            "domain_default_inbound_block": dom_in_blk,
+            "private_default_inbound_block": prv_in_blk,
+            "public_default_inbound_block": pub_in_blk,
+            "domain_default_outbound_block": dom_out_blk,
+            "private_default_outbound_block": prv_out_blk,
+            "public_default_outbound_block": pub_out_blk,
+            "all_firewall_profiles_enabled": all_fw_en,
+            "dns_and_firewall_posture_healthy": healthy,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_network_firewall_and_dns_posture failed: %s", exc)
+        return None
+
+
+
 
 
 

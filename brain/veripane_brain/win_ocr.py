@@ -201,7 +201,7 @@ class OcrBox:
         }
 
 
-@dataclass
+@dataclass(slots=True)
 class OcrResult:
     ok: bool
     boxes: list[OcrBox] = field(default_factory=list)

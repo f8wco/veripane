@@ -55,7 +55,7 @@ class SubTaskOutcome:
     details: dict = field(default_factory=dict)
 
 
-@dataclass
+@dataclass(slots=True)
 class CrossAppResult:
     goal: str
     all_passed: bool

@@ -35,7 +35,7 @@ def get_current_windows_session_id() -> int | None:
         return None
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ConsentRequest:
     kind: str  # "one_time_auth" | "session_open" | "danger_action" | "safety_reset"
     title: str
@@ -49,7 +49,7 @@ class ConsentRequest:
     danger_category: str = ""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ConsentResult:
     approved: bool
     status: str  # "approved" | "denied" | "timeout" | "error"

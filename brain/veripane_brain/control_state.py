@@ -22854,6 +22854,393 @@ async def execute_read_windows_speech_and_dictation_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 90th Zero-Coordinate Primitive Milestone: `read_windows_network_firewall_and_dns_posture`
+# ---------------------------------------------------------------------------
+
+_READ_DNS_FIREWALL_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_dnscache_running",
+        "expect_firewall_service_running",
+        "expect_all_firewall_profiles_enabled",
+        "expect_hosts_file_clean",
+        "expect_llmnr_disabled",
+        "expect_dns_and_firewall_healthy",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsNetworkFirewallAndDnsPostureSpec:
+    """Zero-screenshot, zero-packet, zero-elevation, zero-PII Windows DNS/DoH, Hosts count & Firewall defaults sentinel."""
+
+    expect_dnscache_running: bool | None = None
+    expect_firewall_service_running: bool | None = None
+    expect_all_firewall_profiles_enabled: bool | None = None
+    expect_hosts_file_clean: bool | None = None
+    expect_llmnr_disabled: bool | None = None
+    expect_dns_and_firewall_healthy: bool | None = None
+
+
+_RWNFD_S0 = ReadWindowsNetworkFirewallAndDnsPostureSpec.expect_dnscache_running.__set__
+_RWNFD_S1 = ReadWindowsNetworkFirewallAndDnsPostureSpec.expect_firewall_service_running.__set__
+_RWNFD_S2 = ReadWindowsNetworkFirewallAndDnsPostureSpec.expect_all_firewall_profiles_enabled.__set__
+_RWNFD_S3 = ReadWindowsNetworkFirewallAndDnsPostureSpec.expect_hosts_file_clean.__set__
+_RWNFD_S4 = ReadWindowsNetworkFirewallAndDnsPostureSpec.expect_llmnr_disabled.__set__
+_RWNFD_S5 = ReadWindowsNetworkFirewallAndDnsPostureSpec.expect_dns_and_firewall_healthy.__set__
+
+
+def _new_read_windows_network_firewall_and_dns_posture_spec(
+    expect_dnscache_running: bool | None = None,
+    expect_firewall_service_running: bool | None = None,
+    expect_all_firewall_profiles_enabled: bool | None = None,
+    expect_hosts_file_clean: bool | None = None,
+    expect_llmnr_disabled: bool | None = None,
+    expect_dns_and_firewall_healthy: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsNetworkFirewallAndDnsPostureSpec,
+    _s0: Any = _RWNFD_S0,
+    _s1: Any = _RWNFD_S1,
+    _s2: Any = _RWNFD_S2,
+    _s3: Any = _RWNFD_S3,
+    _s4: Any = _RWNFD_S4,
+    _s5: Any = _RWNFD_S5,
+) -> ReadWindowsNetworkFirewallAndDnsPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_dnscache_running)
+    _s1(obj, expect_firewall_service_running)
+    _s2(obj, expect_all_firewall_profiles_enabled)
+    _s3(obj, expect_hosts_file_clean)
+    _s4(obj, expect_llmnr_disabled)
+    _s5(obj, expect_dns_and_firewall_healthy)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsNetworkFirewallAndDnsPostureOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    dnscache_service_state: str = "unknown"
+    dnscache_start_type: str = "unknown"
+    firewall_service_state: str = "unknown"
+    firewall_start_type: str = "unknown"
+    doh_auto_upgrade_mode: str = "default"
+    llmnr_disabled_by_policy: bool = False
+    mdns_disabled: bool = False
+    ipv6_disabled_components_nonzero: bool = False
+    hosts_file_readable: bool = False
+    hosts_file_custom_entry_count: int = 0
+    hosts_file_has_custom_overrides: bool = False
+    domain_firewall_enabled: bool = False
+    private_firewall_enabled: bool = False
+    public_firewall_enabled: bool = False
+    domain_default_inbound_block: bool = True
+    private_default_inbound_block: bool = True
+    public_default_inbound_block: bool = True
+    domain_default_outbound_block: bool = False
+    private_default_outbound_block: bool = False
+    public_default_outbound_block: bool = False
+    all_firewall_profiles_enabled: bool = False
+    dns_and_firewall_posture_healthy: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "dnscache_service_state": self.dnscache_service_state,
+            "dnscache_start_type": self.dnscache_start_type,
+            "firewall_service_state": self.firewall_service_state,
+            "firewall_start_type": self.firewall_start_type,
+            "doh_auto_upgrade_mode": self.doh_auto_upgrade_mode,
+            "llmnr_disabled_by_policy": self.llmnr_disabled_by_policy,
+            "mdns_disabled": self.mdns_disabled,
+            "ipv6_disabled_components_nonzero": self.ipv6_disabled_components_nonzero,
+            "hosts_file_readable": self.hosts_file_readable,
+            "hosts_file_custom_entry_count": self.hosts_file_custom_entry_count,
+            "hosts_file_has_custom_overrides": self.hosts_file_has_custom_overrides,
+            "domain_firewall_enabled": self.domain_firewall_enabled,
+            "private_firewall_enabled": self.private_firewall_enabled,
+            "public_firewall_enabled": self.public_firewall_enabled,
+            "domain_default_inbound_block": self.domain_default_inbound_block,
+            "private_default_inbound_block": self.private_default_inbound_block,
+            "public_default_inbound_block": self.public_default_inbound_block,
+            "domain_default_outbound_block": self.domain_default_outbound_block,
+            "private_default_outbound_block": self.private_default_outbound_block,
+            "public_default_outbound_block": self.public_default_outbound_block,
+            "all_firewall_profiles_enabled": self.all_firewall_profiles_enabled,
+            "dns_and_firewall_posture_healthy": self.dns_and_firewall_posture_healthy,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_network_firewall_and_dns_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsNetworkFirewallAndDnsPostureSpec:
+    """Validates a `kind: 'read_windows_network_firewall_and_dns_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_network_firewall_and_dns_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_network_firewall_and_dns_posture"
+        and kind_v.strip().lower() != "read_windows_network_firewall_and_dns_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_network_firewall_and_dns_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_network_firewall_and_dns_posture_spec()
+    if not (raw.keys() <= _READ_DNS_FIREWALL_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_DNS_FIREWALL_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_network_firewall_and_dns_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_dns: bool | None = None
+    if "expect_dnscache_running" in raw:
+        exp_dns = raw["expect_dnscache_running"]
+        if exp_dns is not None and type(exp_dns) is not bool:
+            raise ValueError(
+                "read_windows_network_firewall_and_dns_posture.expect_dnscache_running must be a boolean"
+            )
+
+    exp_fw: bool | None = None
+    if "expect_firewall_service_running" in raw:
+        exp_fw = raw["expect_firewall_service_running"]
+        if exp_fw is not None and type(exp_fw) is not bool:
+            raise ValueError(
+                "read_windows_network_firewall_and_dns_posture.expect_firewall_service_running must be a boolean"
+            )
+
+    exp_all: bool | None = None
+    if "expect_all_firewall_profiles_enabled" in raw:
+        exp_all = raw["expect_all_firewall_profiles_enabled"]
+        if exp_all is not None and type(exp_all) is not bool:
+            raise ValueError(
+                "read_windows_network_firewall_and_dns_posture.expect_all_firewall_profiles_enabled must be a boolean"
+            )
+
+    exp_hc: bool | None = None
+    if "expect_hosts_file_clean" in raw:
+        exp_hc = raw["expect_hosts_file_clean"]
+        if exp_hc is not None and type(exp_hc) is not bool:
+            raise ValueError(
+                "read_windows_network_firewall_and_dns_posture.expect_hosts_file_clean must be a boolean"
+            )
+
+    exp_llmnr: bool | None = None
+    if "expect_llmnr_disabled" in raw:
+        exp_llmnr = raw["expect_llmnr_disabled"]
+        if exp_llmnr is not None and type(exp_llmnr) is not bool:
+            raise ValueError(
+                "read_windows_network_firewall_and_dns_posture.expect_llmnr_disabled must be a boolean"
+            )
+
+    exp_hlth: bool | None = None
+    if "expect_dns_and_firewall_healthy" in raw:
+        exp_hlth = raw["expect_dns_and_firewall_healthy"]
+        if exp_hlth is not None and type(exp_hlth) is not bool:
+            raise ValueError(
+                "read_windows_network_firewall_and_dns_posture.expect_dns_and_firewall_healthy must be a boolean"
+            )
+
+    return _new_read_windows_network_firewall_and_dns_posture_spec(
+        exp_dns, exp_fw, exp_all, exp_hc, exp_llmnr, exp_hlth
+    )
+
+
+def _default_native_windows_network_firewall_and_dns_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_network_firewall_and_dns_posture
+
+        return read_win32_windows_network_firewall_and_dns_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_network_firewall_and_dns_posture(
+    spec: ReadWindowsNetworkFirewallAndDnsPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_dns_fw_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsNetworkFirewallAndDnsPostureOutcome:
+    """Zero-screenshot, zero-packet, zero-elevation, zero-PII Windows DNS/DoH, Hosts count & Firewall defaults sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsNetworkFirewallAndDnsPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_network_firewall_and_dns_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsNetworkFirewallAndDnsPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_network_firewall_and_dns_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_dns_fw_fn
+        if native_dns_fw_fn is not None
+        else _default_native_windows_network_firewall_and_dns_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsNetworkFirewallAndDnsPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="dns_firewall_posture_unavailable",
+            reason=(
+                f"read_windows_network_firewall_and_dns_posture: Windows DNS/Firewall posture unavailable "
+                f"({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    dns_st = str(raw.get("dnscache_service_state") or "unknown").strip().lower()
+    dns_start = str(raw.get("dnscache_start_type") or "unknown").strip().lower()
+    fw_st = str(raw.get("firewall_service_state") or "unknown").strip().lower()
+    fw_start = str(raw.get("firewall_start_type") or "unknown").strip().lower()
+    doh = str(raw.get("doh_auto_upgrade_mode") or "default").strip().lower()
+    llmnr_dis = bool(raw.get("llmnr_disabled_by_policy", False))
+    mdns_dis = bool(raw.get("mdns_disabled", False))
+    ipv6_dis = bool(raw.get("ipv6_disabled_components_nonzero", False))
+    h_read = bool(raw.get("hosts_file_readable", False))
+    h_cnt = max(0, int(raw.get("hosts_file_custom_entry_count") or 0))
+    h_ovr = bool(raw.get("hosts_file_has_custom_overrides", h_cnt > 0))
+    dom_en = bool(raw.get("domain_firewall_enabled", False))
+    prv_en = bool(raw.get("private_firewall_enabled", False))
+    pub_en = bool(raw.get("public_firewall_enabled", False))
+    dom_in = bool(raw.get("domain_default_inbound_block", True))
+    prv_in = bool(raw.get("private_default_inbound_block", True))
+    pub_in = bool(raw.get("public_default_inbound_block", True))
+    dom_out = bool(raw.get("domain_default_outbound_block", False))
+    prv_out = bool(raw.get("private_default_outbound_block", False))
+    pub_out = bool(raw.get("public_default_outbound_block", False))
+    all_fw = bool(raw.get("all_firewall_profiles_enabled", dom_en and prv_en and pub_en))
+    hlth = bool(raw.get("dns_and_firewall_posture_healthy", dns_st == "running" and fw_st == "running"))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "dnscache_service_state": dns_st,
+        "dnscache_start_type": dns_start,
+        "firewall_service_state": fw_st,
+        "firewall_start_type": fw_start,
+        "doh_auto_upgrade_mode": doh,
+        "llmnr_disabled_by_policy": llmnr_dis,
+        "mdns_disabled": mdns_dis,
+        "ipv6_disabled_components_nonzero": ipv6_dis,
+        "hosts_file_readable": h_read,
+        "hosts_file_custom_entry_count": h_cnt,
+        "hosts_file_has_custom_overrides": h_ovr,
+        "domain_firewall_enabled": dom_en,
+        "private_firewall_enabled": prv_en,
+        "public_firewall_enabled": pub_en,
+        "domain_default_inbound_block": dom_in,
+        "private_default_inbound_block": prv_in,
+        "public_default_inbound_block": pub_in,
+        "domain_default_outbound_block": dom_out,
+        "private_default_outbound_block": prv_out,
+        "public_default_outbound_block": pub_out,
+        "all_firewall_profiles_enabled": all_fw,
+        "dns_and_firewall_posture_healthy": hlth,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_dnscache_running, dns_st == "running", "dnscache_running", "dnscache_running_mismatch"),
+        (
+            spec.expect_firewall_service_running,
+            fw_st == "running",
+            "firewall_service_running",
+            "firewall_service_running_mismatch",
+        ),
+        (
+            spec.expect_all_firewall_profiles_enabled,
+            all_fw,
+            "all_firewall_profiles_enabled",
+            "firewall_profiles_mismatch",
+        ),
+        (spec.expect_hosts_file_clean, not h_ovr, "hosts_file_clean", "hosts_file_overrides_present"),
+        (spec.expect_llmnr_disabled, llmnr_dis, "llmnr_disabled_by_policy", "llmnr_policy_mismatch"),
+        (
+            spec.expect_dns_and_firewall_healthy,
+            hlth,
+            "dns_and_firewall_posture_healthy",
+            "dns_firewall_healthy_mismatch",
+        ),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsNetworkFirewallAndDnsPostureOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=(
+                    f"read_windows_network_firewall_and_dns_posture expected {fname}={exp_v}, "
+                    f"got {got_v} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadWindowsNetworkFirewallAndDnsPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_network_firewall_and_dns_posture: dnscache={dns_st}, mpssvc={fw_st}, "
+            f"fw_all={all_fw}, doh={doh}, hosts_entries={h_cnt} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+
 
 
 

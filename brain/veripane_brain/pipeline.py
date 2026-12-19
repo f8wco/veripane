@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 ConfirmationCallback = Callable[[GateDecision], Awaitable[bool]]
 
 
-@dataclass
+@dataclass(slots=True)
 class StepRecord:
     step_index: int
     frame_id: int
@@ -44,7 +44,7 @@ class StepRecord:
     refined_via_crop: bool = False
 
 
-@dataclass
+@dataclass(slots=True)
 class RunResult:
     completed: bool
     stopped_by_emergency: bool

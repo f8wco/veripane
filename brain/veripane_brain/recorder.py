@@ -78,7 +78,7 @@ _DUMMY_CLICK = ClickAction(x=500, y=500)
 _DEFAULT_RECORDER_GK = PreActionGatekeeper(SafetyConfig())
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class RecordedRawEvent:
     """Single captured OS interaction event prior to semantic compilation."""
 
@@ -94,7 +94,7 @@ class RecordedRawEvent:
     target_element: UiaElementInfo | None = None
 
 
-@dataclass
+@dataclass(slots=True)
 class CompiledPlaybookResult:
     ok: bool
     playbook: dict[str, Any]
