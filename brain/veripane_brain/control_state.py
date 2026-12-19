@@ -4752,6 +4752,40 @@ class ReadKeyboardStateSpec:
     expect_ime_open: bool | None = None
 
 
+_RKS_S0 = ReadKeyboardStateSpec.expect_caps_lock.__set__
+_RKS_S1 = ReadKeyboardStateSpec.expect_num_lock.__set__
+_RKS_S2 = ReadKeyboardStateSpec.expect_scroll_lock.__set__
+_RKS_S3 = ReadKeyboardStateSpec.expect_no_modifiers_pressed.__set__
+_RKS_S4 = ReadKeyboardStateSpec.expect_locale_prefix.__set__
+_RKS_S5 = ReadKeyboardStateSpec.expect_ime_open.__set__
+
+
+def _new_read_keyboard_state_spec(
+    expect_caps_lock: bool | None,
+    expect_num_lock: bool | None,
+    expect_scroll_lock: bool | None,
+    expect_no_modifiers_pressed: bool,
+    expect_locale_prefix: str,
+    expect_ime_open: bool | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadKeyboardStateSpec,
+    _s0: Any = _RKS_S0,
+    _s1: Any = _RKS_S1,
+    _s2: Any = _RKS_S2,
+    _s3: Any = _RKS_S3,
+    _s4: Any = _RKS_S4,
+    _s5: Any = _RKS_S5,
+) -> ReadKeyboardStateSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_caps_lock)
+    _s1(obj, expect_num_lock)
+    _s2(obj, expect_scroll_lock)
+    _s3(obj, expect_no_modifiers_pressed)
+    _s4(obj, expect_locale_prefix)
+    _s5(obj, expect_ime_open)
+    return obj
+
+
 @dataclass
 class ReadKeyboardStateOutcome:
     ok: bool
@@ -4828,12 +4862,11 @@ def parse_read_keyboard_state_spec(raw: dict[str, Any], *, index: int = 0) -> Re
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_keyboard_state":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_keyboard_state'")
+    if len(raw) == 1:
+        return _new_read_keyboard_state_spec(None, None, None, False, "", None)
     if not (raw.keys() <= _READ_KEYBOARD_STATE_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_KEYBOARD_STATE_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadKeyboardStateSpec()
 
     exp_caps: bool | None = None
     if "expect_caps_lock" in raw:
@@ -4883,7 +4916,7 @@ def parse_read_keyboard_state_spec(raw: dict[str, Any], *, index: int = 0) -> Re
                 raise ValueError(f"Validation failed at 'actions[{index}].expect_ime_open': boolean required")
             exp_ime = v
 
-    return ReadKeyboardStateSpec(exp_caps, exp_num, exp_scr, no_mods, loc, exp_ime)
+    return _new_read_keyboard_state_spec(exp_caps, exp_num, exp_scr, no_mods, loc, exp_ime)
 
 
 def _default_native_keyboard_state(hwnd: int) -> dict[str, Any] | None:
@@ -5094,6 +5127,36 @@ class ReadSystemMetricsSpec:
     expect_min_battery_pct: int | None = None
 
 
+_RSM_S0 = ReadSystemMetricsSpec.expect_unlocked.__set__
+_RSM_S1 = ReadSystemMetricsSpec.expect_min_idle_ms.__set__
+_RSM_S2 = ReadSystemMetricsSpec.expect_max_memory_load_pct.__set__
+_RSM_S3 = ReadSystemMetricsSpec.expect_on_ac_power.__set__
+_RSM_S4 = ReadSystemMetricsSpec.expect_min_battery_pct.__set__
+
+
+def _new_read_system_metrics_spec(
+    expect_unlocked: bool,
+    expect_min_idle_ms: int | None,
+    expect_max_memory_load_pct: int | None,
+    expect_on_ac_power: bool | None,
+    expect_min_battery_pct: int | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadSystemMetricsSpec,
+    _s0: Any = _RSM_S0,
+    _s1: Any = _RSM_S1,
+    _s2: Any = _RSM_S2,
+    _s3: Any = _RSM_S3,
+    _s4: Any = _RSM_S4,
+) -> ReadSystemMetricsSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_unlocked)
+    _s1(obj, expect_min_idle_ms)
+    _s2(obj, expect_max_memory_load_pct)
+    _s3(obj, expect_on_ac_power)
+    _s4(obj, expect_min_battery_pct)
+    return obj
+
+
 @dataclass
 class ReadSystemMetricsOutcome:
     ok: bool
@@ -5171,12 +5234,11 @@ def parse_read_system_metrics_spec(raw: dict[str, Any], *, index: int = 0) -> Re
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_system_metrics":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_system_metrics'")
+    if len(raw) == 1:
+        return _new_read_system_metrics_spec(False, None, None, None, None)
     if not (raw.keys() <= _READ_SYSTEM_METRICS_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_SYSTEM_METRICS_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadSystemMetricsSpec()
 
     unlocked = False
     if "expect_unlocked" in raw:
@@ -5222,7 +5284,7 @@ def parse_read_system_metrics_spec(raw: dict[str, Any], *, index: int = 0) -> Re
                 )
             min_batt = v if type(v) is int else int(v)
 
-    return ReadSystemMetricsSpec(unlocked, min_idle, max_mem, on_ac, min_batt)
+    return _new_read_system_metrics_spec(unlocked, min_idle, max_mem, on_ac, min_batt)
 
 
 def _default_native_system_metrics() -> dict[str, Any] | None:
@@ -5429,6 +5491,36 @@ class ReadActiveMenuSpec:
     max_items: int = 80
 
 
+_RAM_S0 = ReadActiveMenuSpec.require_open.__set__
+_RAM_S1 = ReadActiveMenuSpec.expect_item_contains.__set__
+_RAM_S2 = ReadActiveMenuSpec.expect_item_enabled.__set__
+_RAM_S3 = ReadActiveMenuSpec.include_separators.__set__
+_RAM_S4 = ReadActiveMenuSpec.max_items.__set__
+
+
+def _new_read_active_menu_spec(
+    require_open: bool,
+    expect_item_contains: str,
+    expect_item_enabled: bool | None,
+    include_separators: bool,
+    max_items: int,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadActiveMenuSpec,
+    _s0: Any = _RAM_S0,
+    _s1: Any = _RAM_S1,
+    _s2: Any = _RAM_S2,
+    _s3: Any = _RAM_S3,
+    _s4: Any = _RAM_S4,
+) -> ReadActiveMenuSpec:
+    obj = _new(_cls)
+    _s0(obj, require_open)
+    _s1(obj, expect_item_contains)
+    _s2(obj, expect_item_enabled)
+    _s3(obj, include_separators)
+    _s4(obj, max_items)
+    return obj
+
+
 @dataclass
 class ReadActiveMenuOutcome:
     ok: bool
@@ -5498,12 +5590,11 @@ def parse_read_active_menu_spec(raw: dict[str, Any], *, index: int = 0) -> ReadA
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_active_menu":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_active_menu'")
+    if len(raw) == 1:
+        return _new_read_active_menu_spec(False, "", None, False, 80)
     if not (raw.keys() <= _READ_ACTIVE_MENU_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_ACTIVE_MENU_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadActiveMenuSpec()
 
     req_open = False
     if "require_open" in raw:
@@ -5546,7 +5637,7 @@ def parse_read_active_menu_spec(raw: dict[str, Any], *, index: int = 0) -> ReadA
             raise ValueError(f"Validation failed at 'actions[{index}].max_items': integer in [1, 200] required")
         max_it = v if type(v) is int else int(v)
 
-    return ReadActiveMenuSpec(req_open, exp_item, exp_en, inc_sep, max_it)
+    return _new_read_active_menu_spec(req_open, exp_item, exp_en, inc_sep, max_it)
 
 
 def _default_native_active_menu(
@@ -5751,6 +5842,52 @@ class ReadWindowStateSpec:
     expect_not_cloaked: bool = False
 
 
+_RWS_S0 = ReadWindowStateSpec.hwnd.__set__
+_RWS_S1 = ReadWindowStateSpec.process_name.__set__
+_RWS_S2 = ReadWindowStateSpec.title_contains.__set__
+_RWS_S3 = ReadWindowStateSpec.expect_not_hung.__set__
+_RWS_S4 = ReadWindowStateSpec.expect_not_elevated.__set__
+_RWS_S5 = ReadWindowStateSpec.expect_state.__set__
+_RWS_S6 = ReadWindowStateSpec.expect_visible.__set__
+_RWS_S7 = ReadWindowStateSpec.expect_enabled.__set__
+_RWS_S8 = ReadWindowStateSpec.expect_not_cloaked.__set__
+
+
+def _new_read_window_state_spec(
+    hwnd: int | None,
+    process_name: str,
+    title_contains: str,
+    expect_not_hung: bool,
+    expect_not_elevated: bool,
+    expect_state: str,
+    expect_visible: bool | None,
+    expect_enabled: bool | None,
+    expect_not_cloaked: bool,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowStateSpec,
+    _s0: Any = _RWS_S0,
+    _s1: Any = _RWS_S1,
+    _s2: Any = _RWS_S2,
+    _s3: Any = _RWS_S3,
+    _s4: Any = _RWS_S4,
+    _s5: Any = _RWS_S5,
+    _s6: Any = _RWS_S6,
+    _s7: Any = _RWS_S7,
+    _s8: Any = _RWS_S8,
+) -> ReadWindowStateSpec:
+    obj = _new(_cls)
+    _s0(obj, hwnd)
+    _s1(obj, process_name)
+    _s2(obj, title_contains)
+    _s3(obj, expect_not_hung)
+    _s4(obj, expect_not_elevated)
+    _s5(obj, expect_state)
+    _s6(obj, expect_visible)
+    _s7(obj, expect_enabled)
+    _s8(obj, expect_not_cloaked)
+    return obj
+
+
 @dataclass
 class ReadWindowStateOutcome:
     ok: bool
@@ -5852,12 +5989,11 @@ def parse_read_window_state_spec(raw: dict[str, Any], *, index: int = 0) -> Read
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_window_state":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_window_state'")
+    if len(raw) == 1:
+        return _new_read_window_state_spec(None, "", "", False, False, "", None, None, False)
     if not (raw.keys() <= _READ_WINDOW_STATE_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_WINDOW_STATE_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadWindowStateSpec()
 
     hwnd_val: int | None = None
     if "hwnd" in raw:
@@ -5931,7 +6067,7 @@ def parse_read_window_state_spec(raw: dict[str, Any], *, index: int = 0) -> Read
         if type(exp_nc) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].expect_not_cloaked': boolean required")
 
-    return ReadWindowStateSpec(hwnd_val, proc_s, title_s, exp_nh, exp_ne, st_s, exp_vis, exp_en, exp_nc)
+    return _new_read_window_state_spec(hwnd_val, proc_s, title_s, exp_nh, exp_ne, st_s, exp_vis, exp_en, exp_nc)
 
 
 def _default_native_window_state(hwnd: int, monitor: Any) -> dict[str, Any] | None:
@@ -6231,6 +6367,40 @@ class ReadClipboardMetaSpec:
     max_files: int = 20
 
 
+_RCM_S0 = ReadClipboardMetaSpec.expect_non_empty.__set__
+_RCM_S1 = ReadClipboardMetaSpec.expect_has_format.__set__
+_RCM_S2 = ReadClipboardMetaSpec.expect_min_sequence.__set__
+_RCM_S3 = ReadClipboardMetaSpec.expect_sequence_changed_from.__set__
+_RCM_S4 = ReadClipboardMetaSpec.expect_owner_process.__set__
+_RCM_S5 = ReadClipboardMetaSpec.max_files.__set__
+
+
+def _new_read_clipboard_meta_spec(
+    expect_non_empty: bool,
+    expect_has_format: str,
+    expect_min_sequence: int | None,
+    expect_sequence_changed_from: int | None,
+    expect_owner_process: str,
+    max_files: int,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadClipboardMetaSpec,
+    _s0: Any = _RCM_S0,
+    _s1: Any = _RCM_S1,
+    _s2: Any = _RCM_S2,
+    _s3: Any = _RCM_S3,
+    _s4: Any = _RCM_S4,
+    _s5: Any = _RCM_S5,
+) -> ReadClipboardMetaSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_non_empty)
+    _s1(obj, expect_has_format)
+    _s2(obj, expect_min_sequence)
+    _s3(obj, expect_sequence_changed_from)
+    _s4(obj, expect_owner_process)
+    _s5(obj, max_files)
+    return obj
+
+
 @dataclass
 class ReadClipboardMetaOutcome:
     ok: bool
@@ -6302,12 +6472,11 @@ def parse_read_clipboard_meta_spec(raw: dict[str, Any], *, index: int = 0) -> Re
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_clipboard_meta":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_clipboard_meta'")
+    if len(raw) == 1:
+        return _new_read_clipboard_meta_spec(False, "", None, None, "", 20)
     if not (raw.keys() <= _READ_CLIPBOARD_META_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_CLIPBOARD_META_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadClipboardMetaSpec()
 
     exp_ne = False
     if "expect_non_empty" in raw:
@@ -6363,7 +6532,7 @@ def parse_read_clipboard_meta_spec(raw: dict[str, Any], *, index: int = 0) -> Re
             raise ValueError(f"Validation failed at 'actions[{index}].max_files': integer in [0, 100] required")
         max_f = v if type(v) is int else int(v)
 
-    return ReadClipboardMetaSpec(exp_ne, fmt_s, min_seq, chg_seq, own_s, max_f)
+    return _new_read_clipboard_meta_spec(exp_ne, fmt_s, min_seq, chg_seq, own_s, max_f)
 
 
 def _default_native_clipboard_meta(max_files: int) -> dict[str, Any] | None:
@@ -6653,6 +6822,48 @@ class ReadAudioStateSpec:
     expect_device_contains: str = ""
 
 
+_RAS_S0 = ReadAudioStateSpec.include_capture.__set__
+_RAS_S1 = ReadAudioStateSpec.peak_threshold.__set__
+_RAS_S2 = ReadAudioStateSpec.expect_muted.__set__
+_RAS_S3 = ReadAudioStateSpec.expect_mic_muted.__set__
+_RAS_S4 = ReadAudioStateSpec.expect_audio_playing.__set__
+_RAS_S5 = ReadAudioStateSpec.expect_min_volume.__set__
+_RAS_S6 = ReadAudioStateSpec.expect_max_volume.__set__
+_RAS_S7 = ReadAudioStateSpec.expect_device_contains.__set__
+
+
+def _new_read_audio_state_spec(
+    include_capture: bool,
+    peak_threshold: float,
+    expect_muted: bool | None,
+    expect_mic_muted: bool | None,
+    expect_audio_playing: bool | None,
+    expect_min_volume: float | None,
+    expect_max_volume: float | None,
+    expect_device_contains: str,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadAudioStateSpec,
+    _s0: Any = _RAS_S0,
+    _s1: Any = _RAS_S1,
+    _s2: Any = _RAS_S2,
+    _s3: Any = _RAS_S3,
+    _s4: Any = _RAS_S4,
+    _s5: Any = _RAS_S5,
+    _s6: Any = _RAS_S6,
+    _s7: Any = _RAS_S7,
+) -> ReadAudioStateSpec:
+    obj = _new(_cls)
+    _s0(obj, include_capture)
+    _s1(obj, peak_threshold)
+    _s2(obj, expect_muted)
+    _s3(obj, expect_mic_muted)
+    _s4(obj, expect_audio_playing)
+    _s5(obj, expect_min_volume)
+    _s6(obj, expect_max_volume)
+    _s7(obj, expect_device_contains)
+    return obj
+
+
 @dataclass
 class ReadAudioStateOutcome:
     ok: bool
@@ -6710,12 +6921,11 @@ def parse_read_audio_state_spec(raw: dict[str, Any], *, index: int = 0) -> ReadA
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_audio_state":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_audio_state'")
+    if len(raw) == 1:
+        return _new_read_audio_state_spec(True, 0.001, None, None, None, None, None, "")
     if not (raw.keys() <= _READ_AUDIO_STATE_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_AUDIO_STATE_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadAudioStateSpec()
 
     inc_cap = True
     if "include_capture" in raw:
@@ -6810,7 +7020,7 @@ def parse_read_audio_state_spec(raw: dict[str, Any], *, index: int = 0) -> ReadA
             else:
                 raise ValueError(f"Validation failed at 'actions[{index}].expect_device_contains': string required")
 
-    return ReadAudioStateSpec(inc_cap, pt_val, exp_muted, exp_mic, exp_play, min_v, max_v, dev_s)
+    return _new_read_audio_state_spec(inc_cap, pt_val, exp_muted, exp_mic, exp_play, min_v, max_v, dev_s)
 
 
 def _default_native_audio_state(include_capture: bool, peak_threshold: float) -> dict[str, Any] | None:
@@ -7027,6 +7237,52 @@ class ReadTrayIconsSpec:
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
 
 
+_RTI_S0 = ReadTrayIconsSpec.category.__set__
+_RTI_S1 = ReadTrayIconsSpec.target.__set__
+_RTI_S2 = ReadTrayIconsSpec.match_mode.__set__
+_RTI_S3 = ReadTrayIconsSpec.include_taskbar_apps.__set__
+_RTI_S4 = ReadTrayIconsSpec.include_overflow.__set__
+_RTI_S5 = ReadTrayIconsSpec.max_items.__set__
+_RTI_S6 = ReadTrayIconsSpec.require_found.__set__
+_RTI_S7 = ReadTrayIconsSpec.expect_contains.__set__
+_RTI_S8 = ReadTrayIconsSpec.compiled_regex.__set__
+
+
+def _new_read_tray_icons_spec(
+    category: str,
+    target: str,
+    match_mode: str,
+    include_taskbar_apps: bool,
+    include_overflow: bool,
+    max_items: int,
+    require_found: bool,
+    expect_contains: str,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadTrayIconsSpec,
+    _s0: Any = _RTI_S0,
+    _s1: Any = _RTI_S1,
+    _s2: Any = _RTI_S2,
+    _s3: Any = _RTI_S3,
+    _s4: Any = _RTI_S4,
+    _s5: Any = _RTI_S5,
+    _s6: Any = _RTI_S6,
+    _s7: Any = _RTI_S7,
+    _s8: Any = _RTI_S8,
+) -> ReadTrayIconsSpec:
+    obj = _new(_cls)
+    _s0(obj, category)
+    _s1(obj, target)
+    _s2(obj, match_mode)
+    _s3(obj, include_taskbar_apps)
+    _s4(obj, include_overflow)
+    _s5(obj, max_items)
+    _s6(obj, require_found)
+    _s7(obj, expect_contains)
+    _s8(obj, compiled_regex)
+    return obj
+
+
 @dataclass
 class ReadTrayIconsOutcome:
     ok: bool
@@ -7068,12 +7324,11 @@ def parse_read_tray_icons_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTr
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_tray_icons":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_tray_icons'")
+    if len(raw) == 1:
+        return _new_read_tray_icons_spec("", "", "contains", False, True, 60, False, "", None)
     if not (raw.keys() <= _READ_TRAY_ICONS_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_TRAY_ICONS_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadTrayIconsSpec()
 
     cat_s = ""
     if "category" in raw:
@@ -7146,7 +7401,7 @@ def parse_read_tray_icons_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTr
             else:
                 raise ValueError(f"Validation failed at 'actions[{index}].expect_contains': string required")
 
-    return ReadTrayIconsSpec(cat_s, tgt_s, mm, inc_apps, inc_ovf, max_it, req_f, exp_c, compiled)
+    return _new_read_tray_icons_spec(cat_s, tgt_s, mm, inc_apps, inc_ovf, max_it, req_f, exp_c, compiled)
 
 
 def _default_native_tray_icons(monitor: Any, spec: ReadTrayIconsSpec) -> dict[str, Any] | None:
@@ -7342,6 +7597,32 @@ class ReadNetworkStateSpec:
     expect_min_interfaces: int | None = None
 
 
+_RNS_S0 = ReadNetworkStateSpec.expect_online.__set__
+_RNS_S1 = ReadNetworkStateSpec.expect_interface_type.__set__
+_RNS_S2 = ReadNetworkStateSpec.expect_proxy_enabled.__set__
+_RNS_S3 = ReadNetworkStateSpec.expect_min_interfaces.__set__
+
+
+def _new_read_network_state_spec(
+    expect_online: bool | None,
+    expect_interface_type: str,
+    expect_proxy_enabled: bool | None,
+    expect_min_interfaces: int | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadNetworkStateSpec,
+    _s0: Any = _RNS_S0,
+    _s1: Any = _RNS_S1,
+    _s2: Any = _RNS_S2,
+    _s3: Any = _RNS_S3,
+) -> ReadNetworkStateSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_online)
+    _s1(obj, expect_interface_type)
+    _s2(obj, expect_proxy_enabled)
+    _s3(obj, expect_min_interfaces)
+    return obj
+
+
 @dataclass
 class ReadNetworkStateOutcome:
     ok: bool
@@ -7397,12 +7678,11 @@ def parse_read_network_state_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_network_state":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_network_state'")
+    if len(raw) == 1:
+        return _new_read_network_state_spec(None, "", None, None)
     if not (raw.keys() <= _READ_NETWORK_STATE_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_NETWORK_STATE_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadNetworkStateSpec()
 
     exp_on: bool | None = None
     if "expect_online" in raw:
@@ -7442,7 +7722,7 @@ def parse_read_network_state_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
                 )
             min_if = v if type(v) is int else int(v)
 
-    return ReadNetworkStateSpec(exp_on, it_s, exp_px, min_if)
+    return _new_read_network_state_spec(exp_on, it_s, exp_px, min_if)
 
 
 def _default_native_network_state() -> dict[str, Any] | None:
@@ -7635,6 +7915,56 @@ class ReadProcessListSpec:
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
 
 
+_RPL_S0 = ReadProcessListSpec.name.__set__
+_RPL_S1 = ReadProcessListSpec.match_mode.__set__
+_RPL_S2 = ReadProcessListSpec.include_memory.__set__
+_RPL_S3 = ReadProcessListSpec.top_by_memory.__set__
+_RPL_S4 = ReadProcessListSpec.max_items.__set__
+_RPL_S5 = ReadProcessListSpec.require_running.__set__
+_RPL_S6 = ReadProcessListSpec.expect_not_running.__set__
+_RPL_S7 = ReadProcessListSpec.expect_min_count.__set__
+_RPL_S8 = ReadProcessListSpec.expect_max_count.__set__
+_RPL_S9 = ReadProcessListSpec.compiled_regex.__set__
+
+
+def _new_read_process_list_spec(
+    name: str,
+    match_mode: str,
+    include_memory: bool,
+    top_by_memory: bool,
+    max_items: int,
+    require_running: bool,
+    expect_not_running: bool,
+    expect_min_count: int | None,
+    expect_max_count: int | None,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadProcessListSpec,
+    _s0: Any = _RPL_S0,
+    _s1: Any = _RPL_S1,
+    _s2: Any = _RPL_S2,
+    _s3: Any = _RPL_S3,
+    _s4: Any = _RPL_S4,
+    _s5: Any = _RPL_S5,
+    _s6: Any = _RPL_S6,
+    _s7: Any = _RPL_S7,
+    _s8: Any = _RPL_S8,
+    _s9: Any = _RPL_S9,
+) -> ReadProcessListSpec:
+    obj = _new(_cls)
+    _s0(obj, name)
+    _s1(obj, match_mode)
+    _s2(obj, include_memory)
+    _s3(obj, top_by_memory)
+    _s4(obj, max_items)
+    _s5(obj, require_running)
+    _s6(obj, expect_not_running)
+    _s7(obj, expect_min_count)
+    _s8(obj, expect_max_count)
+    _s9(obj, compiled_regex)
+    return obj
+
+
 @dataclass
 class ReadProcessListOutcome:
     ok: bool
@@ -7678,12 +8008,11 @@ def parse_read_process_list_spec(raw: dict[str, Any], *, index: int = 0) -> Read
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_process_list":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_process_list'")
+    if len(raw) == 1:
+        return _new_read_process_list_spec("", "contains", False, False, 50, False, False, None, None, None)
     if not (raw.keys() <= _READ_PROCESS_LIST_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_PROCESS_LIST_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadProcessListSpec()
 
     nm_s = ""
     if "name" in raw:
@@ -7771,7 +8100,7 @@ def parse_read_process_list_spec(raw: dict[str, Any], *, index: int = 0) -> Read
     if top_mem:
         inc_mem = True
 
-    return ReadProcessListSpec(nm_s, mm, inc_mem, top_mem, max_it, req_run, exp_not, min_c, max_c, compiled)
+    return _new_read_process_list_spec(nm_s, mm, inc_mem, top_mem, max_it, req_run, exp_not, min_c, max_c, compiled)
 
 
 def _default_native_process_list(spec: ReadProcessListSpec) -> dict[str, Any] | None:
@@ -7967,6 +8296,44 @@ class ReadDiskSpaceSpec:
     expect_max_used_pct: float | None = None
 
 
+_RDS_S0 = ReadDiskSpaceSpec.drive.__set__
+_RDS_S1 = ReadDiskSpaceSpec.include_removable.__set__
+_RDS_S2 = ReadDiskSpaceSpec.include_network.__set__
+_RDS_S3 = ReadDiskSpaceSpec.require_drive.__set__
+_RDS_S4 = ReadDiskSpaceSpec.expect_min_free_gb.__set__
+_RDS_S5 = ReadDiskSpaceSpec.expect_min_free_pct.__set__
+_RDS_S6 = ReadDiskSpaceSpec.expect_max_used_pct.__set__
+
+
+def _new_read_disk_space_spec(
+    drive: str,
+    include_removable: bool,
+    include_network: bool,
+    require_drive: bool,
+    expect_min_free_gb: float | None,
+    expect_min_free_pct: float | None,
+    expect_max_used_pct: float | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadDiskSpaceSpec,
+    _s0: Any = _RDS_S0,
+    _s1: Any = _RDS_S1,
+    _s2: Any = _RDS_S2,
+    _s3: Any = _RDS_S3,
+    _s4: Any = _RDS_S4,
+    _s5: Any = _RDS_S5,
+    _s6: Any = _RDS_S6,
+) -> ReadDiskSpaceSpec:
+    obj = _new(_cls)
+    _s0(obj, drive)
+    _s1(obj, include_removable)
+    _s2(obj, include_network)
+    _s3(obj, require_drive)
+    _s4(obj, expect_min_free_gb)
+    _s5(obj, expect_min_free_pct)
+    _s6(obj, expect_max_used_pct)
+    return obj
+
+
 @dataclass
 class ReadDiskSpaceOutcome:
     ok: bool
@@ -8014,12 +8381,11 @@ def parse_read_disk_space_spec(raw: dict[str, Any], *, index: int = 0) -> ReadDi
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_disk_space":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_disk_space'")
+    if len(raw) == 1:
+        return _new_read_disk_space_spec("", False, False, False, None, None, None)
     if not (raw.keys() <= _READ_DISK_SPACE_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_DISK_SPACE_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadDiskSpaceSpec()
 
     drv_norm = ""
     if "drive" in raw:
@@ -8111,7 +8477,7 @@ def parse_read_disk_space_spec(raw: dict[str, Any], *, index: int = 0) -> ReadDi
                 )
             max_used = fv
 
-    return ReadDiskSpaceSpec(drv_norm, inc_rem, inc_net, req_drv, min_gb, min_pct, max_used)
+    return _new_read_disk_space_spec(drv_norm, inc_rem, inc_net, req_drv, min_gb, min_pct, max_used)
 
 
 def _default_native_disk_space(spec: ReadDiskSpaceSpec) -> dict[str, Any] | None:
@@ -8313,6 +8679,40 @@ class ReadDisplayThemeSpec:
     expect_taskbar_auto_hide: bool | None = None
 
 
+_RDT_S0 = ReadDisplayThemeSpec.expect_apps_theme.__set__
+_RDT_S1 = ReadDisplayThemeSpec.expect_system_theme.__set__
+_RDT_S2 = ReadDisplayThemeSpec.expect_high_contrast.__set__
+_RDT_S3 = ReadDisplayThemeSpec.expect_transparency.__set__
+_RDT_S4 = ReadDisplayThemeSpec.expect_animations.__set__
+_RDT_S5 = ReadDisplayThemeSpec.expect_taskbar_auto_hide.__set__
+
+
+def _new_read_display_theme_spec(
+    expect_apps_theme: str,
+    expect_system_theme: str,
+    expect_high_contrast: bool | None,
+    expect_transparency: bool | None,
+    expect_animations: bool | None,
+    expect_taskbar_auto_hide: bool | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadDisplayThemeSpec,
+    _s0: Any = _RDT_S0,
+    _s1: Any = _RDT_S1,
+    _s2: Any = _RDT_S2,
+    _s3: Any = _RDT_S3,
+    _s4: Any = _RDT_S4,
+    _s5: Any = _RDT_S5,
+) -> ReadDisplayThemeSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_apps_theme)
+    _s1(obj, expect_system_theme)
+    _s2(obj, expect_high_contrast)
+    _s3(obj, expect_transparency)
+    _s4(obj, expect_animations)
+    _s5(obj, expect_taskbar_auto_hide)
+    return obj
+
+
 @dataclass
 class ReadDisplayThemeOutcome:
     ok: bool
@@ -8364,12 +8764,11 @@ def parse_read_display_theme_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_display_theme":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_display_theme'")
+    if len(raw) == 1:
+        return _new_read_display_theme_spec("", "", None, None, None, None)
     if not (raw.keys() <= _READ_DISPLAY_THEME_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_DISPLAY_THEME_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadDisplayThemeSpec()
 
     exp_apps = ""
     if "expect_apps_theme" in raw:
@@ -8415,7 +8814,7 @@ def parse_read_display_theme_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
         if exp_tb is not None and type(exp_tb) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].expect_taskbar_auto_hide': boolean required")
 
-    return ReadDisplayThemeSpec(exp_apps, exp_sys, exp_hc, exp_tr, exp_an, exp_tb)
+    return _new_read_display_theme_spec(exp_apps, exp_sys, exp_hc, exp_tr, exp_an, exp_tb)
 
 
 def _default_native_display_theme() -> dict[str, Any] | None:
@@ -8607,6 +9006,36 @@ class ReadSystemLocaleSpec:
     expect_utc_offset_minutes: int | None = None
 
 
+_RSL_S0 = ReadSystemLocaleSpec.expect_ui_language_prefix.__set__
+_RSL_S1 = ReadSystemLocaleSpec.expect_user_locale_prefix.__set__
+_RSL_S2 = ReadSystemLocaleSpec.expect_is_24h_clock.__set__
+_RSL_S3 = ReadSystemLocaleSpec.expect_decimal_separator.__set__
+_RSL_S4 = ReadSystemLocaleSpec.expect_utc_offset_minutes.__set__
+
+
+def _new_read_system_locale_spec(
+    expect_ui_language_prefix: str,
+    expect_user_locale_prefix: str,
+    expect_is_24h_clock: bool | None,
+    expect_decimal_separator: str,
+    expect_utc_offset_minutes: int | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadSystemLocaleSpec,
+    _s0: Any = _RSL_S0,
+    _s1: Any = _RSL_S1,
+    _s2: Any = _RSL_S2,
+    _s3: Any = _RSL_S3,
+    _s4: Any = _RSL_S4,
+) -> ReadSystemLocaleSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_ui_language_prefix)
+    _s1(obj, expect_user_locale_prefix)
+    _s2(obj, expect_is_24h_clock)
+    _s3(obj, expect_decimal_separator)
+    _s4(obj, expect_utc_offset_minutes)
+    return obj
+
+
 @dataclass
 class ReadSystemLocaleOutcome:
     ok: bool
@@ -8668,12 +9097,11 @@ def parse_read_system_locale_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_system_locale":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_system_locale'")
+    if len(raw) == 1:
+        return _new_read_system_locale_spec("", "", None, "", None)
     if not (raw.keys() <= _READ_SYSTEM_LOCALE_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_SYSTEM_LOCALE_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadSystemLocaleSpec()
 
     ui_lang = ""
     if "expect_ui_language_prefix" in raw:
@@ -8721,7 +9149,7 @@ def parse_read_system_locale_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
                 )
             off_val = v if type(v) is int else int(v)
 
-    return ReadSystemLocaleSpec(ui_lang, usr_loc, is_24, dec_sep, off_val)
+    return _new_read_system_locale_spec(ui_lang, usr_loc, is_24, dec_sep, off_val)
 
 
 def _default_native_system_locale() -> dict[str, Any] | None:
@@ -18442,6 +18870,371 @@ async def execute_read_display_color_and_icm_profile(
         reason=(
             f"read_display_color_and_icm_profile: {bpp}bpp/{col_res}-bit, icm={has_icm} (custom={cust_icm}), "
             f"color_filter={cf_mode}, mag_invert={mag_inv}, contrast={contrast}:1, untransformed={untr} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 82nd Zero-Coordinate Semantic Primitive: `read_windows_time_sync_and_clock_health`
+# ---------------------------------------------------------------------------
+
+_VALID_TIME_SYNC_TYPES = frozenset(("ntp", "nt5ds", "allsync", "nosync", "unknown"))
+
+_READ_TIME_SYNC_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_time_sync_configured",
+        "expect_time_sync_type",
+        "expect_w32time_running",
+        "expect_auto_dst_enabled",
+        "expect_rtc_is_utc",
+        "expect_clock_healthy",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsTimeSyncAndClockHealthSpec:
+    expect_time_sync_configured: bool | None = None
+    expect_time_sync_type: str = ""
+    expect_w32time_running: bool | None = None
+    expect_auto_dst_enabled: bool | None = None
+    expect_rtc_is_utc: bool | None = None
+    expect_clock_healthy: bool | None = None
+
+
+_RWTS_S0 = ReadWindowsTimeSyncAndClockHealthSpec.expect_time_sync_configured.__set__
+_RWTS_S1 = ReadWindowsTimeSyncAndClockHealthSpec.expect_time_sync_type.__set__
+_RWTS_S2 = ReadWindowsTimeSyncAndClockHealthSpec.expect_w32time_running.__set__
+_RWTS_S3 = ReadWindowsTimeSyncAndClockHealthSpec.expect_auto_dst_enabled.__set__
+_RWTS_S4 = ReadWindowsTimeSyncAndClockHealthSpec.expect_rtc_is_utc.__set__
+_RWTS_S5 = ReadWindowsTimeSyncAndClockHealthSpec.expect_clock_healthy.__set__
+
+
+def _new_read_windows_time_sync_and_clock_health_spec(
+    expect_time_sync_configured: bool | None,
+    expect_time_sync_type: str,
+    expect_w32time_running: bool | None,
+    expect_auto_dst_enabled: bool | None,
+    expect_rtc_is_utc: bool | None,
+    expect_clock_healthy: bool | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsTimeSyncAndClockHealthSpec,
+    _s0: Any = _RWTS_S0,
+    _s1: Any = _RWTS_S1,
+    _s2: Any = _RWTS_S2,
+    _s3: Any = _RWTS_S3,
+    _s4: Any = _RWTS_S4,
+    _s5: Any = _RWTS_S5,
+) -> ReadWindowsTimeSyncAndClockHealthSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_time_sync_configured)
+    _s1(obj, expect_time_sync_type)
+    _s2(obj, expect_w32time_running)
+    _s3(obj, expect_auto_dst_enabled)
+    _s4(obj, expect_rtc_is_utc)
+    _s5(obj, expect_clock_healthy)
+    return obj
+
+
+@dataclass
+class ReadWindowsTimeSyncAndClockHealthOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    w32time_service_state: str = "unknown"
+    w32time_start_type: str = "unknown"
+    time_sync_type: str = "unknown"
+    ntp_client_enabled: bool = False
+    special_poll_interval_seconds: int = 0
+    time_adjustment_100ns: int = 156250
+    time_increment_100ns: int = 156250
+    time_increment_ms: float = 15.625
+    time_adjustment_disabled: bool = True
+    clock_drift_ppm: float = 0.0
+    auto_dst_enabled: bool = True
+    rtc_is_utc: bool = False
+    utc_offset_minutes: int = 0
+    time_sync_configured: bool = False
+    clock_healthy: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "w32time_service_state": self.w32time_service_state,
+            "w32time_start_type": self.w32time_start_type,
+            "time_sync_type": self.time_sync_type,
+            "ntp_client_enabled": self.ntp_client_enabled,
+            "special_poll_interval_seconds": self.special_poll_interval_seconds,
+            "time_adjustment_100ns": self.time_adjustment_100ns,
+            "time_increment_100ns": self.time_increment_100ns,
+            "time_increment_ms": self.time_increment_ms,
+            "time_adjustment_disabled": self.time_adjustment_disabled,
+            "clock_drift_ppm": self.clock_drift_ppm,
+            "auto_dst_enabled": self.auto_dst_enabled,
+            "rtc_is_utc": self.rtc_is_utc,
+            "utc_offset_minutes": self.utc_offset_minutes,
+            "time_sync_configured": self.time_sync_configured,
+            "clock_healthy": self.clock_healthy,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_time_sync_and_clock_health_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsTimeSyncAndClockHealthSpec:
+    """Validates a `kind: 'read_windows_time_sync_and_clock_health'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_time_sync_and_clock_health action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_time_sync_and_clock_health"
+        and kind_v.strip().lower() != "read_windows_time_sync_and_clock_health"
+    ):
+        raise ValueError("action kind must be 'read_windows_time_sync_and_clock_health'")
+    if len(raw) == 1:
+        return _new_read_windows_time_sync_and_clock_health_spec(None, "", None, None, None, None)
+    if not (raw.keys() <= _READ_TIME_SYNC_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_TIME_SYNC_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_time_sync_and_clock_health has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_cfg: bool | None = None
+    if "expect_time_sync_configured" in raw:
+        exp_cfg = raw["expect_time_sync_configured"]
+        if exp_cfg is not None and type(exp_cfg) is not bool:
+            raise ValueError("read_windows_time_sync_and_clock_health.expect_time_sync_configured must be a boolean")
+
+    exp_t = ""
+    if "expect_time_sync_type" in raw:
+        v = raw["expect_time_sync_type"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_windows_time_sync_and_clock_health.expect_time_sync_type must be a string")
+            exp_t = v if v in _VALID_TIME_SYNC_TYPES else v.strip().lower()
+            if exp_t and exp_t not in _VALID_TIME_SYNC_TYPES:
+                raise ValueError(
+                    f"read_windows_time_sync_and_clock_health.expect_time_sync_type must be one of {sorted(_VALID_TIME_SYNC_TYPES)}"
+                )
+
+    exp_run: bool | None = None
+    if "expect_w32time_running" in raw:
+        exp_run = raw["expect_w32time_running"]
+        if exp_run is not None and type(exp_run) is not bool:
+            raise ValueError("read_windows_time_sync_and_clock_health.expect_w32time_running must be a boolean")
+
+    exp_dst: bool | None = None
+    if "expect_auto_dst_enabled" in raw:
+        exp_dst = raw["expect_auto_dst_enabled"]
+        if exp_dst is not None and type(exp_dst) is not bool:
+            raise ValueError("read_windows_time_sync_and_clock_health.expect_auto_dst_enabled must be a boolean")
+
+    exp_rtc: bool | None = None
+    if "expect_rtc_is_utc" in raw:
+        exp_rtc = raw["expect_rtc_is_utc"]
+        if exp_rtc is not None and type(exp_rtc) is not bool:
+            raise ValueError("read_windows_time_sync_and_clock_health.expect_rtc_is_utc must be a boolean")
+
+    exp_hlth: bool | None = None
+    if "expect_clock_healthy" in raw:
+        exp_hlth = raw["expect_clock_healthy"]
+        if exp_hlth is not None and type(exp_hlth) is not bool:
+            raise ValueError("read_windows_time_sync_and_clock_health.expect_clock_healthy must be a boolean")
+
+    return _new_read_windows_time_sync_and_clock_health_spec(exp_cfg, exp_t, exp_run, exp_dst, exp_rtc, exp_hlth)
+
+
+def _default_native_windows_time_sync_and_clock_health() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_time_sync_and_clock_health
+
+        return read_win32_windows_time_sync_and_clock_health()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_time_sync_and_clock_health(
+    spec: ReadWindowsTimeSyncAndClockHealthSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_time_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsTimeSyncAndClockHealthOutcome:
+    """Executes `kind: 'read_windows_time_sync_and_clock_health'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadWindowsTimeSyncAndClockHealthOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_windows_time_sync_and_clock_health",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsTimeSyncAndClockHealthOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_windows_time_sync_and_clock_health blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_time_fn
+        if native_time_fn is not None
+        else _default_native_windows_time_sync_and_clock_health
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsTimeSyncAndClockHealthOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="time_sync_clock_unavailable",
+            reason=f"read_windows_time_sync_and_clock_health: Win32 time/clock API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    svc_st = str(raw.get("w32time_service_state") or "unknown").strip().lower()
+    st_type = str(raw.get("w32time_start_type") or "unknown").strip().lower()
+    sync_t = str(raw.get("time_sync_type") or "unknown").strip().lower()
+    if sync_t not in _VALID_TIME_SYNC_TYPES:
+        sync_t = "unknown"
+    ntp_en = bool(raw.get("ntp_client_enabled", False))
+    poll_s = max(0, int(raw.get("special_poll_interval_seconds") or 0))
+    adj_100 = max(0, int(raw.get("time_adjustment_100ns") or 156250))
+    inc_100 = max(1, int(raw.get("time_increment_100ns") or 156250))
+    inc_ms = round(float(raw.get("time_increment_ms", inc_100 / 10000.0)), 3)
+    adj_dis = bool(raw.get("time_adjustment_disabled", True))
+    drift = round(float(raw.get("clock_drift_ppm", 0.0)), 2)
+    auto_dst = bool(raw.get("auto_dst_enabled", True))
+    rtc_utc = bool(raw.get("rtc_is_utc", False))
+    utc_off = int(raw.get("utc_offset_minutes", 0))
+    sync_cfg = bool(raw.get("time_sync_configured", (sync_t != "nosync") and ntp_en and (st_type != "disabled")))
+    healthy = bool(raw.get("clock_healthy", sync_cfg and abs(drift) <= 500.0))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "w32time_service_state": svc_st,
+        "w32time_start_type": st_type,
+        "time_sync_type": sync_t,
+        "ntp_client_enabled": ntp_en,
+        "special_poll_interval_seconds": poll_s,
+        "time_adjustment_100ns": adj_100,
+        "time_increment_100ns": inc_100,
+        "time_increment_ms": inc_ms,
+        "time_adjustment_disabled": adj_dis,
+        "clock_drift_ppm": drift,
+        "auto_dst_enabled": auto_dst,
+        "rtc_is_utc": rtc_utc,
+        "utc_offset_minutes": utc_off,
+        "time_sync_configured": sync_cfg,
+        "clock_healthy": healthy,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_time_sync_configured is not None and sync_cfg != spec.expect_time_sync_configured:
+        return ReadWindowsTimeSyncAndClockHealthOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="time_sync_configured_mismatch",
+            reason=f"read_windows_time_sync_and_clock_health expected time_sync_configured={spec.expect_time_sync_configured}, got {sync_cfg} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_time_sync_type and sync_t != spec.expect_time_sync_type:
+        return ReadWindowsTimeSyncAndClockHealthOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="time_sync_type_mismatch",
+            reason=f"read_windows_time_sync_and_clock_health expected time_sync_type={spec.expect_time_sync_type!r}, got {sync_t!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_w32time_running is not None and (svc_st == "running") != spec.expect_w32time_running:
+        return ReadWindowsTimeSyncAndClockHealthOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="w32time_running_mismatch",
+            reason=f"read_windows_time_sync_and_clock_health expected w32time_running={spec.expect_w32time_running}, got state={svc_st!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_auto_dst_enabled is not None and auto_dst != spec.expect_auto_dst_enabled:
+        return ReadWindowsTimeSyncAndClockHealthOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="auto_dst_mismatch",
+            reason=f"read_windows_time_sync_and_clock_health expected auto_dst_enabled={spec.expect_auto_dst_enabled}, got {auto_dst} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_rtc_is_utc is not None and rtc_utc != spec.expect_rtc_is_utc:
+        return ReadWindowsTimeSyncAndClockHealthOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="rtc_utc_mismatch",
+            reason=f"read_windows_time_sync_and_clock_health expected rtc_is_utc={spec.expect_rtc_is_utc}, got {rtc_utc} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_clock_healthy is not None and healthy != spec.expect_clock_healthy:
+        return ReadWindowsTimeSyncAndClockHealthOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="clock_healthy_mismatch",
+            reason=f"read_windows_time_sync_and_clock_health expected clock_healthy={spec.expect_clock_healthy}, got {healthy} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadWindowsTimeSyncAndClockHealthOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_time_sync_and_clock_health: sync={sync_t} (configured={sync_cfg}), "
+            f"w32time={svc_st}/{st_type}, tick={inc_ms}ms, drift={drift}ppm, utc={utc_off:+d}m, "
+            f"healthy={healthy} in {elapsed:.2f} ms"
         ),
         **common,
     )

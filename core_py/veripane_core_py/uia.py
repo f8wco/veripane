@@ -16561,3 +16561,198 @@ def read_win32_display_color_and_icm_profile() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_display_color_and_icm_profile failed: %s", exc)
         return None
+
+
+_TIME_SYNC_LOCK = threading.Lock()
+_TIME_SYNC_DLLS: tuple[Any, Any] | None = None
+_TIME_SYNC_TLS = threading.local()
+
+_W32TIME_STATE_MAP: dict[int, str] = {
+    1: "stopped",
+    2: "start_pending",
+    3: "stop_pending",
+    4: "running",
+    5: "continue_pending",
+    6: "pause_pending",
+    7: "paused",
+}
+_W32TIME_START_MAP: dict[int, str] = {
+    0: "boot",
+    1: "system",
+    2: "automatic",
+    3: "manual",
+    4: "disabled",
+}
+_W32TIME_TYPE_SET = frozenset(("ntp", "nt5ds", "allsync", "nosync"))
+
+
+class _SSP_TIME(ctypes.Structure):
+    _fields_ = [
+        ("dwServiceType", wintypes.DWORD),
+        ("dwCurrentState", wintypes.DWORD),
+        ("dwControlsAccepted", wintypes.DWORD),
+        ("dwWin32ExitCode", wintypes.DWORD),
+        ("dwServiceSpecificExitCode", wintypes.DWORD),
+        ("dwCheckPoint", wintypes.DWORD),
+        ("dwWaitHint", wintypes.DWORD),
+        ("dwProcessId", wintypes.DWORD),
+        ("dwServiceFlags", wintypes.DWORD),
+    ]
+
+
+def _get_time_sync_dlls() -> tuple[Any, Any]:
+    global _TIME_SYNC_DLLS
+    if _TIME_SYNC_DLLS is not None:
+        return _TIME_SYNC_DLLS
+    with _TIME_SYNC_LOCK:
+        if _TIME_SYNC_DLLS is not None:
+            return _TIME_SYNC_DLLS
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetSystemTimeAdjustment.argtypes = [
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.DWORD),
+            ctypes.POINTER(wintypes.BOOL),
+        ]
+        k32.GetSystemTimeAdjustment.restype = wintypes.BOOL
+        adv = ctypes.WinDLL("advapi32", use_last_error=True)
+        adv.OpenSCManagerW.argtypes = [wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD]
+        adv.OpenSCManagerW.restype = wintypes.HANDLE
+        adv.OpenServiceW.argtypes = [wintypes.HANDLE, wintypes.LPCWSTR, wintypes.DWORD]
+        adv.OpenServiceW.restype = wintypes.HANDLE
+        adv.QueryServiceStatusEx.argtypes = [
+            wintypes.HANDLE,
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        adv.QueryServiceStatusEx.restype = wintypes.BOOL
+        adv.CloseServiceHandle.argtypes = [wintypes.HANDLE]
+        adv.CloseServiceHandle.restype = wintypes.BOOL
+        _TIME_SYNC_DLLS = (k32, adv)
+    return _TIME_SYNC_DLLS
+
+
+def read_win32_windows_time_sync_and_clock_health() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Time (W32Time) sync posture, clock drift & DST health reader.
+
+    Uses only pre-bound Microsoft-signed `kernel32.dll` + `advapi32.dll` + non-elevated HKLM `winreg`.
+    Strictly zero PII: never reads `NtpServer` hostnames, IP addresses, domain controllers, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        k32, adv = _get_time_sync_dlls()
+        buf = getattr(_TIME_SYNC_TLS, "buf", None)
+        if buf is None:
+            adj = wintypes.DWORD(0)
+            inc = wintypes.DWORD(0)
+            dis = wintypes.BOOL(0)
+            ssp = _SSP_TIME()
+            needed = wintypes.DWORD(0)
+            buf = (
+                adj,
+                ctypes.byref(adj),
+                inc,
+                ctypes.byref(inc),
+                dis,
+                ctypes.byref(dis),
+                ssp,
+                ctypes.byref(ssp),
+                ctypes.sizeof(ssp),
+                needed,
+                ctypes.byref(needed),
+            )
+            _TIME_SYNC_TLS.buf = buf
+        adj, p_adj, inc, p_inc, dis, p_dis, ssp, p_ssp, ssp_sz, needed, p_needed = buf
+
+        adj_100ns = 156250
+        inc_100ns = 156250
+        adj_disabled = True
+        if k32.GetSystemTimeAdjustment(p_adj, p_inc, p_dis):
+            adj_100ns = int(adj.value)
+            inc_100ns = int(inc.value) or 156250
+            adj_disabled = bool(dis.value)
+        inc_ms = round(inc_100ns / 10000.0, 3)
+        drift_ppm = (
+            0.0
+            if (adj_disabled or inc_100ns <= 0)
+            else round(((adj_100ns - inc_100ns) / float(inc_100ns)) * 1_000_000.0, 2)
+        )
+
+        svc_state = "unknown"
+        scm = adv.OpenSCManagerW(None, None, 0x0001)  # SC_MANAGER_CONNECT
+        if scm:
+            try:
+                svc = adv.OpenServiceW(scm, "W32Time", 0x0004)  # SERVICE_QUERY_STATUS
+                if svc:
+                    try:
+                        if adv.QueryServiceStatusEx(svc, 0, p_ssp, ssp_sz, p_needed):
+                            svc_state = _W32TIME_STATE_MAP.get(int(ssp.dwCurrentState), "unknown")
+                    finally:
+                        adv.CloseServiceHandle(svc)
+                else:
+                    svc_state = "not_installed"
+            finally:
+                adv.CloseServiceHandle(scm)
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        kread = winreg.KEY_READ
+
+        def _q(subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(hklm, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        st_v = _q(r"SYSTEM\CurrentControlSet\Services\W32Time", "Start")
+        start_type = _W32TIME_START_MAP.get(int(st_v), "unknown") if isinstance(st_v, int) else "unknown"
+
+        t_raw = str(_q(r"SYSTEM\CurrentControlSet\Services\W32Time\Parameters", "Type") or "").strip().lower()
+        sync_type = t_raw if t_raw in _W32TIME_TYPE_SET else "unknown"
+
+        ntp_en_v = _q(r"SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient", "Enabled")
+        ntp_enabled = bool(isinstance(ntp_en_v, int) and ntp_en_v == 1)
+
+        poll_v = _q(r"SYSTEM\CurrentControlSet\Services\W32Time\TimeProviders\NtpClient", "SpecialPollInterval")
+        poll_sec = int(poll_v) if (isinstance(poll_v, int) and poll_v >= 0) else 0
+
+        dst_dis_v = _q(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "DynamicDaylightTimeDisabled")
+        auto_dst = not bool(isinstance(dst_dis_v, int) and dst_dis_v == 1)
+
+        rtc_v = _q(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "RealTimeIsUniversal")
+        rtc_utc = bool(isinstance(rtc_v, int) and rtc_v == 1)
+
+        bias_v = _q(r"SYSTEM\CurrentControlSet\Control\TimeZoneInformation", "ActiveTimeBias")
+        utc_offset_min = 0
+        if isinstance(bias_v, int):
+            signed_bias = (bias_v - 0x100000000) if bias_v >= 0x80000000 else bias_v
+            utc_offset_min = -int(signed_bias)
+
+        sync_configured = bool((sync_type != "nosync") and ntp_enabled and (start_type != "disabled"))
+        clock_healthy = bool(sync_configured and abs(drift_ppm) <= 500.0)
+
+        return {
+            "w32time_service_state": svc_state,
+            "w32time_start_type": start_type,
+            "time_sync_type": sync_type,
+            "ntp_client_enabled": ntp_enabled,
+            "special_poll_interval_seconds": poll_sec,
+            "time_adjustment_100ns": adj_100ns,
+            "time_increment_100ns": inc_100ns,
+            "time_increment_ms": inc_ms,
+            "time_adjustment_disabled": adj_disabled,
+            "clock_drift_ppm": drift_ppm,
+            "auto_dst_enabled": auto_dst,
+            "rtc_is_utc": rtc_utc,
+            "utc_offset_minutes": utc_offset_min,
+            "time_sync_configured": sync_configured,
+            "clock_healthy": clock_healthy,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_time_sync_and_clock_health failed: %s", exc)
+        return None
