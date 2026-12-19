@@ -23637,6 +23637,353 @@ async def execute_read_windows_certificate_store_and_trust_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 92nd Zero-Coordinate Primitive: `read_windows_remote_access_and_smb_posture`
+# ---------------------------------------------------------------------------
+
+_READ_REMOTE_ACCESS_SMB_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_rdp_disabled",
+        "expect_rdp_hardened_or_disabled",
+        "expect_smb1_disabled",
+        "expect_no_insecure_smb_guest",
+        "expect_no_remote_shell_running",
+        "expect_remote_assistance_disabled",
+        "expect_remote_access_hardened",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsRemoteAccessAndSmbPostureSpec:
+    expect_rdp_disabled: bool | None = None
+    expect_rdp_hardened_or_disabled: bool | None = None
+    expect_smb1_disabled: bool | None = None
+    expect_no_insecure_smb_guest: bool | None = None
+    expect_no_remote_shell_running: bool | None = None
+    expect_remote_assistance_disabled: bool | None = None
+    expect_remote_access_hardened: bool | None = None
+
+
+_RRA_S0 = ReadWindowsRemoteAccessAndSmbPostureSpec.expect_rdp_disabled.__set__
+_RRA_S1 = ReadWindowsRemoteAccessAndSmbPostureSpec.expect_rdp_hardened_or_disabled.__set__
+_RRA_S2 = ReadWindowsRemoteAccessAndSmbPostureSpec.expect_smb1_disabled.__set__
+_RRA_S3 = ReadWindowsRemoteAccessAndSmbPostureSpec.expect_no_insecure_smb_guest.__set__
+_RRA_S4 = ReadWindowsRemoteAccessAndSmbPostureSpec.expect_no_remote_shell_running.__set__
+_RRA_S5 = ReadWindowsRemoteAccessAndSmbPostureSpec.expect_remote_assistance_disabled.__set__
+_RRA_S6 = ReadWindowsRemoteAccessAndSmbPostureSpec.expect_remote_access_hardened.__set__
+
+
+def _new_read_windows_remote_access_and_smb_posture_spec(
+    expect_rdp_disabled: bool | None = None,
+    expect_rdp_hardened_or_disabled: bool | None = None,
+    expect_smb1_disabled: bool | None = None,
+    expect_no_insecure_smb_guest: bool | None = None,
+    expect_no_remote_shell_running: bool | None = None,
+    expect_remote_assistance_disabled: bool | None = None,
+    expect_remote_access_hardened: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsRemoteAccessAndSmbPostureSpec,
+    _s0: Any = _RRA_S0,
+    _s1: Any = _RRA_S1,
+    _s2: Any = _RRA_S2,
+    _s3: Any = _RRA_S3,
+    _s4: Any = _RRA_S4,
+    _s5: Any = _RRA_S5,
+    _s6: Any = _RRA_S6,
+) -> ReadWindowsRemoteAccessAndSmbPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_rdp_disabled)
+    _s1(obj, expect_rdp_hardened_or_disabled)
+    _s2(obj, expect_smb1_disabled)
+    _s3(obj, expect_no_insecure_smb_guest)
+    _s4(obj, expect_no_remote_shell_running)
+    _s5(obj, expect_remote_assistance_disabled)
+    _s6(obj, expect_remote_access_hardened)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsRemoteAccessAndSmbPostureOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    rdp_enabled: bool = False
+    rdp_nla_required: bool = False
+    rdp_service_state: str = "unknown"
+    remote_assistance_enabled: bool = False
+    winrm_service_state: str = "unknown"
+    winrm_start_type: str = "unknown"
+    openssh_server_installed: bool = False
+    openssh_server_service_state: str = "not_installed"
+    smb_server_service_state: str = "unknown"
+    smb1_protocol_enabled: bool = False
+    smb_server_require_signing: bool = False
+    smb_client_require_signing: bool = False
+    smb_insecure_guest_auth_allowed: bool = False
+    any_remote_shell_running: bool = False
+    rdp_hardened_or_disabled: bool = True
+    remote_access_posture_hardened: bool = True
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "rdp_enabled": self.rdp_enabled,
+            "rdp_nla_required": self.rdp_nla_required,
+            "rdp_service_state": self.rdp_service_state,
+            "remote_assistance_enabled": self.remote_assistance_enabled,
+            "winrm_service_state": self.winrm_service_state,
+            "winrm_start_type": self.winrm_start_type,
+            "openssh_server_installed": self.openssh_server_installed,
+            "openssh_server_service_state": self.openssh_server_service_state,
+            "smb_server_service_state": self.smb_server_service_state,
+            "smb1_protocol_enabled": self.smb1_protocol_enabled,
+            "smb_server_require_signing": self.smb_server_require_signing,
+            "smb_client_require_signing": self.smb_client_require_signing,
+            "smb_insecure_guest_auth_allowed": self.smb_insecure_guest_auth_allowed,
+            "any_remote_shell_running": self.any_remote_shell_running,
+            "rdp_hardened_or_disabled": self.rdp_hardened_or_disabled,
+            "remote_access_posture_hardened": self.remote_access_posture_hardened,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_remote_access_and_smb_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsRemoteAccessAndSmbPostureSpec:
+    """Validates a `kind: 'read_windows_remote_access_and_smb_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_remote_access_and_smb_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_remote_access_and_smb_posture"
+        and kind_v.strip().lower() != "read_windows_remote_access_and_smb_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_remote_access_and_smb_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_remote_access_and_smb_posture_spec()
+    if not (raw.keys() <= _READ_REMOTE_ACCESS_SMB_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_REMOTE_ACCESS_SMB_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_remote_access_and_smb_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    vals: list[bool | None] = []
+    for fname in (
+        "expect_rdp_disabled",
+        "expect_rdp_hardened_or_disabled",
+        "expect_smb1_disabled",
+        "expect_no_insecure_smb_guest",
+        "expect_no_remote_shell_running",
+        "expect_remote_assistance_disabled",
+        "expect_remote_access_hardened",
+    ):
+        v = raw.get(fname)
+        if v is not None and type(v) is not bool:
+            raise ValueError(f"read_windows_remote_access_and_smb_posture.{fname} must be a boolean")
+        vals.append(v)
+
+    return _new_read_windows_remote_access_and_smb_posture_spec(*vals)
+
+
+def _default_native_windows_remote_access_and_smb_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_remote_access_and_smb_posture
+
+        return read_win32_windows_remote_access_and_smb_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_remote_access_and_smb_posture(
+    spec: ReadWindowsRemoteAccessAndSmbPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_remote_smb_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsRemoteAccessAndSmbPostureOutcome:
+    """Zero-screenshot, zero-packet, zero-elevation, zero-PII Windows Remote Access (RDP/NLA/WinRM/OpenSSH) & SMB posture sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsRemoteAccessAndSmbPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_remote_access_and_smb_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsRemoteAccessAndSmbPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_remote_access_and_smb_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_remote_smb_fn
+        if native_remote_smb_fn is not None
+        else _default_native_windows_remote_access_and_smb_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsRemoteAccessAndSmbPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="remote_access_smb_posture_unavailable",
+            reason=(
+                f"read_windows_remote_access_and_smb_posture: Windows remote access / SMB posture unavailable "
+                f"({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    rdp_en = bool(raw.get("rdp_enabled", False))
+    rdp_nla = bool(raw.get("rdp_nla_required", False))
+    rdp_st = str(raw.get("rdp_service_state") or "unknown").strip().lower()
+    ra_en = bool(raw.get("remote_assistance_enabled", False))
+    winrm_st = str(raw.get("winrm_service_state") or "unknown").strip().lower()
+    winrm_start = str(raw.get("winrm_start_type") or "unknown").strip().lower()
+    sshd_st = str(raw.get("openssh_server_service_state") or "not_installed").strip().lower()
+    sshd_inst = bool(raw.get("openssh_server_installed", sshd_st != "not_installed"))
+    smb_st = str(raw.get("smb_server_service_state") or "unknown").strip().lower()
+    smb1_en = bool(raw.get("smb1_protocol_enabled", False))
+    smb_srv_sig = bool(raw.get("smb_server_require_signing", False))
+    smb_cli_sig = bool(raw.get("smb_client_require_signing", False))
+    smb_guest = bool(raw.get("smb_insecure_guest_auth_allowed", False))
+    any_shell = bool(raw.get("any_remote_shell_running", winrm_st == "running" or sshd_st == "running"))
+    rdp_hard = bool(raw.get("rdp_hardened_or_disabled", (not rdp_en) or rdp_nla))
+    hardened = bool(
+        raw.get(
+            "remote_access_posture_hardened",
+            rdp_hard and (not smb1_en) and (not smb_guest) and (not ra_en),
+        )
+    )
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "rdp_enabled": rdp_en,
+        "rdp_nla_required": rdp_nla,
+        "rdp_service_state": rdp_st,
+        "remote_assistance_enabled": ra_en,
+        "winrm_service_state": winrm_st,
+        "winrm_start_type": winrm_start,
+        "openssh_server_installed": sshd_inst,
+        "openssh_server_service_state": sshd_st,
+        "smb_server_service_state": smb_st,
+        "smb1_protocol_enabled": smb1_en,
+        "smb_server_require_signing": smb_srv_sig,
+        "smb_client_require_signing": smb_cli_sig,
+        "smb_insecure_guest_auth_allowed": smb_guest,
+        "any_remote_shell_running": any_shell,
+        "rdp_hardened_or_disabled": rdp_hard,
+        "remote_access_posture_hardened": hardened,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_rdp_disabled, not rdp_en, "rdp_disabled", "rdp_enabled_unexpected"),
+        (
+            spec.expect_rdp_hardened_or_disabled,
+            rdp_hard,
+            "rdp_hardened_or_disabled",
+            "rdp_not_hardened",
+        ),
+        (spec.expect_smb1_disabled, not smb1_en, "smb1_disabled", "smb1_enabled_unexpected"),
+        (
+            spec.expect_no_insecure_smb_guest,
+            not smb_guest,
+            "no_insecure_smb_guest",
+            "smb_insecure_guest_allowed",
+        ),
+        (
+            spec.expect_no_remote_shell_running,
+            not any_shell,
+            "no_remote_shell_running",
+            "remote_shell_running_unexpected",
+        ),
+        (
+            spec.expect_remote_assistance_disabled,
+            not ra_en,
+            "remote_assistance_disabled",
+            "remote_assistance_enabled",
+        ),
+        (
+            spec.expect_remote_access_hardened,
+            hardened,
+            "remote_access_posture_hardened",
+            "remote_access_posture_not_hardened",
+        ),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsRemoteAccessAndSmbPostureOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=(
+                    f"read_windows_remote_access_and_smb_posture expected {fname}={exp_v}, "
+                    f"got {got_v} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadWindowsRemoteAccessAndSmbPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_remote_access_and_smb_posture: rdp={rdp_en}(nla={rdp_nla}), "
+            f"winrm={winrm_st}, sshd={sshd_st}, smb1={smb1_en}, hardened={hardened} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
 
 
 

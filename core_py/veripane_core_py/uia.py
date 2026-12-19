@@ -13557,15 +13557,18 @@ def _sanitize_friendly_app_name(raw: str) -> str:
 def read_win32_default_apps(*, targets: tuple[str, ...] | None = None) -> dict[str, Any] | None:
     """Zero-screenshot, zero-path Windows default protocol & file-extension handler sentinel.
 
-    Uses only Microsoft-signed `shlwapi.dll` (TLS `IQueryAssociations::Init` once per target +
-    `GetString` for `ASSOCSTR_FRIENDLYAPPNAME` and `ASSOCSTR_PROGID`, with `AssocQueryStringW`
-    fallback) restricted strictly to `CURATED_DEFAULT_APP_TARGETS` (13 standard desktop
-    protocols/extensions). Never returns executable full paths, user-profile directories,
-    or custom command-line templates.
+    Uses only Microsoft-signed `shlwapi.dll` (TLS `IQueryAssociations::Init` + `ASSOCSTR_PROGID`
+    first, skipping `ASSOCSTR_FRIENDLYAPPNAME` on unhandled extensions, deduplicating repeated
+    live ProgIDs within each call, and using non-indirect `HKCR\\<ProgId>\\Application\\ApplicationName`
+    before `ASSOCSTR_FRIENDLYAPPNAME`, with `AssocQueryStringW` fallback) restricted strictly to
+    `CURATED_DEFAULT_APP_TARGETS` (13 standard desktop protocols/extensions). Never returns
+    executable full paths, user-profile directories, or custom command-line templates.
     """
     if not IS_WINDOWS:
         return None
     try:
+        import winreg
+
         if targets:
             work: list[tuple[str, str]] = []
             seen: set[str] = set()
@@ -13589,33 +13592,55 @@ def read_win32_default_apps(*, targets: tuple[str, ...] | None = None) -> dict[s
         buf, sz, p_sz = st
         qa, fn_init, fn_get = _get_defapp_tls_iqa(shl)
         q_str = shl.AssocQueryStringW
+        hkcr = winreg.HKEY_CLASSES_ROOT
+        kread = winreg.KEY_READ
+        # Strictly per-call local ProgID -> FriendlyAppName map (zero cross-call caching!)
+        progid_app: dict[str, str] = {}
 
         entries: list[dict[str, Any]] = []
         by_target: dict[str, dict[str, Any]] = {}
         handled_cnt = 0
         unhandled_cnt = 0
         for tgt, tkind in work:
-            if qa is not None and fn_init is not None and fn_get is not None:
+            use_iqa = qa is not None and fn_init is not None and fn_get is not None
+            if use_iqa:
                 hr_i = int(fn_init(qa, 0, tgt, None, None))
                 if hr_i == 0:
-                    sz.value = 256
-                    hr_app = int(fn_get(qa, 0, 4, None, buf, p_sz))  # ASSOCSTR_FRIENDLYAPPNAME = 4
-                    app_name = _sanitize_friendly_app_name(buf.value) if hr_app == 0 else ""
                     sz.value = 256
                     hr_pid = int(fn_get(qa, 0, 20, None, buf, p_sz))  # ASSOCSTR_PROGID = 20
                     prog_id = str(buf.value or "").strip()[:100] if hr_pid == 0 else ""
                 else:
-                    app_name = ""
                     prog_id = ""
             else:
-                sz.value = 256
-                hr_app = int(q_str(0, 4, tgt, None, buf, p_sz))
-                app_name = _sanitize_friendly_app_name(buf.value) if hr_app == 0 else ""
                 sz.value = 256
                 hr_pid = int(q_str(0, 20, tgt, None, buf, p_sz))
                 prog_id = str(buf.value or "").strip()[:100] if hr_pid == 0 else ""
 
             open_with = (not prog_id) or (prog_id.lower() in ("unknown", "undecided"))
+            if open_with:
+                app_name = ""
+            else:
+                cached_app = progid_app.get(prog_id)
+                if cached_app is not None:
+                    app_name = cached_app
+                else:
+                    app_name = ""
+                    try:
+                        with winreg.OpenKey(hkcr, f"{prog_id}\\Application", 0, kread) as ak:
+                            v, _ = winreg.QueryValueEx(ak, "ApplicationName")
+                            if isinstance(v, str) and v and not v.startswith("@"):
+                                app_name = _sanitize_friendly_app_name(v)
+                    except OSError:
+                        pass
+                    if not app_name:
+                        sz.value = 256
+                        if use_iqa:
+                            hr_app = int(fn_get(qa, 0, 4, None, buf, p_sz))  # ASSOCSTR_FRIENDLYAPPNAME = 4
+                        else:
+                            hr_app = int(q_str(0, 4, tgt, None, buf, p_sz))
+                        app_name = _sanitize_friendly_app_name(buf.value) if hr_app == 0 else ""
+                    progid_app[prog_id] = app_name
+
             has_handler = bool(app_name) and (not open_with)
             if has_handler:
                 handled_cnt += 1
@@ -18137,6 +18162,124 @@ def read_win32_windows_certificate_store_and_trust_posture() -> dict[str, Any] |
         }
     except Exception as exc:
         logger.debug("read_win32_windows_certificate_store_and_trust_posture failed: %s", exc)
+        return None
+
+
+def read_win32_windows_remote_access_and_smb_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-packet, zero-elevation, zero-PII Windows Remote Access (RDP/NLA/WinRM/OpenSSH) & SMB posture sentinel.
+
+    Uses only pre-bound Microsoft-signed `advapi32.dll` SCM (`TermService`, `WinRM`, `sshd`,
+    `LanmanServer`) and non-elevated HKLM `winreg` keys. Returns ONLY booleans and canonical
+    service/start enums — NEVER exposes RDP port numbers, SMB share names, UNC paths,
+    WinRM TrustedHosts/IPs, SSH keys, usernames, or hostnames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        adv = _get_scm_adv()
+        svc_states: dict[str, str] = {
+            "TermService": "unknown",
+            "WinRM": "unknown",
+            "sshd": "not_installed",
+            "LanmanServer": "unknown",
+        }
+        scm = adv.OpenSCManagerW(None, None, 0x0001)  # SC_MANAGER_CONNECT
+        if scm:
+            try:
+                ssp = _SERVICE_STATUS_PROCESS()
+                p_ssp = ctypes.byref(ssp)
+                needed = wintypes.DWORD(0)
+                p_needed = ctypes.byref(needed)
+                for svc_name in ("TermService", "WinRM", "sshd", "LanmanServer"):
+                    hs = adv.OpenServiceW(scm, svc_name, 0x0004)  # SERVICE_QUERY_STATUS
+                    if hs:
+                        try:
+                            ssp.dwCurrentState = 0
+                            if adv.QueryServiceStatusEx(hs, 0, p_ssp, _SCM_SSP_SZ, p_needed):
+                                svc_states[svc_name] = _SCM_STATE_NAMES.get(int(ssp.dwCurrentState), "unknown")
+                        finally:
+                            adv.CloseServiceHandle(hs)
+                    else:
+                        err = ctypes.get_last_error()
+                        svc_states[svc_name] = "access_denied" if err == 5 else "not_installed"
+            finally:
+                adv.CloseServiceHandle(scm)
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        kread = winreg.KEY_READ
+
+        def _q(subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(hklm, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        deny_ts_v = _q(r"SYSTEM\CurrentControlSet\Control\Terminal Server", "fDenyTSConnections")
+        rdp_enabled = isinstance(deny_ts_v, int) and deny_ts_v == 0
+
+        nla_v = _q(r"SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp", "UserAuthentication")
+        rdp_nla_req = isinstance(nla_v, int) and nla_v == 1
+
+        ra_v = _q(r"SYSTEM\CurrentControlSet\Control\Remote Assistance", "fAllowToGetHelp")
+        ra_enabled = isinstance(ra_v, int) and ra_v == 1
+
+        winrm_start_v = _q(r"SYSTEM\CurrentControlSet\Services\WinRM", "Start")
+        winrm_start = _SVC_START_MAP.get(winrm_start_v, "unknown") if isinstance(winrm_start_v, int) else "unknown"
+
+        smb1_v = _q(r"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters", "SMB1")
+        smb1_enabled = isinstance(smb1_v, int) and smb1_v == 1
+
+        smb_srv_sig_v = _q(
+            r"SYSTEM\CurrentControlSet\Services\LanmanServer\Parameters", "RequireSecuritySignature"
+        )
+        smb_srv_sig = isinstance(smb_srv_sig_v, int) and smb_srv_sig_v == 1
+
+        smb_cli_sig_v = _q(
+            r"SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters", "RequireSecuritySignature"
+        )
+        smb_cli_sig = isinstance(smb_cli_sig_v, int) and smb_cli_sig_v == 1
+
+        guest_v = _q(r"SYSTEM\CurrentControlSet\Services\LanmanWorkstation\Parameters", "AllowInsecureGuestAuth")
+        guest_pol_v = _q(r"SOFTWARE\Policies\Microsoft\Windows\LanmanWorkstation", "AllowInsecureGuestAuth")
+        insecure_guest = (
+            (isinstance(guest_pol_v, int) and guest_pol_v == 1)
+            or (guest_pol_v is None and isinstance(guest_v, int) and guest_v == 1)
+        )
+
+        rdp_st = svc_states["TermService"]
+        winrm_st = svc_states["WinRM"]
+        sshd_st = svc_states["sshd"]
+        smb_st = svc_states["LanmanServer"]
+
+        sshd_installed = sshd_st != "not_installed"
+        any_shell_run = (winrm_st == "running") or (sshd_st == "running")
+        rdp_hardened = (not rdp_enabled) or rdp_nla_req
+        hardened = bool(rdp_hardened and (not smb1_enabled) and (not insecure_guest) and (not ra_enabled))
+
+        return {
+            "rdp_enabled": rdp_enabled,
+            "rdp_nla_required": rdp_nla_req,
+            "rdp_service_state": rdp_st,
+            "remote_assistance_enabled": ra_enabled,
+            "winrm_service_state": winrm_st,
+            "winrm_start_type": winrm_start,
+            "openssh_server_installed": sshd_installed,
+            "openssh_server_service_state": sshd_st,
+            "smb_server_service_state": smb_st,
+            "smb1_protocol_enabled": smb1_enabled,
+            "smb_server_require_signing": smb_srv_sig,
+            "smb_client_require_signing": smb_cli_sig,
+            "smb_insecure_guest_auth_allowed": insecure_guest,
+            "any_remote_shell_running": any_shell_run,
+            "rdp_hardened_or_disabled": rdp_hardened,
+            "remote_access_posture_hardened": hardened,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_remote_access_and_smb_posture failed: %s", exc)
         return None
 
 
