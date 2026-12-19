@@ -17551,6 +17551,157 @@ def read_win32_windows_device_encryption_and_tpm_posture() -> dict[str, Any] | N
         return None
 
 
+_CRASH_DUMP_MODE_MAP: dict[int, str] = {
+    0: "none",
+    1: "complete",
+    2: "kernel",
+    3: "small_minidump",
+    7: "automatic",
+}
+_EVTLOG_TLS = threading.local()
+
+
+def read_win32_windows_event_log_and_reliability_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-elevation, zero-PII Windows Event Log, WER crash-dialog & CrashControl posture reader.
+
+    Uses only pre-bound Microsoft-signed `advapi32.dll` SCM (`SC_MANAGER_CONNECT` + `SERVICE_QUERY_STATUS`)
+    and non-elevated HKLM/HKCU `winreg`. Strictly zero PII: never reads event messages/XML, crash dump paths
+    (`DumpFile`/`MinidumpDir`/`DumpFolder`), WER report queues, hostnames, SIDs, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        ev_state = "unknown"
+        wer_state = "unknown"
+        adv = _get_scm_adv()
+        scm = adv.OpenSCManagerW(None, None, 0x0001)  # SC_MANAGER_CONNECT
+        if scm:
+            try:
+                buf = getattr(_EVTLOG_TLS, "scm_buf", None)
+                if buf is None:
+                    ssp = _SERVICE_STATUS_PROCESS()
+                    needed = wintypes.DWORD(0)
+                    buf = (ssp, ctypes.byref(ssp), needed, ctypes.byref(needed))
+                    _EVTLOG_TLS.scm_buf = buf
+                ssp, p_ssp, needed, p_needed = buf
+                for svc_name in ("EventLog", "WerSvc"):
+                    hs = adv.OpenServiceW(scm, svc_name, 0x0004)  # SERVICE_QUERY_STATUS
+                    if hs:
+                        try:
+                            ssp.dwCurrentState = 0
+                            if adv.QueryServiceStatusEx(hs, 0, p_ssp, _SCM_SSP_SZ, p_needed):
+                                st = _SCM_STATE_NAMES.get(int(ssp.dwCurrentState), "unknown")
+                            else:
+                                st = "unknown"
+                        finally:
+                            adv.CloseServiceHandle(hs)
+                    else:
+                        err = ctypes.get_last_error()
+                        st = "access_denied" if err == 5 else "not_installed"
+                    if svc_name == "EventLog":
+                        ev_state = st
+                    else:
+                        wer_state = st
+            finally:
+                adv.CloseServiceHandle(scm)
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        hkcu = winreg.HKEY_CURRENT_USER
+        kread = winreg.KEY_READ
+
+        def _q(root: Any, subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(root, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        def _exists(root: Any, subkey: str) -> bool:
+            try:
+                with winreg.OpenKey(root, subkey, 0, kread):
+                    return True
+            except OSError:
+                return False
+
+        ev_start_v = _q(hklm, r"SYSTEM\CurrentControlSet\Services\EventLog", "Start")
+        ev_start = _SVC_START_MAP.get(ev_start_v, "unknown") if isinstance(ev_start_v, int) else "unknown"
+
+        wer_start_v = _q(hklm, r"SYSTEM\CurrentControlSet\Services\WerSvc", "Start")
+        wer_start = _SVC_START_MAP.get(wer_start_v, "unknown") if isinstance(wer_start_v, int) else "unknown"
+
+        wer_pol_key = r"SOFTWARE\Policies\Microsoft\Windows\Windows Error Reporting"
+        wer_key = r"SOFTWARE\Microsoft\Windows\Windows Error Reporting"
+        wer_pol_dis = _q(hklm, wer_pol_key, "Disabled")
+        wer_hklm_dis = _q(hklm, wer_key, "Disabled")
+        wer_disabled = bool(
+            (isinstance(wer_pol_dis, int) and wer_pol_dis == 1)
+            or (isinstance(wer_hklm_dis, int) and wer_hklm_dis == 1)
+        )
+
+        wer_pol_ui = _q(hklm, wer_pol_key, "DontShowUI")
+        wer_hklm_ui = _q(hklm, wer_key, "DontShowUI")
+        wer_hkcu_ui = _q(hkcu, r"Software\Microsoft\Windows\Windows Error Reporting", "DontShowUI")
+        wer_dont_show_ui = bool(
+            (isinstance(wer_pol_ui, int) and wer_pol_ui == 1)
+            or (isinstance(wer_hklm_ui, int) and wer_hklm_ui == 1)
+            or (isinstance(wer_hkcu_ui, int) and wer_hkcu_ui == 1)
+        )
+
+        wer_local_dumps = _exists(hklm, r"SOFTWARE\Microsoft\Windows\Windows Error Reporting\LocalDumps")
+
+        cc_key = r"SYSTEM\CurrentControlSet\Control\CrashControl"
+        cd_v = _q(hklm, cc_key, "CrashDumpEnabled")
+        crash_dump_mode = _CRASH_DUMP_MODE_MAP.get(cd_v, "unknown") if isinstance(cd_v, int) else "unknown"
+
+        ar_v = _q(hklm, cc_key, "AutoReboot")
+        crash_auto_reboot = bool(isinstance(ar_v, int) and ar_v == 1)
+
+        le_v = _q(hklm, cc_key, "LogEvent")
+        crash_log_event = bool(isinstance(le_v, int) and le_v == 1)
+
+        app_max_v = _q(hklm, r"SYSTEM\CurrentControlSet\Services\EventLog\Application", "MaxSize")
+        app_max_mb: float | None = (
+            round(app_max_v / 1048576.0, 2) if isinstance(app_max_v, int) and app_max_v > 0 else None
+        )
+        sys_max_v = _q(hklm, r"SYSTEM\CurrentControlSet\Services\EventLog\System", "MaxSize")
+        sys_max_mb: float | None = (
+            round(sys_max_v / 1048576.0, 2) if isinstance(sys_max_v, int) and sys_max_v > 0 else None
+        )
+
+        ds_v = _q(hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Reliability", "DirtyShutdown")
+        dirty_shutdown = bool(isinstance(ds_v, int) and ds_v == 1)
+
+        st_v = _q(hklm, r"SOFTWARE\Policies\Microsoft\Windows NT\Reliability", "ShutdownReasonOn")
+        shutdown_tracker = bool(isinstance(st_v, int) and st_v == 1)
+
+        ev_healthy = bool(ev_state == "running" and ev_start != "disabled")
+
+        return {
+            "eventlog_service_state": ev_state,
+            "eventlog_start_type": ev_start,
+            "wer_service_state": wer_state,
+            "wer_start_type": wer_start,
+            "wer_disabled": wer_disabled,
+            "wer_dont_show_ui": wer_dont_show_ui,
+            "wer_local_dumps_configured": wer_local_dumps,
+            "crash_dump_mode": crash_dump_mode,
+            "crash_auto_reboot_enabled": crash_auto_reboot,
+            "crash_log_event_enabled": crash_log_event,
+            "application_log_max_mb": app_max_mb,
+            "system_log_max_mb": sys_max_mb,
+            "dirty_shutdown_flag": dirty_shutdown,
+            "shutdown_event_tracker_enabled": shutdown_tracker,
+            "event_logging_healthy": ev_healthy,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_event_log_and_reliability_posture failed: %s", exc)
+        return None
+
+
+
 
 
 

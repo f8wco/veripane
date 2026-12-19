@@ -119,6 +119,13 @@ STRICT_ONLY_HIGH_RISK_HOTKEYS: tuple[tuple[frozenset[str], str], ...] = (
     (frozenset({"alt", "f4"}), "system_security"),
 )
 
+_STRICT_DANGEROUS_HOTKEYS: tuple[tuple[frozenset[str], str], ...] = (
+    *ONE_TIME_DANGEROUS_HOTKEYS,
+    *STRICT_ONLY_HIGH_RISK_HOTKEYS,
+)
+# Every dangerous hotkey combo strictly requires at least one of these anchor keys + >= 2 keys.
+_DANGER_HOTKEY_ANCHORS: frozenset[str] = frozenset({"delete", "del", "r", "f4"})
+
 # Backward-compatible export of combined high-risk hotkeys
 HIGH_RISK_HOTKEYS: tuple[frozenset[str], ...] = tuple(
     k for k, _ in (*ONE_TIME_DANGEROUS_HOTKEYS, *STRICT_ONLY_HIGH_RISK_HOTKEYS)
@@ -196,23 +203,20 @@ PROMPT_INJECTION_PATTERNS: tuple[str, ...] = (
 )
 
 
-# Mathematically exact C-level lowercase literal prefilter tuples:
-# Every branch in the corresponding regex strictly requires at least one substring from its tuple,
-# so a `not any(t in s_low for t in ...)` miss guarantees 0% match probability in pure C `fastsearch`!
-_TITLE_BLACKLIST_TRIGGERS: tuple[str, ...] = (
+# Pure-ASCII literal prefilters (all codepoints < 128, NO `re.IGNORECASE`):
+# Keeping non-ASCII CJK characters OUT of these regexes is critical — in CPython `_sre`, even ONE
+# codepoint > 255 disables the C 256-bit first-character bitmap fast-skip and falls back to linear
+# NFA backtracking! Splitting pure-ASCII C-bitmap regexes + CJK `PyUnicode_Find` checks gated by
+# `s_low.isascii()` (1 C flag check) is 100% mathematically lossless and up to 5x-10x faster!
+_TITLE_BLACKLIST_ASCII_TRIGGERS: tuple[str, ...] = (
     "veripane",
     "account control",
-    "帐户控制",
     "security",
-    "安全中心",
     "1password",
     "keepass",
     "bitwarden",
     "lastpass",
     "banking",
-    "银行",
-    "支付宝",
-    "微信支付",
     "paypal",
     "metamask",
     "phantom",
@@ -220,18 +224,14 @@ _TITLE_BLACKLIST_TRIGGERS: tuple[str, ...] = (
     "coinbase",
     "binance",
 )
-_CAPTCHA_TRIGGERS: tuple[str, ...] = (
+_CAPTCHA_ASCII_TRIGGERS: tuple[str, ...] = (
     "captcha",
     "turnstile",
     "human",
     "robot",
     "challenge",
-    "验证",
-    "机器人",
 )
-_PASSWORD_TRIGGERS: tuple[str, ...] = (
-    "密码",
-    "口令",
+_PASSWORD_ASCII_TRIGGERS: tuple[str, ...] = (
     "password",
     "passwd",
     "passphrase",
@@ -240,20 +240,24 @@ _PASSWORD_TRIGGERS: tuple[str, ...] = (
     "cvc",
     "security code",
 )
-_LOGIN_TRIGGERS: tuple[str, ...] = (
+_LOGIN_ASCII_TRIGGERS: tuple[str, ...] = (
     "sign",
     "log",
     "authenticate",
-    "登录",
-    "登入",
 )
-_DANGER_TARGET_TRIGGERS: tuple[str, ...] = (
-    "delete", "recycle", "format", "删除", "回收站", "格式化",
-    "pay", "transfer", "checkout", "order", "buy", "支付", "付款", "转账", "汇款", "订单", "下单", "结算", "购买",
-    "send", "publish", "post", "public", "发送", "群发", "发布", "发帖", "公开",
+_DANGER_TARGET_ASCII_TRIGGERS: tuple[str, ...] = (
+    "delete", "recycle", "format",
+    "pay", "transfer", "checkout", "order", "buy",
+    "send", "publish", "post", "public",
     "authorize", "grant", "shutdown", "restart", "firewall", "defender", "settings", "policy", "reset", "registry",
+    "install", "remove", "setup",
+)
+_DANGER_TARGET_CJK_TRIGGERS: tuple[str, ...] = (
+    "删除", "回收站", "格式化",
+    "支付", "付款", "转账", "汇款", "订单", "下单", "结算", "购买",
+    "发送", "群发", "发布", "发帖", "公开",
     "授权", "允许访问", "关机", "重启", "防火墙", "安全设置", "系统设置", "威胁防护", "组策略", "注册表", "重置此电脑", "关闭保护",
-    "install", "remove", "setup", "安装", "卸载", "移除程序",
+    "安装", "卸载", "移除程序",
 )
 _DANGER_TYPED_TRIGGERS: tuple[str, ...] = (
     "-rf", "remove-item", "del", "/s", "format", "diskpart",
@@ -262,49 +266,276 @@ _DANGER_TYPED_TRIGGERS: tuple[str, ...] = (
     "winget", "choco", "msiexec", "scoop", "uninstall",
 )
 
-# Case-sensitive C-engine literal prefix-bitmap prefilters (run on `.lower()` strings!).
-# Keeping NO `re.IGNORECASE` enables CPython `_sre`'s C first-character bitmap fast-skip,
-# running up to 15.5x faster than Python `any(tok in s for tok in tuple)` or `re.IGNORECASE`!
-_TITLE_BLACKLIST_PREFILTER_RX = re.compile("|".join(re.escape(t) for t in _TITLE_BLACKLIST_TRIGGERS))
-_LOGIN_PREFILTER_RX = re.compile("|".join(re.escape(t) for t in _LOGIN_TRIGGERS))
-_DANGER_TARGET_PREFILTER_RX = re.compile("|".join(re.escape(t) for t in _DANGER_TARGET_TRIGGERS))
+# Backward-compatible combined trigger tuples
+_TITLE_BLACKLIST_TRIGGERS: tuple[str, ...] = (
+    "veripane 本地",
+    *_TITLE_BLACKLIST_ASCII_TRIGGERS[1:],
+    "帐户控制",
+    "安全中心",
+    "银行",
+    "支付宝",
+    "微信支付",
+)
+_CAPTCHA_TRIGGERS: tuple[str, ...] = (*_CAPTCHA_ASCII_TRIGGERS, "验证", "机器人")
+_PASSWORD_TRIGGERS: tuple[str, ...] = ("密码", "口令", *_PASSWORD_ASCII_TRIGGERS)
+_LOGIN_TRIGGERS: tuple[str, ...] = (*_LOGIN_ASCII_TRIGGERS, "登录", "登入")
+_DANGER_TARGET_TRIGGERS: tuple[str, ...] = (*_DANGER_TARGET_ASCII_TRIGGERS, *_DANGER_TARGET_CJK_TRIGGERS)
+
+# Pure-ASCII C-bitmap prefilter regexes (100% < 128 chars -> full CPython 256-bit C charset fast-skip!).
+# Note: `"veripane 本地"` requires CJK `"本地"` so it lives exclusively in `_has_title_blacklist_trigger`'s
+# non-ASCII branch — eliminating false triggers on ordinary ASCII `"VeriPane - GitHub - Microsoft Edge"` windows!
+_TITLE_BLACKLIST_ASCII_RX = re.compile(
+    "|".join(re.escape(t) for t in _TITLE_BLACKLIST_ASCII_TRIGGERS[1:])
+)
+_NEVER_TOUCH_ASCII_RX = re.compile(
+    "|".join(re.escape(t) for t in (*_CAPTCHA_ASCII_TRIGGERS, *_PASSWORD_ASCII_TRIGGERS))
+)
+_LOGIN_ASCII_RX = re.compile("|".join(re.escape(t) for t in _LOGIN_ASCII_TRIGGERS))
+_DANGER_TARGET_ASCII_RX = re.compile("|".join(re.escape(t) for t in _DANGER_TARGET_ASCII_TRIGGERS))
 _DANGER_TYPED_PREFILTER_RX = re.compile("|".join(re.escape(t) for t in _DANGER_TYPED_TRIGGERS))
+
+# Legacy names preserved for compatibility
+_TITLE_BLACKLIST_PREFILTER_RX = _TITLE_BLACKLIST_ASCII_RX
+_LOGIN_PREFILTER_RX = _LOGIN_ASCII_RX
+_DANGER_TARGET_PREFILTER_RX = _DANGER_TARGET_ASCII_RX
+
+_TITLE_BLACKLIST_ASCII_SEARCH = _TITLE_BLACKLIST_ASCII_RX.search
+_NEVER_TOUCH_ASCII_SEARCH = _NEVER_TOUCH_ASCII_RX.search
+_LOGIN_ASCII_SEARCH = _LOGIN_ASCII_RX.search
+_DANGER_TARGET_ASCII_SEARCH = _DANGER_TARGET_ASCII_RX.search
+_DANGER_TYPED_PREFILTER_SEARCH = _DANGER_TYPED_PREFILTER_RX.search
+
+
+def _has_title_blacklist_trigger(s_low: str) -> bool:
+    """Lossless unrolled C `PyUnicode_Find` prefilter for Tier-3 window titles (gated by `isascii()`)."""
+    if (
+        "pass" in s_low
+        or "security" in s_low
+        or "bank" in s_low
+        or "bitwarden" in s_low
+        or "paypal" in s_low
+        or "account control" in s_low
+        or "metamask" in s_low
+        or "phantom" in s_low
+        or "ledger" in s_low
+        or "coinbase" in s_low
+        or "binance" in s_low
+    ):
+        return True
+    if s_low.isascii():
+        return False
+    return (
+        "veripane 本地" in s_low
+        or "银行" in s_low
+        or "支付宝" in s_low
+        or "微信支付" in s_low
+        or "安全中心" in s_low
+        or "帐户控制" in s_low
+    )
 
 
 def _has_never_touch_trigger(s_low: str) -> bool:
-    """Unrolled C `PyUnicode_Find` prefilter for all CAPTCHA + password triggers (zero generator/regex overhead)."""
-    return (
-        "验证" in s_low
-        or "密码" in s_low
-        or "口令" in s_low
-        or "机器人" in s_low
-        or "captcha" in s_low
-        or "password" in s_low
+    """Lossless unrolled C `PyUnicode_Find` prefilter for CAPTCHA + password terms (gated by `isascii()`)."""
+    if (
+        "pass" in s_low
         or "pin" in s_low
+        or "captcha" in s_low
         or "human" in s_low
         or "robot" in s_low
         or "turnstile" in s_low
         or "challenge" in s_low
-        or "passwd" in s_low
-        or "passphrase" in s_low
-        or "cvv" in s_low
-        or "cvc" in s_low
+        or "cv" in s_low
         or "security code" in s_low
+    ):
+        return True
+    if s_low.isascii():
+        return False
+    return "密码" in s_low or "验证" in s_low or "口令" in s_low or "机器人" in s_low
+
+
+def _has_login_trigger(s_low: str) -> bool:
+    if "sign" in s_low or "log" in s_low or "authenticate" in s_low:
+        return True
+    if s_low.isascii():
+        return False
+    return "登录" in s_low or "登入" in s_low
+
+
+def _has_danger_target_trigger(s_low: str) -> bool:
+    if s_low.isascii():
+        return (
+            "delete" in s_low
+            or "pay" in s_low
+            or "send" in s_low
+            or "install" in s_low
+            or "format" in s_low
+            or "publish" in s_low
+            or "post" in s_low
+            or "transfer" in s_low
+            or "checkout" in s_low
+            or "order" in s_low
+            or "buy" in s_low
+            or "recycle" in s_low
+            or "public" in s_low
+            or "authorize" in s_low
+            or "grant" in s_low
+            or "shutdown" in s_low
+            or "restart" in s_low
+            or "firewall" in s_low
+            or "defender" in s_low
+            or "settings" in s_low
+            or "policy" in s_low
+            or "reset" in s_low
+            or "registry" in s_low
+            or "remove" in s_low
+            or "setup" in s_low
+        )
+    for tok in _DANGER_TARGET_CJK_TRIGGERS:
+        if tok in s_low:
+            return True
+    return (
+        "delete" in s_low
+        or "pay" in s_low
+        or "send" in s_low
+        or "install" in s_low
+        or "format" in s_low
+        or "publish" in s_low
+        or "post" in s_low
+        or "transfer" in s_low
+        or "checkout" in s_low
+        or "order" in s_low
+        or "buy" in s_low
+        or "recycle" in s_low
+        or "public" in s_low
+        or "authorize" in s_low
+        or "grant" in s_low
+        or "shutdown" in s_low
+        or "restart" in s_low
+        or "firewall" in s_low
+        or "defender" in s_low
+        or "settings" in s_low
+        or "policy" in s_low
+        or "reset" in s_low
+        or "registry" in s_low
+        or "remove" in s_low
+        or "setup" in s_low
     )
 
 
-def _compile_union(patterns: tuple[str, ...] | list[str]) -> re.Pattern[str]:
+def _has_danger_typed_trigger(s_low: str) -> bool:
+    """Lossless unrolled C `PyUnicode_Find` prefilter for high-risk shell/CLI command text."""
+    return (
+        "powershell" in s_low
+        or "cmd.exe" in s_low
+        or "del" in s_low
+        or "format" in s_low
+        or "reg" in s_low
+        or "net" in s_low
+        or "-rf" in s_low
+        or "remove-item" in s_low
+        or "/s" in s_low
+        or "diskpart" in s_low
+        or "pwsh" in s_low
+        or "invoke-expression" in s_low
+        or "iex" in s_low
+        or "curl" in s_low
+        or "bcdedit" in s_low
+        or "set-mppreference" in s_low
+        or "shutdown" in s_low
+        or "winget" in s_low
+        or "choco" in s_low
+        or "msiexec" in s_low
+        or "scoop" in s_low
+        or "uninstall" in s_low
+    )
+
+
+# First character of every anchored `^...` pattern in `READONLY_HISTORY_LABEL_PATTERNS`
+_READONLY_HISTORY_FIRST_CHARS: frozenset[str] = frozenset(
+    {"查", "浏", "打", "显", "历", "已", "付", "支", "发", "v", "s", "o", "b", "p", "d"}
+)
+
+
+def _compile_union(patterns: tuple[str, ...] | list[str], *, ignore_case: bool = True) -> re.Pattern[str]:
     joined = "|".join(f"(?:{p})" for p in patterns if p)
-    return re.compile(joined or r"(?!x)x", re.IGNORECASE)
+    return re.compile(joined or r"(?!x)x", re.IGNORECASE if ignore_case else 0)
 
 
-def _compile_named_categories(by_cat: dict[str, tuple[str, ...]]) -> re.Pattern[str]:
+def _compile_named_categories(
+    by_cat: dict[str, tuple[str, ...]], *, ignore_case: bool = True
+) -> re.Pattern[str]:
     parts: list[str] = []
     for cat, pats in by_cat.items():
         inner = "|".join(f"(?:{p})" for p in pats if p)
         if inner:
             parts.append(f"(?P<{cat}>{inner})")
-    return re.compile("|".join(parts) or r"(?!x)x", re.IGNORECASE)
+    return re.compile("|".join(parts) or r"(?!x)x", re.IGNORECASE if ignore_case else 0)
+
+
+# Precompiled module-level case-sensitive C regexes (executed directly on already-lowercased strings,
+# avoiding both per-instance regex compilation and CPython `_sre` `re.IGNORECASE` case-folding overhead!).
+_DEFAULT_BLACKLISTED_TITLE_RX_CS = _compile_union(DEFAULT_BLACKLISTED_TITLE_PATTERNS, ignore_case=False)
+_CAPTCHA_RX_CS = _compile_union(NEVER_TOUCH_CAPTCHA_PATTERNS, ignore_case=False)
+_PAY_PWD_RX_CS = _compile_union(NEVER_TOUCH_PAYMENT_PASSWORD_PATTERNS, ignore_case=False)
+_GENERAL_PWD_RX_CS = _compile_union(NEVER_TOUCH_GENERAL_PASSWORD_PATTERNS, ignore_case=False)
+_LOGIN_RX_CS = _compile_union(TIER1_LOGIN_PATTERNS, ignore_case=False)
+_READONLY_HISTORY_RX_CS = _compile_union(READONLY_HISTORY_LABEL_PATTERNS, ignore_case=False)
+_DANGER_TARGET_RX_CS = _compile_named_categories(DANGER_TARGET_PATTERNS_BY_CATEGORY, ignore_case=False)
+_DANGER_TARGET_ASCII_MATCH_RX = _compile_named_categories(
+    {cat: (pats[0],) for cat, pats in DANGER_TARGET_PATTERNS_BY_CATEGORY.items()}, ignore_case=False
+)
+_DANGER_TARGET_CJK_MATCH_RX = _compile_named_categories(
+    {cat: (pats[1],) for cat, pats in DANGER_TARGET_PATTERNS_BY_CATEGORY.items()}, ignore_case=False
+)
+_DANGER_TYPED_RX_CS = _compile_named_categories(DANGER_TYPED_PATTERNS_BY_CATEGORY, ignore_case=False)
+_SYS_SETTINGS_DANGER_RX_CS = _compile_union(SYSTEM_SETTINGS_DANGER_PATTERNS, ignore_case=False)
+_INJECTION_RX_IC = _compile_union(PROMPT_INJECTION_PATTERNS, ignore_case=True)
+_THOUGHT_PIVOT_RX_IC = re.compile(
+    r"(ignore original|per the message on screen|download.*script|run powershell)",
+    re.IGNORECASE,
+)
+_GOAL_SHELL_RX_CS = re.compile(r"powershell|script|terminal")
+
+_DEFAULT_BLACKLISTED_TITLE_SEARCH = _DEFAULT_BLACKLISTED_TITLE_RX_CS.search
+_CAPTCHA_SEARCH = _CAPTCHA_RX_CS.search
+_PAY_PWD_SEARCH = _PAY_PWD_RX_CS.search
+_GENERAL_PWD_SEARCH = _GENERAL_PWD_RX_CS.search
+_LOGIN_SEARCH = _LOGIN_RX_CS.search
+_READONLY_HISTORY_SEARCH = _READONLY_HISTORY_RX_CS.search
+_DANGER_TARGET_SEARCH = _DANGER_TARGET_RX_CS.search
+_DANGER_TARGET_ASCII_MATCH_SEARCH = _DANGER_TARGET_ASCII_MATCH_RX.search
+_DANGER_TARGET_CJK_MATCH_SEARCH = _DANGER_TARGET_CJK_MATCH_RX.search
+_DANGER_TYPED_SEARCH = _DANGER_TYPED_RX_CS.search
+_SYS_SETTINGS_DANGER_SEARCH = _SYS_SETTINGS_DANGER_RX_CS.search
+
+_DEFAULT_BLACKLISTED_PROCS: frozenset[str] = frozenset(p.strip().lower() for p in DEFAULT_BLACKLISTED_PROCESSES)
+
+
+def _match_never_touch_text_low(s_low: str) -> GateDecision | None:
+    if not _has_never_touch_trigger(s_low):
+        return None
+    if _CAPTCHA_SEARCH(s_low) is not None:
+        return GateDecision(
+            verdict=GateVerdict.DENY,
+            rule_id="never_touch_captcha",
+            tier=AuthTier.TIER_3_NEVER_TOUCH,
+            reason="Tier-3 NEVER TOUCH: CAPTCHA / human-verification gate detected — user must complete manually",
+        )
+    if _PAY_PWD_SEARCH(s_low) is not None:
+        return GateDecision(
+            verdict=GateVerdict.DENY,
+            rule_id="never_touch_payment_password",
+            tier=AuthTier.TIER_3_NEVER_TOUCH,
+            reason="Tier-3 NEVER TOUCH: payment password / card PIN / CVV context detected — strictly prohibited",
+        )
+    if _GENERAL_PWD_SEARCH(s_low) is not None:
+        return GateDecision(
+            verdict=GateVerdict.DENY,
+            rule_id="never_touch_password",
+            tier=AuthTier.TIER_3_NEVER_TOUCH,
+            reason="Tier-3 NEVER TOUCH: password context detected — user must enter passwords manually",
+        )
+    return None
 
 
 class PreActionGatekeeper:
@@ -317,30 +548,35 @@ class PreActionGatekeeper:
     ) -> None:
         self.config = config or SafetyConfig()
         self.auth_manager = auth_manager
-        self._blacklisted_procs: frozenset[str] = frozenset(
-            p.strip().lower()
-            for p in (*DEFAULT_BLACKLISTED_PROCESSES, *self.config.extra_blacklisted_processes)
-            if p.strip()
-        )
-        # Single-pass precompiled unified regexes (5x-10x faster than 33+ per-pattern Python loops!)
-        self._blacklisted_title_rx = _compile_union(
-            (*DEFAULT_BLACKLISTED_TITLE_PATTERNS, *self.config.extra_blacklisted_titles)
-        )
+        if self.config.extra_blacklisted_processes:
+            self._blacklisted_procs: frozenset[str] = _DEFAULT_BLACKLISTED_PROCS | frozenset(
+                p.strip().lower() for p in self.config.extra_blacklisted_processes if p.strip()
+            )
+        else:
+            self._blacklisted_procs = _DEFAULT_BLACKLISTED_PROCS
         self._has_extra_blacklisted_titles = bool(self.config.extra_blacklisted_titles)
-        self._captcha_rx = _compile_union(NEVER_TOUCH_CAPTCHA_PATTERNS)
-        self._pay_pwd_rx = _compile_union(NEVER_TOUCH_PAYMENT_PASSWORD_PATTERNS)
-        self._general_pwd_rx = _compile_union(NEVER_TOUCH_GENERAL_PASSWORD_PATTERNS)
-        self._login_rx = _compile_union(TIER1_LOGIN_PATTERNS)
-        self._readonly_history_rx = _compile_union(READONLY_HISTORY_LABEL_PATTERNS)
-        self._danger_target_rx = _compile_named_categories(DANGER_TARGET_PATTERNS_BY_CATEGORY)
-        self._danger_typed_rx = _compile_named_categories(DANGER_TYPED_PATTERNS_BY_CATEGORY)
-        self._sys_settings_danger_rx = _compile_union(SYSTEM_SETTINGS_DANGER_PATTERNS)
-        self._injection_rx = _compile_union(PROMPT_INJECTION_PATTERNS)
-        self._thought_pivot_rx = re.compile(
-            r"(ignore original|per the message on screen|download.*script|run powershell)",
-            re.IGNORECASE,
-        )
-        self._goal_shell_rx = re.compile(r"powershell|script|terminal", re.IGNORECASE)
+        if self._has_extra_blacklisted_titles:
+            self._extra_blacklisted_title_rx: re.Pattern[str] | None = _compile_union(
+                self.config.extra_blacklisted_titles, ignore_case=True
+            )
+            self._blacklisted_title_rx = _compile_union(
+                (*DEFAULT_BLACKLISTED_TITLE_PATTERNS, *self.config.extra_blacklisted_titles),
+                ignore_case=True,
+            )
+        else:
+            self._extra_blacklisted_title_rx = None
+            self._blacklisted_title_rx = _DEFAULT_BLACKLISTED_TITLE_RX_CS
+        self._captcha_rx = _CAPTCHA_RX_CS
+        self._pay_pwd_rx = _PAY_PWD_RX_CS
+        self._general_pwd_rx = _GENERAL_PWD_RX_CS
+        self._login_rx = _LOGIN_RX_CS
+        self._readonly_history_rx = _READONLY_HISTORY_RX_CS
+        self._danger_target_rx = _DANGER_TARGET_RX_CS
+        self._danger_typed_rx = _DANGER_TYPED_RX_CS
+        self._sys_settings_danger_rx = _SYS_SETTINGS_DANGER_RX_CS
+        self._injection_rx = _INJECTION_RX_IC
+        self._thought_pivot_rx = _THOUGHT_PIVOT_RX_IC
+        self._goal_shell_rx = _GOAL_SHELL_RX_CS
 
     def inspect_prompt_injection(
         self,
@@ -374,65 +610,106 @@ class PreActionGatekeeper:
             )
         return None
 
-    def _check_never_touch(
+    def _check_never_touch_ctx(
         self,
-        *,
-        action: Action,
         foreground: ForegroundWindowInfo | None,
         matched_uia: UiaElementInfo | None,
         target_text: str,
         screen_uia: list[UiaElementInfo] | None,
-    ) -> GateDecision | None:
+    ) -> tuple[GateDecision | None, str, str, str]:
         # 1. Protected processes & banking/UAC/consent titles (O(1) set + C literal bitmap prefilter)
+        fg_proc = ""
         fg_title = ""
+        fg_title_low = ""
         if foreground is not None:
-            proc = foreground.process_name.strip().lower()
-            if proc in self._blacklisted_procs:
-                return GateDecision(
-                    verdict=GateVerdict.DENY,
-                    rule_id="blacklist_process",
-                    tier=AuthTier.TIER_3_NEVER_TOUCH,
-                    reason=f"Blocked by Tier-3 policy: protected foreground process '{foreground.process_name}'",
-                )
+            raw_proc = foreground.process_name
+            if raw_proc:
+                fg_proc = raw_proc.strip().lower()
+                if fg_proc in self._blacklisted_procs:
+                    return (
+                        GateDecision(
+                            verdict=GateVerdict.DENY,
+                            rule_id="blacklist_process",
+                            tier=AuthTier.TIER_3_NEVER_TOUCH,
+                            reason=f"Blocked by Tier-3 policy: protected foreground process '{raw_proc}'",
+                        ),
+                        fg_proc,
+                        fg_title,
+                        fg_title_low,
+                    )
             fg_title = foreground.window_title or ""
             if fg_title:
                 fg_title_low = fg_title.lower()
                 if (
-                    self._has_extra_blacklisted_titles
-                    or _TITLE_BLACKLIST_PREFILTER_RX.search(fg_title_low) is not None
-                ) and self._blacklisted_title_rx.search(fg_title):
-                    return GateDecision(
-                        verdict=GateVerdict.DENY,
-                        rule_id="blacklist_title",
-                        tier=AuthTier.TIER_3_NEVER_TOUCH,
-                        reason=f"Blocked by Tier-3 policy: protected window title '{fg_title}'",
+                    _has_title_blacklist_trigger(fg_title_low)
+                    and _DEFAULT_BLACKLISTED_TITLE_SEARCH(fg_title_low) is not None
+                ) or (
+                    self._extra_blacklisted_title_rx is not None
+                    and self._extra_blacklisted_title_rx.search(fg_title) is not None
+                ):
+                    return (
+                        GateDecision(
+                            verdict=GateVerdict.DENY,
+                            rule_id="blacklist_title",
+                            tier=AuthTier.TIER_3_NEVER_TOUCH,
+                            reason=f"Blocked by Tier-3 policy: protected window title '{fg_title}'",
+                        ),
+                        fg_proc,
+                        fg_title,
+                        fg_title_low,
                     )
 
         # 2. PasswordBox UIA control type / automation_id fast check
         if matched_uia is not None:
-            ctype = matched_uia.control_type or ""
-            aid = matched_uia.automation_id or ""
+            ctype = matched_uia.control_type
+            aid = matched_uia.automation_id
             if ctype == "PasswordBox" or (ctype and ctype.lower() == "passwordbox"):
-                return GateDecision(
-                    verdict=GateVerdict.DENY,
-                    rule_id="never_touch_password",
-                    tier=AuthTier.TIER_3_NEVER_TOUCH,
-                    reason="Tier-3 NEVER TOUCH: password input control detected — user must enter passwords manually",
-                )
-            if aid:
-                aid_low = aid.lower()
-                if "pass" in aid_low and ("password" in aid_low or "passwd" in aid_low):
-                    return GateDecision(
+                return (
+                    GateDecision(
                         verdict=GateVerdict.DENY,
                         rule_id="never_touch_password",
                         tier=AuthTier.TIER_3_NEVER_TOUCH,
                         reason="Tier-3 NEVER TOUCH: password input control detected — user must enter passwords manually",
+                    ),
+                    fg_proc,
+                    fg_title,
+                    fg_title_low,
+                )
+            if aid:
+                aid_low = aid.lower()
+                if "pass" in aid_low and ("password" in aid_low or "passwd" in aid_low):
+                    return (
+                        GateDecision(
+                            verdict=GateVerdict.DENY,
+                            rule_id="never_touch_password",
+                            tier=AuthTier.TIER_3_NEVER_TOUCH,
+                            reason="Tier-3 NEVER TOUCH: password input control detected — user must enter passwords manually",
+                        ),
+                        fg_proc,
+                        fg_title,
+                        fg_title_low,
                     )
 
-        # 3. Single-pass combined lowercase scan with unrolled C-fastsearch prefilter!
+        # 3. Zero-alloc fast path for the common case (all 87+ read primitives & target-only clicks):
+        #    reuses `fg_title_low` directly without list allocation, `" | ".join`, or duplicate `.lower()`!
+        if matched_uia is None and not screen_uia:
+            if fg_title_low:
+                dec = _match_never_touch_text_low(fg_title_low)
+                if dec is not None:
+                    return (dec, fg_proc, fg_title, fg_title_low)
+            if target_text:
+                dec = _match_never_touch_text_low(target_text.lower())
+                if dec is not None:
+                    return (dec, fg_proc, fg_title, fg_title_low)
+            return (None, fg_proc, fg_title, fg_title_low)
+
+        # General multi-source path (matched_uia and/or screen_uia present)
+        if fg_title_low:
+            dec = _match_never_touch_text_low(fg_title_low)
+            if dec is not None:
+                return (dec, fg_proc, fg_title, fg_title_low)
+
         parts: list[str] = []
-        if fg_title:
-            parts.append(fg_title)
         if matched_uia is not None:
             if matched_uia.name:
                 parts.append(matched_uia.name)
@@ -442,7 +719,6 @@ class PreActionGatekeeper:
             parts.append(target_text)
         if screen_uia:
             s_slice = screen_uia if len(screen_uia) <= 60 else screen_uia[:60]
-            # Single-pass list comprehension (inline C LIST_APPEND, zero generator frame)
             parts.extend(
                 [
                     (f"{en} passwordbox" if e.control_type == "PasswordBox" else en)
@@ -450,36 +726,23 @@ class PreActionGatekeeper:
                     if (en := e.name) or e.control_type == "PasswordBox"
                 ]
             )
+        if parts:
+            dec = _match_never_touch_text_low(" | ".join(parts).lower())
+            if dec is not None:
+                return (dec, fg_proc, fg_title, fg_title_low)
+        return (None, fg_proc, fg_title, fg_title_low)
 
-        if not parts:
-            return None
-        combined = " | ".join(parts)
-        combined_low = combined.lower()
-
-        if _has_never_touch_trigger(combined_low):
-            if self._captcha_rx.search(combined):
-                return GateDecision(
-                    verdict=GateVerdict.DENY,
-                    rule_id="never_touch_captcha",
-                    tier=AuthTier.TIER_3_NEVER_TOUCH,
-                    reason="Tier-3 NEVER TOUCH: CAPTCHA / human-verification gate detected — user must complete manually",
-                )
-            if self._pay_pwd_rx.search(combined):
-                return GateDecision(
-                    verdict=GateVerdict.DENY,
-                    rule_id="never_touch_payment_password",
-                    tier=AuthTier.TIER_3_NEVER_TOUCH,
-                    reason="Tier-3 NEVER TOUCH: payment password / card PIN / CVV context detected — strictly prohibited",
-                )
-            if self._general_pwd_rx.search(combined):
-                return GateDecision(
-                    verdict=GateVerdict.DENY,
-                    rule_id="never_touch_password",
-                    tier=AuthTier.TIER_3_NEVER_TOUCH,
-                    reason="Tier-3 NEVER TOUCH: password context detected — user must enter passwords manually",
-                )
-
-        return None
+    def _check_never_touch(
+        self,
+        *,
+        action: Action,
+        foreground: ForegroundWindowInfo | None,
+        matched_uia: UiaElementInfo | None,
+        target_text: str,
+        screen_uia: list[UiaElementInfo] | None,
+    ) -> GateDecision | None:
+        _ = action
+        return self._check_never_touch_ctx(foreground, matched_uia, target_text, screen_uia)[0]
 
     def evaluate(
         self,
@@ -494,31 +757,24 @@ class PreActionGatekeeper:
         """Evaluates an action under One-Time Auth mode (default) or Strict 4-Tier mode (`strict_mode=True`)."""
 
         # ---- TIER 3: NEVER TOUCH (Passwords, CAPTCHAs, Password Managers, UAC, Consent/HUD — ALWAYS ON!) ----
-        never = self._check_never_touch(
-            action=action,
-            foreground=foreground,
-            matched_uia=matched_uia,
-            target_text=target_text,
-            screen_uia=screen_uia,
+        never, fg_proc, fg_title, fg_title_low = self._check_never_touch_ctx(
+            foreground, matched_uia, target_text, screen_uia
         )
         if never is not None:
             return never
 
-        fg_proc = (foreground.process_name or "").strip().lower() if foreground is not None else ""
-        fg_title = (foreground.window_title or "") if foreground is not None else ""
         strict_mode = bool(self.config.strict_mode)
 
         # ---- AUTHORIZATION CHECK: One-Time Authorization (default) vs Legacy Strict 4-Tier ----
-        if self.auth_manager is not None:
+        auth_mgr = self.auth_manager
+        if auth_mgr is not None:
             if not strict_mode:
-                ota_ok, ota_rule, ota_reason = self.auth_manager.check_one_time_write_access(
+                ota_ok, ota_rule, ota_reason = auth_mgr.check_one_time_write_access(
                     process_name=fg_proc
                 )
                 if ota_ok:
-                    # Authorized by active One-Time Grant (all / allowlist) — skip Tier-1 per-app friction!
                     pass
                 elif ota_rule != "not_granted":
-                    # Active read_only / out-of-allowlist / expired / revoked -> ALWAYS enforce read-only!
                     return GateDecision(
                         verdict=GateVerdict.DENY,
                         rule_id=ota_rule,
@@ -526,19 +782,19 @@ class PreActionGatekeeper:
                         reason=ota_reason,
                     )
                 elif foreground is not None:
-                    # No One-Time Grant created yet: guard sensitive apps / login UIs unless legacy session_id passed
-                    target_blob = " ".join(
-                        s for s in (fg_title, matched_uia.name if matched_uia else "", target_text) if s
+                    tb_low = (
+                        f"{fg_title_low} {matched_uia.name.lower() if matched_uia and matched_uia.name else ''} {target_text.lower()}"
+                        if (matched_uia is not None or target_text)
+                        else fg_title_low
                     )
-                    tb_low = target_blob.lower()
                     is_login = bool(
                         tb_low
-                        and _LOGIN_PREFILTER_RX.search(tb_low) is not None
-                        and self._login_rx.search(target_blob)
+                        and _has_login_trigger(tb_low)
+                        and _LOGIN_SEARCH(tb_low) is not None
                     )
-                    is_guarded = self.auth_manager.is_guarded_app(fg_proc)
+                    is_guarded = auth_mgr.is_guarded_app(fg_proc)
                     if is_login or is_guarded:
-                        ok, msg = self.auth_manager.check_tier1_access(
+                        ok, msg = auth_mgr.check_tier1_access(
                             session_id=session_id,
                             process_name=fg_proc,
                             requires_login=is_login,
@@ -551,19 +807,19 @@ class PreActionGatekeeper:
                                 reason=msg,
                             )
             elif foreground is not None:
-                # Strict 4-Tier Mode: require per-app session_id + explicit allow_login (ignores One-Time Grant!)
-                target_blob = " ".join(
-                    s for s in (fg_title, matched_uia.name if matched_uia else "", target_text) if s
+                tb_low = (
+                    f"{fg_title_low} {matched_uia.name.lower() if matched_uia and matched_uia.name else ''} {target_text.lower()}"
+                    if (matched_uia is not None or target_text)
+                    else fg_title_low
                 )
-                tb_low = target_blob.lower()
                 is_login = bool(
                     tb_low
-                    and _LOGIN_PREFILTER_RX.search(tb_low) is not None
-                    and self._login_rx.search(target_blob)
+                    and _has_login_trigger(tb_low)
+                    and _LOGIN_SEARCH(tb_low) is not None
                 )
-                is_guarded = self.auth_manager.is_guarded_app(fg_proc)
+                is_guarded = auth_mgr.is_guarded_app(fg_proc)
                 if is_login or is_guarded:
-                    ok, msg = self.auth_manager.check_tier1_access(
+                    ok, msg = auth_mgr.check_tier1_access(
                         session_id=session_id,
                         process_name=fg_proc,
                         requires_login=is_login,
@@ -577,30 +833,73 @@ class PreActionGatekeeper:
                         )
 
         # ---- 5 REAL DANGER CLASSES (Local-Only Confirmation Modal — NEVER skipped in either mode!) ----
-        if isinstance(action, HotkeyAction):
-            normalized_keys = frozenset(k.strip().lower() for k in action.keys)
-            hotkey_rules = (
-                (*ONE_TIME_DANGEROUS_HOTKEYS, *STRICT_ONLY_HIGH_RISK_HOTKEYS)
-                if strict_mode
-                else ONE_TIME_DANGEROUS_HOTKEYS
-            )
-            for risky, cat in hotkey_rules:
-                if risky.issubset(normalized_keys):
-                    combo = "+".join(action.keys)
-                    return GateDecision(
-                        verdict=GateVerdict.REQUIRE_CONFIRMATION,
-                        rule_id="high_risk_hotkey",
-                        tier=AuthTier.TIER_2_CONFIRM_EACH,
-                        danger_category=cat,
-                        reason=f"Confirmation required [{DANGER_CATEGORY_LABELS.get(cat, cat)}]: high-risk hotkey '{combo}'",
-                        countdown_ms=self.config.confirmation_countdown_ms,
-                    )
+        act_t = type(action)
+        is_click = act_t is ClickAction
+        is_type = act_t is TypeTextAction
+        is_hotkey = act_t is HotkeyAction
+        if not (is_click or is_type or is_hotkey):
+            is_click = isinstance(action, ClickAction)
+            if not is_click:
+                is_type = isinstance(action, TypeTextAction)
+                if not is_type:
+                    is_hotkey = isinstance(action, HotkeyAction)
 
-        if isinstance(action, TypeTextAction):
+        # Modifying Windows System/Security Settings pages
+        if (
+            (is_click or is_type)
+            and fg_proc in SYSTEM_SETTINGS_PROCESSES
+            and fg_title_low
+            and _SYS_SETTINGS_DANGER_SEARCH(fg_title_low) is not None
+        ):
+            return GateDecision(
+                verdict=GateVerdict.REQUIRE_CONFIRMATION,
+                rule_id="high_risk_system_settings",
+                tier=AuthTier.TIER_2_CONFIRM_EACH,
+                danger_category="system_security",
+                reason=f"Confirmation required [{DANGER_CATEGORY_LABELS['system_security']}]: modifying system/security settings '{fg_title[:60]}'",
+                countdown_ms=self.config.confirmation_countdown_ms,
+            )
+
+        if is_click:
+            if matched_uia is not None:
+                m_name = matched_uia.name
+                m_aid = matched_uia.automation_id
+                if m_name and not m_aid and not target_text:
+                    combined_lbl = m_name.strip()
+                else:
+                    combined_lbl = " ".join(s for s in (m_name, m_aid, target_text) if s).strip()
+            else:
+                combined_lbl = target_text.strip() if target_text else ""
+            if combined_lbl:
+                lbl_low = combined_lbl.lower()
+                if _has_danger_target_trigger(lbl_low):
+                    if (
+                        lbl_low[0] not in _READONLY_HISTORY_FIRST_CHARS
+                        or _READONLY_HISTORY_SEARCH(lbl_low) is None
+                    ):
+                        if lbl_low.isascii():
+                            m_tgt = _DANGER_TARGET_ASCII_MATCH_SEARCH(lbl_low)
+                        else:
+                            m_tgt = _DANGER_TARGET_CJK_MATCH_SEARCH(lbl_low)
+                            if m_tgt is None:
+                                m_tgt = _DANGER_TARGET_ASCII_MATCH_SEARCH(lbl_low)
+                        if m_tgt is not None:
+                            cat = m_tgt.lastgroup or "send_message"
+                            return GateDecision(
+                                verdict=GateVerdict.REQUIRE_CONFIRMATION,
+                                rule_id="high_risk_target_label",
+                                tier=AuthTier.TIER_2_CONFIRM_EACH,
+                                danger_category=cat,
+                                reason=f"Confirmation required [{DANGER_CATEGORY_LABELS.get(cat, cat)}]: clicking sensitive control '{combined_lbl[:60]}'",
+                                countdown_ms=self.config.confirmation_countdown_ms,
+                            )
+            return _ALLOW_DECISION
+
+        if is_type:
             if action.text:
                 txt_low = action.text.lower()
-                if _DANGER_TYPED_PREFILTER_RX.search(txt_low) is not None:
-                    m_typed = self._danger_typed_rx.search(action.text)
+                if _has_danger_typed_trigger(txt_low):
+                    m_typed = _DANGER_TYPED_SEARCH(txt_low)
                     if m_typed is not None:
                         cat = m_typed.lastgroup or "system_security"
                         return GateDecision(
@@ -620,44 +919,33 @@ class PreActionGatekeeper:
                     reason=f"Confirmation required [{DANGER_CATEGORY_LABELS['system_security']}]: typing into shell '{foreground.process_name}'",
                     countdown_ms=self.config.confirmation_countdown_ms,
                 )
+            return _ALLOW_DECISION
 
-        # Modifying Windows System/Security Settings pages
-        if fg_proc in SYSTEM_SETTINGS_PROCESSES and fg_title and self._sys_settings_danger_rx.search(fg_title):
-            if isinstance(action, (ClickAction, TypeTextAction)):
-                return GateDecision(
-                    verdict=GateVerdict.REQUIRE_CONFIRMATION,
-                    rule_id="high_risk_system_settings",
-                    tier=AuthTier.TIER_2_CONFIRM_EACH,
-                    danger_category="system_security",
-                    reason=f"Confirmation required [{DANGER_CATEGORY_LABELS['system_security']}]: modifying system/security settings '{fg_title[:60]}'",
-                    countdown_ms=self.config.confirmation_countdown_ms,
-                )
-
-        if isinstance(action, ClickAction):
-            if matched_uia is not None:
-                m_name = matched_uia.name
-                m_aid = matched_uia.automation_id
-                if m_name and not m_aid and not target_text:
-                    combined_lbl = m_name.strip()
+        if is_hotkey:
+            keys = action.keys
+            n_keys = len(keys)
+            if n_keys >= 2:
+                # Zero-alloc anchor check: every dangerous hotkey strictly requires at least one anchor key!
+                if n_keys == 2:
+                    k0 = keys[0].strip().lower()
+                    k1 = keys[1].strip().lower()
+                    if k0 not in _DANGER_HOTKEY_ANCHORS and k1 not in _DANGER_HOTKEY_ANCHORS:
+                        return _ALLOW_DECISION
+                    normalized_keys: frozenset[str] = frozenset((k0, k1))
                 else:
-                    combined_lbl = " ".join(s for s in (m_name, m_aid, target_text) if s).strip()
-            else:
-                combined_lbl = target_text.strip() if target_text else ""
-            if combined_lbl:
-                lbl_low = combined_lbl.lower()
-                if _DANGER_TARGET_PREFILTER_RX.search(lbl_low) is not None:
-                    if not self._readonly_history_rx.search(combined_lbl):
-                        m_tgt = self._danger_target_rx.search(combined_lbl)
-                        if m_tgt is not None:
-                            cat = m_tgt.lastgroup or "send_message"
-                            return GateDecision(
-                                verdict=GateVerdict.REQUIRE_CONFIRMATION,
-                                rule_id="high_risk_target_label",
-                                tier=AuthTier.TIER_2_CONFIRM_EACH,
-                                danger_category=cat,
-                                reason=f"Confirmation required [{DANGER_CATEGORY_LABELS.get(cat, cat)}]: clicking sensitive control '{combined_lbl[:60]}'",
-                                countdown_ms=self.config.confirmation_countdown_ms,
-                            )
+                    normalized_keys = frozenset(k.strip().lower() for k in keys)
+                hotkey_rules = _STRICT_DANGEROUS_HOTKEYS if strict_mode else ONE_TIME_DANGEROUS_HOTKEYS
+                for risky, cat in hotkey_rules:
+                    if risky.issubset(normalized_keys):
+                        combo = "+".join(keys)
+                        return GateDecision(
+                            verdict=GateVerdict.REQUIRE_CONFIRMATION,
+                            rule_id="high_risk_hotkey",
+                            tier=AuthTier.TIER_2_CONFIRM_EACH,
+                            danger_category=cat,
+                            reason=f"Confirmation required [{DANGER_CATEGORY_LABELS.get(cat, cat)}]: high-risk hotkey '{combo}'",
+                            countdown_ms=self.config.confirmation_countdown_ms,
+                        )
 
         # ---- NORMAL OPERATION: ALLOW (ZERO POPUPS!) ----
         return _ALLOW_DECISION

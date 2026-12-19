@@ -22069,6 +22069,411 @@ async def execute_read_windows_device_encryption_and_tpm_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 88th Zero-Coordinate Primitive: `read_windows_event_log_and_reliability_posture`
+# ---------------------------------------------------------------------------
+
+_READ_EVENTLOG_RELIABILITY_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_eventlog_running",
+        "expect_wer_dont_show_ui",
+        "expect_wer_disabled",
+        "expect_crash_dump_mode",
+        "expect_crash_auto_reboot",
+        "expect_event_logging_healthy",
+    }
+)
+
+_VALID_CRASH_DUMP_MODES = frozenset({"none", "complete", "kernel", "small_minidump", "automatic", "unknown"})
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsEventLogAndReliabilityPostureSpec:
+    """Zero-screenshot, zero-elevation, zero-PII Windows Event Log, WER crash-dialog & CrashControl posture sentinel."""
+
+    expect_eventlog_running: bool | None = None
+    expect_wer_dont_show_ui: bool | None = None
+    expect_wer_disabled: bool | None = None
+    expect_crash_dump_mode: str = ""
+    expect_crash_auto_reboot: bool | None = None
+    expect_event_logging_healthy: bool | None = None
+
+
+_RWELRP_S0 = ReadWindowsEventLogAndReliabilityPostureSpec.expect_eventlog_running.__set__
+_RWELRP_S1 = ReadWindowsEventLogAndReliabilityPostureSpec.expect_wer_dont_show_ui.__set__
+_RWELRP_S2 = ReadWindowsEventLogAndReliabilityPostureSpec.expect_wer_disabled.__set__
+_RWELRP_S3 = ReadWindowsEventLogAndReliabilityPostureSpec.expect_crash_dump_mode.__set__
+_RWELRP_S4 = ReadWindowsEventLogAndReliabilityPostureSpec.expect_crash_auto_reboot.__set__
+_RWELRP_S5 = ReadWindowsEventLogAndReliabilityPostureSpec.expect_event_logging_healthy.__set__
+
+
+def _new_read_windows_event_log_and_reliability_posture_spec(
+    expect_eventlog_running: bool | None = None,
+    expect_wer_dont_show_ui: bool | None = None,
+    expect_wer_disabled: bool | None = None,
+    expect_crash_dump_mode: str = "",
+    expect_crash_auto_reboot: bool | None = None,
+    expect_event_logging_healthy: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsEventLogAndReliabilityPostureSpec,
+    _s0: Any = _RWELRP_S0,
+    _s1: Any = _RWELRP_S1,
+    _s2: Any = _RWELRP_S2,
+    _s3: Any = _RWELRP_S3,
+    _s4: Any = _RWELRP_S4,
+    _s5: Any = _RWELRP_S5,
+) -> ReadWindowsEventLogAndReliabilityPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_eventlog_running)
+    _s1(obj, expect_wer_dont_show_ui)
+    _s2(obj, expect_wer_disabled)
+    _s3(obj, expect_crash_dump_mode)
+    _s4(obj, expect_crash_auto_reboot)
+    _s5(obj, expect_event_logging_healthy)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsEventLogAndReliabilityPostureOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    eventlog_service_state: str = "unknown"
+    eventlog_start_type: str = "unknown"
+    wer_service_state: str = "unknown"
+    wer_start_type: str = "unknown"
+    wer_disabled: bool = False
+    wer_dont_show_ui: bool = False
+    wer_local_dumps_configured: bool = False
+    crash_dump_mode: str = "unknown"
+    crash_auto_reboot_enabled: bool = False
+    crash_log_event_enabled: bool = False
+    application_log_max_mb: float | None = None
+    system_log_max_mb: float | None = None
+    dirty_shutdown_flag: bool = False
+    shutdown_event_tracker_enabled: bool = False
+    event_logging_healthy: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "eventlog_service_state": self.eventlog_service_state,
+            "eventlog_start_type": self.eventlog_start_type,
+            "wer_service_state": self.wer_service_state,
+            "wer_start_type": self.wer_start_type,
+            "wer_disabled": self.wer_disabled,
+            "wer_dont_show_ui": self.wer_dont_show_ui,
+            "wer_local_dumps_configured": self.wer_local_dumps_configured,
+            "crash_dump_mode": self.crash_dump_mode,
+            "crash_auto_reboot_enabled": self.crash_auto_reboot_enabled,
+            "crash_log_event_enabled": self.crash_log_event_enabled,
+            "application_log_max_mb": self.application_log_max_mb,
+            "system_log_max_mb": self.system_log_max_mb,
+            "dirty_shutdown_flag": self.dirty_shutdown_flag,
+            "shutdown_event_tracker_enabled": self.shutdown_event_tracker_enabled,
+            "event_logging_healthy": self.event_logging_healthy,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_event_log_and_reliability_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsEventLogAndReliabilityPostureSpec:
+    """Validates a `kind: 'read_windows_event_log_and_reliability_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_event_log_and_reliability_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_event_log_and_reliability_posture"
+        and kind_v.strip().lower() != "read_windows_event_log_and_reliability_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_event_log_and_reliability_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_event_log_and_reliability_posture_spec()
+    if not (raw.keys() <= _READ_EVENTLOG_RELIABILITY_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_EVENTLOG_RELIABILITY_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_event_log_and_reliability_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_ev: bool | None = None
+    if "expect_eventlog_running" in raw:
+        exp_ev = raw["expect_eventlog_running"]
+        if exp_ev is not None and type(exp_ev) is not bool:
+            raise ValueError(
+                "read_windows_event_log_and_reliability_posture.expect_eventlog_running must be a boolean"
+            )
+
+    exp_ui: bool | None = None
+    if "expect_wer_dont_show_ui" in raw:
+        exp_ui = raw["expect_wer_dont_show_ui"]
+        if exp_ui is not None and type(exp_ui) is not bool:
+            raise ValueError(
+                "read_windows_event_log_and_reliability_posture.expect_wer_dont_show_ui must be a boolean"
+            )
+
+    exp_wdis: bool | None = None
+    if "expect_wer_disabled" in raw:
+        exp_wdis = raw["expect_wer_disabled"]
+        if exp_wdis is not None and type(exp_wdis) is not bool:
+            raise ValueError(
+                "read_windows_event_log_and_reliability_posture.expect_wer_disabled must be a boolean"
+            )
+
+    exp_cdm = ""
+    if "expect_crash_dump_mode" in raw:
+        v = raw["expect_crash_dump_mode"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(
+                    "read_windows_event_log_and_reliability_posture.expect_crash_dump_mode must be a string"
+                )
+            exp_cdm = v if v in _VALID_CRASH_DUMP_MODES else v.strip().lower()
+            if exp_cdm and exp_cdm not in _VALID_CRASH_DUMP_MODES:
+                raise ValueError(
+                    f"read_windows_event_log_and_reliability_posture.expect_crash_dump_mode must be one of {sorted(_VALID_CRASH_DUMP_MODES)}"
+                )
+
+    exp_ar: bool | None = None
+    if "expect_crash_auto_reboot" in raw:
+        exp_ar = raw["expect_crash_auto_reboot"]
+        if exp_ar is not None and type(exp_ar) is not bool:
+            raise ValueError(
+                "read_windows_event_log_and_reliability_posture.expect_crash_auto_reboot must be a boolean"
+            )
+
+    exp_hlth: bool | None = None
+    if "expect_event_logging_healthy" in raw:
+        exp_hlth = raw["expect_event_logging_healthy"]
+        if exp_hlth is not None and type(exp_hlth) is not bool:
+            raise ValueError(
+                "read_windows_event_log_and_reliability_posture.expect_event_logging_healthy must be a boolean"
+            )
+
+    return _new_read_windows_event_log_and_reliability_posture_spec(
+        exp_ev, exp_ui, exp_wdis, exp_cdm, exp_ar, exp_hlth
+    )
+
+
+def _default_native_windows_event_log_and_reliability_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_event_log_and_reliability_posture
+
+        return read_win32_windows_event_log_and_reliability_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_event_log_and_reliability_posture(
+    spec: ReadWindowsEventLogAndReliabilityPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_event_log_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsEventLogAndReliabilityPostureOutcome:
+    """Zero-screenshot, zero-elevation, zero-PII Windows Event Log, WER crash-dialog & CrashControl posture sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsEventLogAndReliabilityPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_event_log_and_reliability_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsEventLogAndReliabilityPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_event_log_and_reliability_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_event_log_fn
+        if native_event_log_fn is not None
+        else _default_native_windows_event_log_and_reliability_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsEventLogAndReliabilityPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="event_log_reliability_unavailable",
+            reason=(
+                f"read_windows_event_log_and_reliability_posture: Windows EventLog/WER posture unavailable "
+                f"({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    ev_st = str(raw.get("eventlog_service_state") or "unknown").strip().lower()
+    ev_start = str(raw.get("eventlog_start_type") or "unknown").strip().lower()
+    wer_st = str(raw.get("wer_service_state") or "unknown").strip().lower()
+    wer_start = str(raw.get("wer_start_type") or "unknown").strip().lower()
+    wer_dis = bool(raw.get("wer_disabled", False))
+    wer_ui = bool(raw.get("wer_dont_show_ui", False))
+    wer_ld = bool(raw.get("wer_local_dumps_configured", False))
+    cdm = str(raw.get("crash_dump_mode") or "unknown").strip().lower()
+    if cdm not in _VALID_CRASH_DUMP_MODES:
+        cdm = "unknown"
+    ar = bool(raw.get("crash_auto_reboot_enabled", False))
+    le = bool(raw.get("crash_log_event_enabled", False))
+    app_mb = raw.get("application_log_max_mb")
+    app_mb_f: float | None = float(app_mb) if isinstance(app_mb, (int, float)) else None
+    sys_mb = raw.get("system_log_max_mb")
+    sys_mb_f: float | None = float(sys_mb) if isinstance(sys_mb, (int, float)) else None
+    dirty = bool(raw.get("dirty_shutdown_flag", False))
+    s_trk = bool(raw.get("shutdown_event_tracker_enabled", False))
+    hlth = bool(raw.get("event_logging_healthy", ev_st == "running" and ev_start != "disabled"))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "eventlog_service_state": ev_st,
+        "eventlog_start_type": ev_start,
+        "wer_service_state": wer_st,
+        "wer_start_type": wer_start,
+        "wer_disabled": wer_dis,
+        "wer_dont_show_ui": wer_ui,
+        "wer_local_dumps_configured": wer_ld,
+        "crash_dump_mode": cdm,
+        "crash_auto_reboot_enabled": ar,
+        "crash_log_event_enabled": le,
+        "application_log_max_mb": app_mb_f,
+        "system_log_max_mb": sys_mb_f,
+        "dirty_shutdown_flag": dirty,
+        "shutdown_event_tracker_enabled": s_trk,
+        "event_logging_healthy": hlth,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    ev_running = ev_st == "running"
+    if spec.expect_eventlog_running is not None and ev_running != spec.expect_eventlog_running:
+        return ReadWindowsEventLogAndReliabilityPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="eventlog_running_mismatch",
+            reason=(
+                f"read_windows_event_log_and_reliability_posture expected eventlog_running={spec.expect_eventlog_running}, "
+                f"got {ev_running} (state={ev_st!r}) ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_wer_dont_show_ui is not None and wer_ui != spec.expect_wer_dont_show_ui:
+        return ReadWindowsEventLogAndReliabilityPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="wer_dont_show_ui_mismatch",
+            reason=(
+                f"read_windows_event_log_and_reliability_posture expected wer_dont_show_ui={spec.expect_wer_dont_show_ui}, "
+                f"got {wer_ui} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_wer_disabled is not None and wer_dis != spec.expect_wer_disabled:
+        return ReadWindowsEventLogAndReliabilityPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="wer_disabled_mismatch",
+            reason=(
+                f"read_windows_event_log_and_reliability_posture expected wer_disabled={spec.expect_wer_disabled}, "
+                f"got {wer_dis} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_crash_dump_mode and cdm != spec.expect_crash_dump_mode:
+        return ReadWindowsEventLogAndReliabilityPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="crash_dump_mode_mismatch",
+            reason=(
+                f"read_windows_event_log_and_reliability_posture expected crash_dump_mode={spec.expect_crash_dump_mode!r}, "
+                f"got {cdm!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_crash_auto_reboot is not None and ar != spec.expect_crash_auto_reboot:
+        return ReadWindowsEventLogAndReliabilityPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="crash_auto_reboot_mismatch",
+            reason=(
+                f"read_windows_event_log_and_reliability_posture expected crash_auto_reboot_enabled={spec.expect_crash_auto_reboot}, "
+                f"got {ar} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_event_logging_healthy is not None and hlth != spec.expect_event_logging_healthy:
+        return ReadWindowsEventLogAndReliabilityPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="event_logging_healthy_mismatch",
+            reason=(
+                f"read_windows_event_log_and_reliability_posture expected event_logging_healthy={spec.expect_event_logging_healthy}, "
+                f"got {hlth} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadWindowsEventLogAndReliabilityPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_event_log_and_reliability_posture: eventlog={ev_st}({ev_start}), "
+            f"wer={wer_st}(dont_show_ui={wer_ui}, dis={wer_dis}), dump={cdm}(auto_reboot={ar}), "
+            f"dirty_shutdown={dirty} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+
 
 
 

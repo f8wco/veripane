@@ -145,6 +145,7 @@ from veripane_brain.control_state import (
     ReadWindowsGraphicsCaptureAndDwmCompositionSpec,
     ReadWindowsTlsAndProxyPostureSpec,
     ReadWindowsDeviceEncryptionAndTpmPostureSpec,
+    ReadWindowsEventLogAndReliabilityPostureSpec,
     execute_read_accessibility_settings,
     execute_read_active_dialog,
     execute_read_active_menu,
@@ -202,6 +203,7 @@ from veripane_brain.control_state import (
     execute_read_windows_graphics_capture_and_dwm_composition,
     execute_read_windows_tls_and_proxy_posture,
     execute_read_windows_device_encryption_and_tpm_posture,
+    execute_read_windows_event_log_and_reliability_posture,
     parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
@@ -259,6 +261,7 @@ from veripane_brain.control_state import (
     parse_read_windows_graphics_capture_and_dwm_composition_spec,
     parse_read_windows_tls_and_proxy_posture_spec,
     parse_read_windows_device_encryption_and_tpm_posture_spec,
+    parse_read_windows_event_log_and_reliability_posture_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -427,6 +430,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_windows_graphics_capture_and_dwm_composition": parse_read_windows_graphics_capture_and_dwm_composition_spec,
     "read_windows_tls_and_proxy_posture": parse_read_windows_tls_and_proxy_posture_spec,
     "read_windows_device_encryption_and_tpm_posture": parse_read_windows_device_encryption_and_tpm_posture_spec,
+    "read_windows_event_log_and_reliability_posture": parse_read_windows_event_log_and_reliability_posture_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -509,6 +513,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowsGraphicsCaptureAndDwmCompositionSpec,
     ReadWindowsTlsAndProxyPostureSpec,
     ReadWindowsDeviceEncryptionAndTpmPostureSpec,
+    ReadWindowsEventLogAndReliabilityPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -577,6 +582,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowsGraphicsCaptureAndDwmCompositionSpec,
     ReadWindowsTlsAndProxyPostureSpec,
     ReadWindowsDeviceEncryptionAndTpmPostureSpec,
+    ReadWindowsEventLogAndReliabilityPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -615,7 +621,7 @@ def _is_self_grounding_spec(act: Any, _s: frozenset[type] = _SELF_GROUNDING_SPEC
     return type(act) in _s
 
 
-# O(1) dispatch table for all 57 uniform zero-coordinate `Read*Spec` state readers:
+# O(1) dispatch table for all 58 uniform zero-coordinate `Read*Spec` state readers:
 # maps SpecClass -> (executor_fn, step_result_key, action_kind, update_uia_snapshot).
 _UNIFORM_READ_DISPATCH: dict[type, tuple[Callable[..., Any], str, str, bool]] = {
     ReadControlStateSpec: (execute_read_control_state, "control_state_result", "read_control_state", True),
@@ -675,6 +681,7 @@ _UNIFORM_READ_DISPATCH: dict[type, tuple[Callable[..., Any], str, str, bool]] = 
     ReadWindowsGraphicsCaptureAndDwmCompositionSpec: (execute_read_windows_graphics_capture_and_dwm_composition, "dwm_composition_result", "read_windows_graphics_capture_and_dwm_composition", False),
     ReadWindowsTlsAndProxyPostureSpec: (execute_read_windows_tls_and_proxy_posture, "tls_proxy_posture_result", "read_windows_tls_and_proxy_posture", False),
     ReadWindowsDeviceEncryptionAndTpmPostureSpec: (execute_read_windows_device_encryption_and_tpm_posture, "tpm_encryption_posture_result", "read_windows_device_encryption_and_tpm_posture", False),
+    ReadWindowsEventLogAndReliabilityPostureSpec: (execute_read_windows_event_log_and_reliability_posture, "event_log_reliability_result", "read_windows_event_log_and_reliability_posture", False),
 }
 
 # Friendly app name aliases for desktop_read_result target binding (Item #11)
@@ -2149,6 +2156,20 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_vbs_enabled": {"type": "boolean", "description": "Optional assertion on whether Virtualization-Based Security (VBS) is enabled."},
                 "expect_auto_device_encryption_prevented": {"type": "boolean", "description": "Optional assertion on whether BitLocker automatic device encryption is prevented."},
                 "expect_hardware_root_of_trust_ready": {"type": "boolean", "description": "Optional assertion that TPM 2.0 hardware root of trust is present and ready."},
+            },
+        },
+        {
+            "title": "ReadWindowsEventLogAndReliabilityPostureAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_windows_event_log_and_reliability_posture"},
+                "expect_eventlog_running": {"type": "boolean", "description": "Optional assertion on whether the Windows Event Log (EventLog) service is running."},
+                "expect_wer_dont_show_ui": {"type": "boolean", "description": "Optional assertion on whether Windows Error Reporting modal crash dialogs are suppressed (DontShowUI)."},
+                "expect_wer_disabled": {"type": "boolean", "description": "Optional assertion on whether Windows Error Reporting is disabled."},
+                "expect_crash_dump_mode": {"type": "string", "enum": ["none", "complete", "kernel", "small_minidump", "automatic", "unknown"], "description": "Optional expected kernel CrashControl dump mode."},
+                "expect_crash_auto_reboot": {"type": "boolean", "description": "Optional assertion on whether CrashControl AutoReboot on bugcheck is enabled."},
+                "expect_event_logging_healthy": {"type": "boolean", "description": "Optional assertion that Windows Event Logging service is running and not disabled."},
             },
         },
     ]
@@ -7136,8 +7157,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/read_windows_filesystem_and_codepage_posture/read_windows_graphics_capture_and_dwm_composition/read_windows_tls_and_proxy_posture/read_windows_device_encryption_and_tpm_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 87 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `read_windows_filesystem_and_codepage_posture`, `read_windows_graphics_capture_and_dwm_composition`, `read_windows_tls_and_proxy_posture`, `read_windows_device_encryption_and_tpm_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/read_windows_filesystem_and_codepage_posture/read_windows_graphics_capture_and_dwm_composition/read_windows_tls_and_proxy_posture/read_windows_device_encryption_and_tpm_posture/read_windows_event_log_and_reliability_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 88 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `read_windows_filesystem_and_codepage_posture`, `read_windows_graphics_capture_and_dwm_composition`, `read_windows_tls_and_proxy_posture`, `read_windows_device_encryption_and_tpm_posture`, `read_windows_event_log_and_reliability_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

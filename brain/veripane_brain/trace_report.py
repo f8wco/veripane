@@ -91,6 +91,7 @@ _STEP_DURATION_KEYS = (
     "dwm_composition_result",
     "tls_proxy_posture_result",
     "tpm_encryption_posture_result",
+    "event_log_reliability_result",
     "form_result",
     "window_list_result",
     "monitors_result",
