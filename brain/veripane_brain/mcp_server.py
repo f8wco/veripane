@@ -115,6 +115,7 @@ from veripane_brain.control_state import (
     ReadProgressBarSpec,
     ReadScreenOrientationSpec,
     ReadScrollPositionSpec,
+    ReadSleepAndDisplayTimeoutsSpec,
     ReadStatusBarSpec,
     ReadSystemLocaleSpec,
     ReadSystemMetricsSpec,
@@ -152,6 +153,7 @@ from veripane_brain.control_state import (
     execute_read_progress_bar,
     execute_read_screen_orientation,
     execute_read_scroll_position,
+    execute_read_sleep_and_display_timeouts,
     execute_read_status_bar,
     execute_read_system_locale,
     execute_read_system_metrics,
@@ -189,6 +191,7 @@ from veripane_brain.control_state import (
     parse_read_progress_bar_spec,
     parse_read_screen_orientation_spec,
     parse_read_scroll_position_spec,
+    parse_read_sleep_and_display_timeouts_spec,
     parse_read_status_bar_spec,
     parse_read_system_locale_spec,
     parse_read_system_metrics_spec,
@@ -347,6 +350,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_os_and_hardware_profile": parse_read_os_and_hardware_profile_spec,
     "read_default_apps": parse_read_default_apps_spec,
     "read_media_and_camera_privacy": parse_read_media_and_camera_privacy_spec,
+    "read_sleep_and_display_timeouts": parse_read_sleep_and_display_timeouts_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -409,6 +413,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadOsAndHardwareProfileSpec,
     ReadDefaultAppsSpec,
     ReadMediaAndCameraPrivacySpec,
+    ReadSleepAndDisplayTimeoutsSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -457,6 +462,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadOsAndHardwareProfileSpec,
     ReadDefaultAppsSpec,
     ReadMediaAndCameraPrivacySpec,
+    ReadSleepAndDisplayTimeoutsSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -1672,6 +1678,20 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_webcam_allowed": {"type": "boolean", "description": "Optional assertion on Windows webcam privacy Allow/Deny policy."},
                 "expect_microphone_allowed": {"type": "boolean", "description": "Optional assertion on Windows microphone privacy Allow/Deny policy."},
                 "expect_location_allowed": {"type": "boolean", "description": "Optional assertion on Windows location privacy Allow/Deny policy."},
+            },
+        },
+        {
+            "title": "ReadSleepAndDisplayTimeoutsAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_sleep_and_display_timeouts"},
+                "expect_system_never_sleeps": {"type": "boolean", "description": "Optional assertion that active system sleep timeout is 0 (Never)."},
+                "expect_display_never_off": {"type": "boolean", "description": "Optional assertion that active display-off timeout is 0 (Never)."},
+                "expect_safe_for_unattended": {"type": "boolean", "description": "Optional assertion that host is on AC power with safe sleep/screensaver policy for unattended runs."},
+                "expect_screensaver_inactive": {"type": "boolean", "description": "Optional assertion that Windows screensaver is disabled."},
+                "min_active_sleep_sec": {"type": "integer", "minimum": 0, "maximum": 604800, "description": "Optional minimum active sleep timeout seconds (0/Never always satisfies)."},
+                "min_active_display_off_sec": {"type": "integer", "minimum": 0, "maximum": 604800, "description": "Optional minimum active display-off timeout seconds (0/Never always satisfies)."},
             },
         },
     ]
@@ -6228,6 +6248,56 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
+            if isinstance(act, ReadSleepAndDisplayTimeoutsSpec):
+                dispatched_count += 1
+                st_out = await execute_read_sleep_and_display_timeouts(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_st: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": st_out.ok,
+                    "executed": st_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": st_out.blocked_by_emergency_stop,
+                    "tier": st_out.tier,
+                    "rule_id": st_out.rule_id,
+                    "message": st_out.reason,
+                    "sleep_display_timeouts_result": st_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_sleep_and_display_timeouts_{st_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_st)
+                if not st_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if st_out.status == "denied"
+                        else "read_sleep_and_display_timeouts"
+                    )
+                    failed_tier = st_out.tier
+                    failed_rule_id = st_out.rule_id
+                    top_status = st_out.status
+                    top_error_code = st_out.error_code
+                    top_reason = st_out.reason
+                    if st_out.blocked_by_emergency_stop or st_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
             if isinstance(act, FillFormSpec):
                 dispatched_count += 1
 
@@ -8322,8 +8392,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 67 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 68 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

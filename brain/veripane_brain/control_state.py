@@ -12476,3 +12476,339 @@ async def execute_read_media_and_camera_privacy(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 68th Zero-Coordinate Primitive: `read_sleep_and_display_timeouts` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_READ_SLEEP_TIMEOUTS_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_system_never_sleeps",
+        "expect_display_never_off",
+        "expect_safe_for_unattended",
+        "expect_screensaver_inactive",
+        "min_active_sleep_sec",
+        "min_active_display_off_sec",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadSleepAndDisplayTimeoutsSpec:
+    expect_system_never_sleeps: bool | None = None
+    expect_display_never_off: bool | None = None
+    expect_safe_for_unattended: bool | None = None
+    expect_screensaver_inactive: bool | None = None
+    min_active_sleep_sec: int | None = None
+    min_active_display_off_sec: int | None = None
+
+
+@dataclass
+class ReadSleepAndDisplayTimeoutsOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    on_ac_power: bool | None = None
+    display_off_ac_sec: int | None = None
+    display_off_dc_sec: int | None = None
+    active_display_off_sec: int | None = None
+    sleep_ac_sec: int | None = None
+    sleep_dc_sec: int | None = None
+    active_sleep_sec: int | None = None
+    hibernate_ac_sec: int | None = None
+    hibernate_dc_sec: int | None = None
+    active_hibernate_sec: int | None = None
+    wake_timers_ac: str = "unknown"
+    wake_timers_dc: str = "unknown"
+    lid_close_ac_action: str = "unknown"
+    lid_close_dc_action: str = "unknown"
+    hibernation_supported: bool = False
+    suspend_supported: bool = False
+    screensaver_active: bool = False
+    screensaver_timeout_sec: int = 0
+    screensaver_locks_session: bool = False
+    display_never_turns_off: bool = False
+    system_never_sleeps: bool = False
+    safe_for_unattended_run: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    blocked_by_emergency_stop: bool = False
+    elapsed_ms: float = 0.0
+    last_uia: UiaSnapshotMessage | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "on_ac_power": self.on_ac_power,
+            "display_off_ac_sec": self.display_off_ac_sec,
+            "display_off_dc_sec": self.display_off_dc_sec,
+            "active_display_off_sec": self.active_display_off_sec,
+            "sleep_ac_sec": self.sleep_ac_sec,
+            "sleep_dc_sec": self.sleep_dc_sec,
+            "active_sleep_sec": self.active_sleep_sec,
+            "hibernate_ac_sec": self.hibernate_ac_sec,
+            "hibernate_dc_sec": self.hibernate_dc_sec,
+            "active_hibernate_sec": self.active_hibernate_sec,
+            "wake_timers_ac": self.wake_timers_ac,
+            "wake_timers_dc": self.wake_timers_dc,
+            "lid_close_ac_action": self.lid_close_ac_action,
+            "lid_close_dc_action": self.lid_close_dc_action,
+            "hibernation_supported": self.hibernation_supported,
+            "suspend_supported": self.suspend_supported,
+            "screensaver_active": self.screensaver_active,
+            "screensaver_timeout_sec": self.screensaver_timeout_sec,
+            "screensaver_locks_session": self.screensaver_locks_session,
+            "display_never_turns_off": self.display_never_turns_off,
+            "system_never_sleeps": self.system_never_sleeps,
+            "safe_for_unattended_run": self.safe_for_unattended_run,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_sleep_and_display_timeouts_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadSleepAndDisplayTimeoutsSpec:
+    """Validates a `kind: 'read_sleep_and_display_timeouts'` action dictionary."""
+    _ = index
+    if not isinstance(raw, dict):
+        raise ValueError("read_sleep_and_display_timeouts action must be an object")
+    if str(raw.get("kind") or "").strip().lower() != "read_sleep_and_display_timeouts":
+        raise ValueError("action kind must be 'read_sleep_and_display_timeouts'")
+    unknown = set(raw.keys()) - _READ_SLEEP_TIMEOUTS_ALLOWED_FIELDS
+    if unknown:
+        raise ValueError(
+            f"read_sleep_and_display_timeouts has unsupported fields: {', '.join(sorted(unknown))}"
+        )
+
+    def _opt_bool(name: str) -> bool | None:
+        v = raw.get(name)
+        if v is None:
+            return None
+        if not isinstance(v, bool):
+            raise ValueError(f"read_sleep_and_display_timeouts.{name} must be a boolean")
+        return v
+
+    def _opt_nonneg_int(name: str) -> int | None:
+        v = raw.get(name)
+        if v is None:
+            return None
+        if isinstance(v, bool) or not isinstance(v, int) or v < 0 or v > 86400 * 7:
+            raise ValueError(
+                f"read_sleep_and_display_timeouts.{name} must be an integer in [0, 604800]"
+            )
+        return v
+
+    return ReadSleepAndDisplayTimeoutsSpec(
+        expect_system_never_sleeps=_opt_bool("expect_system_never_sleeps"),
+        expect_display_never_off=_opt_bool("expect_display_never_off"),
+        expect_safe_for_unattended=_opt_bool("expect_safe_for_unattended"),
+        expect_screensaver_inactive=_opt_bool("expect_screensaver_inactive"),
+        min_active_sleep_sec=_opt_nonneg_int("min_active_sleep_sec"),
+        min_active_display_off_sec=_opt_nonneg_int("min_active_display_off_sec"),
+    )
+
+
+def _default_native_sleep_and_display_timeouts() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_sleep_and_display_timeouts
+
+        return read_win32_sleep_and_display_timeouts()
+    except Exception:
+        return None
+
+
+async def execute_read_sleep_and_display_timeouts(
+    spec: ReadSleepAndDisplayTimeoutsSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_sleep_timeouts_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadSleepAndDisplayTimeoutsOutcome:
+    """Executes `kind: 'read_sleep_and_display_timeouts'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadSleepAndDisplayTimeoutsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_sleep_and_display_timeouts",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadSleepAndDisplayTimeoutsOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_sleep_and_display_timeouts blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_sleep_timeouts_fn
+        if native_sleep_timeouts_fn is not None
+        else _default_native_sleep_and_display_timeouts
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadSleepAndDisplayTimeoutsOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="sleep_display_timeouts_unavailable",
+            reason=f"read_sleep_and_display_timeouts: Windows power scheme unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    def _opt_int_field(k: str) -> int | None:
+        v = raw.get(k)
+        if isinstance(v, bool) or not isinstance(v, int):
+            return None
+        return v
+
+    on_ac = raw.get("on_ac_power") if isinstance(raw.get("on_ac_power"), bool) else None
+    vid_ac = _opt_int_field("display_off_ac_sec")
+    vid_dc = _opt_int_field("display_off_dc_sec")
+    act_vid = _opt_int_field("active_display_off_sec")
+    slp_ac = _opt_int_field("sleep_ac_sec")
+    slp_dc = _opt_int_field("sleep_dc_sec")
+    act_slp = _opt_int_field("active_sleep_sec")
+    hib_ac = _opt_int_field("hibernate_ac_sec")
+    hib_dc = _opt_int_field("hibernate_dc_sec")
+    act_hib = _opt_int_field("active_hibernate_sec")
+    wak_ac = str(raw.get("wake_timers_ac") or "unknown")
+    wak_dc = str(raw.get("wake_timers_dc") or "unknown")
+    lid_ac = str(raw.get("lid_close_ac_action") or "unknown")
+    lid_dc = str(raw.get("lid_close_dc_action") or "unknown")
+    hib_sup = bool(raw.get("hibernation_supported", False))
+    sus_sup = bool(raw.get("suspend_supported", False))
+    ss_act = bool(raw.get("screensaver_active", False))
+    ss_to = max(0, int(raw.get("screensaver_timeout_sec") or 0))
+    ss_lock = bool(raw.get("screensaver_locks_session", False))
+    disp_never = bool(raw.get("display_never_turns_off", act_vid == 0))
+    sys_never = bool(raw.get("system_never_sleeps", act_slp == 0))
+    safe_run = bool(
+        raw.get(
+            "safe_for_unattended_run",
+            (on_ac is True)
+            and (act_slp == 0 or (act_slp is not None and act_slp >= 3600))
+            and (not (ss_act and ss_lock)),
+        )
+    )
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "on_ac_power": on_ac,
+        "display_off_ac_sec": vid_ac,
+        "display_off_dc_sec": vid_dc,
+        "active_display_off_sec": act_vid,
+        "sleep_ac_sec": slp_ac,
+        "sleep_dc_sec": slp_dc,
+        "active_sleep_sec": act_slp,
+        "hibernate_ac_sec": hib_ac,
+        "hibernate_dc_sec": hib_dc,
+        "active_hibernate_sec": act_hib,
+        "wake_timers_ac": wak_ac,
+        "wake_timers_dc": wak_dc,
+        "lid_close_ac_action": lid_ac,
+        "lid_close_dc_action": lid_dc,
+        "hibernation_supported": hib_sup,
+        "suspend_supported": sus_sup,
+        "screensaver_active": ss_act,
+        "screensaver_timeout_sec": ss_to,
+        "screensaver_locks_session": ss_lock,
+        "display_never_turns_off": disp_never,
+        "system_never_sleeps": sys_never,
+        "safe_for_unattended_run": safe_run,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_system_never_sleeps, sys_never, "system_never_sleeps", "system_sleep_timeout_mismatch"),
+        (spec.expect_display_never_off, disp_never, "display_never_turns_off", "display_off_timeout_mismatch"),
+        (spec.expect_safe_for_unattended, safe_run, "safe_for_unattended_run", "unattended_safety_mismatch"),
+        (spec.expect_screensaver_inactive, not ss_act, "screensaver_inactive", "screensaver_active_mismatch"),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadSleepAndDisplayTimeoutsOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=f"read_sleep_and_display_timeouts expected {fname}={exp_v}, got {got_v} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    if spec.min_active_sleep_sec is not None:
+        if act_slp is None or (act_slp != 0 and act_slp < spec.min_active_sleep_sec):
+            return ReadSleepAndDisplayTimeoutsOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="active_sleep_below_min",
+                reason=(
+                    f"read_sleep_and_display_timeouts expected active_sleep_sec == 0 or >= {spec.min_active_sleep_sec}, "
+                    f"got {act_slp!r} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.min_active_display_off_sec is not None:
+        if act_vid is None or (act_vid != 0 and act_vid < spec.min_active_display_off_sec):
+            return ReadSleepAndDisplayTimeoutsOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="active_display_off_below_min",
+                reason=(
+                    f"read_sleep_and_display_timeouts expected active_display_off_sec == 0 or >= {spec.min_active_display_off_sec}, "
+                    f"got {act_vid!r} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadSleepAndDisplayTimeoutsOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_sleep_and_display_timeouts: ac={on_ac}, display_off={act_vid}s, sleep={act_slp}s, "
+            f"hibernate={act_hib}s, screensaver={ss_act}, safe_unattended={safe_run} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

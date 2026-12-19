@@ -6708,6 +6708,95 @@ _PKEY_DEVICE_FRIENDLY_NAME = _AUDIO_PROPERTYKEY(
 )
 
 
+_AUDIO_COM_READY = False
+_AUDIO_COM_LOCK = threading.Lock()
+_AUDIO_TLS = threading.local()
+_AUDIO_STALE_HRS = frozenset((-2147221008, -2147417848, -2147023174))  # CO_E_NOTINITIALIZED, RPC_E_DISCONNECTED, RPC_S_SERVER_UNAVAILABLE
+
+
+def _ensure_audio_com_bound() -> None:
+    global _AUDIO_COM_READY
+    if _AUDIO_COM_READY or ole32 is None:
+        return
+    with _AUDIO_COM_LOCK:
+        if _AUDIO_COM_READY:
+            return
+        ole32.PropVariantClear.argtypes = [ctypes.POINTER(_AUDIO_PROPVARIANT)]
+        ole32.PropVariantClear.restype = ctypes.c_long
+        _AUDIO_COM_READY = True
+
+
+def _get_audio_tls_enumerator(force_recreate: bool = False) -> ctypes.c_void_p | None:
+    """Returns a per-thread COM MTA IMMDeviceEnumerator (zero CoCreateInstance/CoUninitialize per call)."""
+    if ole32 is None:
+        return None
+    if not force_recreate:
+        cached = getattr(_AUDIO_TLS, "enum", None)
+        if cached is not None and cached.value:
+            return cached
+    else:
+        old = getattr(_AUDIO_TLS, "enum", None)
+        if old is not None and old.value:
+            try:
+                _com_release(old)
+            except Exception:
+                pass
+        _AUDIO_TLS.enum = None
+    ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+    enum = ctypes.c_void_p()
+    hr = ole32.CoCreateInstance(
+        ctypes.byref(_CLSID_MM_DEVICE_ENUMERATOR),
+        None,
+        23,  # CLSCTX_ALL
+        ctypes.byref(_IID_IMM_DEVICE_ENUMERATOR),
+        ctypes.byref(enum),
+    )
+    if hr < 0 or not enum.value:
+        return None
+    _AUDIO_TLS.enum = enum
+    return enum
+
+
+def _get_audio_tls_scratch() -> tuple[Any, ...]:
+    sc = getattr(_AUDIO_TLS, "scratch", None)
+    if sc is not None:
+        return sc
+    dev = ctypes.c_void_p()
+    ps = ctypes.c_void_p()
+    pv = _AUDIO_PROPVARIANT()
+    aev = ctypes.c_void_p()
+    am = ctypes.c_void_p()
+    f_vol = ctypes.c_float(0.0)
+    b_mut = wintypes.BOOL(0)
+    u_ch = wintypes.UINT(0)
+    f_pk = ctypes.c_float(0.0)
+    sc = (
+        dev,
+        ctypes.byref(dev),
+        ps,
+        ctypes.byref(ps),
+        pv,
+        ctypes.byref(pv),
+        aev,
+        ctypes.byref(aev),
+        am,
+        ctypes.byref(am),
+        f_vol,
+        ctypes.byref(f_vol),
+        b_mut,
+        ctypes.byref(b_mut),
+        u_ch,
+        ctypes.byref(u_ch),
+        f_pk,
+        ctypes.byref(f_pk),
+        ctypes.byref(_PKEY_DEVICE_FRIENDLY_NAME),
+        ctypes.byref(_IID_IAUDIO_ENDPOINT_VOLUME),
+        ctypes.byref(_IID_IAUDIO_METER_INFO),
+    )
+    _AUDIO_TLS.scratch = sc
+    return sc
+
+
 def _read_audio_endpoint(
     enum_ptr: ctypes.c_void_p,
     data_flow: int,
@@ -6724,7 +6813,30 @@ def _read_audio_endpoint(
         "peak_level": 0.0,
         "is_active_signal": False,
     }
-    dev = ctypes.c_void_p()
+    (
+        dev,
+        p_dev,
+        ps,
+        p_ps,
+        pv,
+        p_pv,
+        aev,
+        p_aev,
+        am,
+        p_am,
+        f_vol,
+        p_vol,
+        b_mut,
+        p_mut,
+        u_ch,
+        p_ch,
+        f_pk,
+        p_pk,
+        p_pkey_name,
+        p_iid_vol,
+        p_iid_meter,
+    ) = _get_audio_tls_scratch()
+    dev.value = None
     hr_d = _vcall(
         enum_ptr,
         4,  # IMMDeviceEnumerator::GetDefaultAudioEndpoint
@@ -6732,27 +6844,29 @@ def _read_audio_endpoint(
         [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
         data_flow,
         0,  # eConsole
-        ctypes.byref(dev),
+        p_dev,
     )
     if hr_d < 0 or not dev.value:
+        out["_hr"] = int(hr_d)
         return out
     try:
         out["available"] = True
-        ps = ctypes.c_void_p()
+        ps.value = None
         if (
-            _vcall(dev, 4, ctypes.c_long, [wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)], 0, ctypes.byref(ps)) >= 0
+            _vcall(dev, 4, ctypes.c_long, [wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)], 0, p_ps) >= 0
             and ps.value
         ):
             try:
-                pv = _AUDIO_PROPVARIANT()
+                pv.vt = 0
+                pv.ptr = None
                 if (
                     _vcall(
                         ps,
                         5,  # IPropertyStore::GetValue
                         ctypes.c_long,
                         [ctypes.POINTER(_AUDIO_PROPERTYKEY), ctypes.POINTER(_AUDIO_PROPVARIANT)],
-                        ctypes.byref(_PKEY_DEVICE_FRIENDLY_NAME),
-                        ctypes.byref(pv),
+                        p_pkey_name,
+                        p_pv,
                     )
                     >= 0
                 ):
@@ -6760,56 +6874,56 @@ def _read_audio_endpoint(
                         if pv.vt == 31 and pv.ptr:  # VT_LPWSTR
                             out["device_name"] = ctypes.wstring_at(pv.ptr)[:160]
                     finally:
-                        ole32.PropVariantClear(ctypes.byref(pv))
+                        ole32.PropVariantClear(p_pv)
             finally:
                 _com_release(ps)
 
-        aev = ctypes.c_void_p()
+        aev.value = None
         if (
             _vcall(
                 dev,
                 3,  # IMMDevice::Activate
                 ctypes.c_long,
                 [ctypes.POINTER(_GUID), wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
-                ctypes.byref(_IID_IAUDIO_ENDPOINT_VOLUME),
+                p_iid_vol,
                 23,  # CLSCTX_ALL
                 None,
-                ctypes.byref(aev),
+                p_aev,
             )
             >= 0
             and aev.value
         ):
             try:
-                f_vol = ctypes.c_float(0.0)
-                b_mut = wintypes.BOOL(0)
-                u_ch = wintypes.UINT(0)
-                if _vcall(aev, 9, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], ctypes.byref(f_vol)) >= 0:
+                f_vol.value = 0.0
+                b_mut.value = 0
+                u_ch.value = 0
+                if _vcall(aev, 9, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], p_vol) >= 0:
                     out["volume_pct"] = round(max(0.0, min(100.0, float(f_vol.value) * 100.0)), 1)
-                if _vcall(aev, 15, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], ctypes.byref(b_mut)) >= 0:
+                if _vcall(aev, 15, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], p_mut) >= 0:
                     out["is_muted"] = bool(b_mut.value)
-                if _vcall(aev, 5, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], ctypes.byref(u_ch)) >= 0:
+                if _vcall(aev, 5, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], p_ch) >= 0:
                     out["channels"] = int(u_ch.value)
             finally:
                 _com_release(aev)
 
-        am = ctypes.c_void_p()
+        am.value = None
         if (
             _vcall(
                 dev,
                 3,  # IMMDevice::Activate
                 ctypes.c_long,
                 [ctypes.POINTER(_GUID), wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
-                ctypes.byref(_IID_IAUDIO_METER_INFO),
+                p_iid_meter,
                 23,
                 None,
-                ctypes.byref(am),
+                p_am,
             )
             >= 0
             and am.value
         ):
             try:
-                f_pk = ctypes.c_float(0.0)
-                if _vcall(am, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], ctypes.byref(f_pk)) >= 0:
+                f_pk.value = 0.0
+                if _vcall(am, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], p_pk) >= 0:
                     pk = max(0.0, min(1.0, float(f_pk.value)))
                     out["peak_level"] = round(pk, 5)
                     out["is_active_signal"] = bool(pk >= peak_threshold and not out["is_muted"])
@@ -6830,30 +6944,24 @@ def read_win32_audio_state(
 
     Uses only Microsoft-signed `ole32.dll` (`IMMDeviceEnumerator`, `IAudioEndpointVolume`,
     `IAudioMeterInformation`, `IPropertyStore`) — strictly read-only, never records audio samples
-    and never mutates volume or mute state.
+    and never mutates volume or mute state. Reuses a per-thread COM MTA `IMMDeviceEnumerator` and
+    TLS scratch buffers with automatic self-healing recreate on stale COM errors.
     """
     if not IS_WINDOWS or ole32 is None:
         return None
-    should_uninit = False
-    enum = ctypes.c_void_p()
     try:
-        ole32.PropVariantClear.argtypes = [ctypes.POINTER(_AUDIO_PROPVARIANT)]
-        ole32.PropVariantClear.restype = ctypes.c_long
-
-        hr_init = ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
-        should_uninit = hr_init in (0, 1)
-
-        hr = ole32.CoCreateInstance(
-            ctypes.byref(_CLSID_MM_DEVICE_ENUMERATOR),
-            None,
-            23,  # CLSCTX_ALL
-            ctypes.byref(_IID_IMM_DEVICE_ENUMERATOR),
-            ctypes.byref(enum),
-        )
-        if hr < 0 or not enum.value:
+        _ensure_audio_com_bound()
+        enum = _get_audio_tls_enumerator(force_recreate=False)
+        if enum is None:
             return None
 
         render = _read_audio_endpoint(enum, 0, peak_threshold=peak_threshold)
+        if not render["available"] and render.get("_hr") in _AUDIO_STALE_HRS:
+            enum = _get_audio_tls_enumerator(force_recreate=True)
+            if enum is None:
+                return None
+            render = _read_audio_endpoint(enum, 0, peak_threshold=peak_threshold)
+
         capture = (
             _read_audio_endpoint(enum, 1, peak_threshold=peak_threshold)
             if include_capture
@@ -6886,10 +6994,6 @@ def read_win32_audio_state(
     except Exception as exc:
         logger.debug("read_win32_audio_state failed cleanly: %s", exc)
         return None
-    finally:
-        _com_release(enum)
-        if should_uninit:
-            ole32.CoUninitialize()
 
 
 _TASKBAR_SHELL_AIDS = frozenset({"StartButton", "SearchButton", "TaskViewButton", "WidgetsButton"})
@@ -12120,16 +12224,18 @@ def _sanitize_printer_name(raw_name: str) -> str:
     return s[:120]
 
 
-def read_win32_printer_status(*, max_printers: int = 20) -> dict[str, Any] | None:
-    """Zero-screenshot, zero-UNC/IP/job-title Windows printer & spooler queue sentinel.
+_PRINTER_WS_LOCK = threading.Lock()
+_PRINTER_WS: Any = None
+_PRINTER_TLS = threading.local()
 
-    Uses only Microsoft-signed `winspool.drv` (`GetDefaultPrinterW` + `EnumPrintersW` Level 2).
-    Never reads server/share/port/location strings or print-job document titles/owners; strips
-    any UNC `\\\\server\\share` or IPv4 substrings from printer names.
-    """
-    if not IS_WINDOWS:
-        return None
-    try:
+
+def _get_printer_ws() -> Any:
+    global _PRINTER_WS
+    if _PRINTER_WS is not None:
+        return _PRINTER_WS
+    with _PRINTER_WS_LOCK:
+        if _PRINTER_WS is not None:
+            return _PRINTER_WS
         ws = ctypes.WinDLL("winspool.drv", use_last_error=True)
         ws.GetDefaultPrinterW.argtypes = [ctypes.c_wchar_p, ctypes.POINTER(wintypes.DWORD)]
         ws.GetDefaultPrinterW.restype = wintypes.BOOL
@@ -12143,68 +12249,129 @@ def read_win32_printer_status(*, max_printers: int = 20) -> dict[str, Any] | Non
             ctypes.POINTER(wintypes.DWORD),
         ]
         ws.EnumPrintersW.restype = wintypes.BOOL
+        _PRINTER_WS = ws
+        return ws
 
-        def_sz = wintypes.DWORD(260)
-        def_buf = ctypes.create_unicode_buffer(260)
-        has_def = bool(ws.GetDefaultPrinterW(def_buf, ctypes.byref(def_sz)))
-        if not has_def and def_sz.value > 260 and def_sz.value < 4096:
-            def_buf = ctypes.create_unicode_buffer(def_sz.value)
-            has_def = bool(ws.GetDefaultPrinterW(def_buf, ctypes.byref(def_sz)))
-        raw_def_name = def_buf.value.strip() if has_def else ""
+
+def _read_default_printer_fast(ws: Any, def_buf: Any, def_sz: wintypes.DWORD, p_def_sz: Any) -> str:
+    """Reads live per-user default printer from HKCU\\...\\Windows\\Device (~10 us) with GetDefaultPrinterW fallback."""
+    try:
+        import winreg
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows NT\CurrentVersion\Windows",
+        ) as k:
+            dev_val = str(winreg.QueryValueEx(k, "Device")[0] or "").strip()
+            if dev_val:
+                name = dev_val.split(",", 1)[0].strip()
+                if name:
+                    return name
+    except OSError:
+        pass
+    def_sz.value = 260
+    has_def = bool(ws.GetDefaultPrinterW(def_buf, p_def_sz))
+    if not has_def and def_sz.value > 260 and def_sz.value < 4096:
+        big_buf = ctypes.create_unicode_buffer(def_sz.value)
+        if ws.GetDefaultPrinterW(big_buf, p_def_sz):
+            return big_buf.value.strip()
+        return ""
+    return def_buf.value.strip() if has_def else ""
+
+
+def read_win32_printer_status(*, max_printers: int = 20) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-UNC/IP/job-title Windows printer & spooler queue sentinel.
+
+    Uses only Microsoft-signed `winspool.drv` (`EnumPrintersW` Level 2 single-call TLS buffer +
+    `GetDefaultPrinterW` fallback) and `winreg` live `Device` read (~20x faster uncached).
+    Never reads server/share/port/location strings or print-job document titles/owners; strips
+    any UNC `\\\\server\\share` or IPv4 substrings from printer names.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        ws = _get_printer_ws()
+        sc = getattr(_PRINTER_TLS, "sc", None)
+        if sc is None:
+            def_buf = ctypes.create_unicode_buffer(260)
+            def_sz = wintypes.DWORD(260)
+            raw_buf = ctypes.create_string_buffer(65536)
+            needed = wintypes.DWORD(0)
+            returned = wintypes.DWORD(0)
+            sc = [
+                def_buf,
+                def_sz,
+                ctypes.byref(def_sz),
+                raw_buf,
+                65536,
+                needed,
+                ctypes.byref(needed),
+                returned,
+                ctypes.byref(returned),
+            ]
+            _PRINTER_TLS.sc = sc
+        def_buf, def_sz, p_def_sz, raw_buf, raw_cap, needed, p_needed, returned, p_returned = sc
+
+        raw_def_name = _read_default_printer_fast(ws, def_buf, def_sz, p_def_sz)
         san_def_name = _sanitize_printer_name(raw_def_name)
 
         flags = 0x00000002 | 0x00000004  # PRINTER_ENUM_LOCAL | PRINTER_ENUM_CONNECTIONS
-        needed = wintypes.DWORD(0)
-        returned = wintypes.DWORD(0)
-        ws.EnumPrintersW(flags, None, 2, None, 0, ctypes.byref(needed), ctypes.byref(returned))
+        needed.value = 0
+        returned.value = 0
+        ok = bool(ws.EnumPrintersW(flags, None, 2, raw_buf, raw_cap, p_needed, p_returned))
+        if not ok and needed.value > raw_cap and needed.value <= 8 * 1024 * 1024:
+            new_cap = int(needed.value) + 4096
+            raw_buf = ctypes.create_string_buffer(new_cap)
+            sc[3] = raw_buf
+            sc[4] = new_cap
+            ok = bool(ws.EnumPrintersW(flags, None, 2, raw_buf, new_cap, p_needed, p_returned))
 
         printers_all: list[dict[str, Any]] = []
-        if needed.value > 0:
-            raw_buf = ctypes.create_string_buffer(needed.value)
-            if ws.EnumPrintersW(flags, None, 2, raw_buf, needed.value, ctypes.byref(needed), ctypes.byref(returned)):
-                arr = ctypes.cast(raw_buf, ctypes.POINTER(_PRINTER_INFO_2W))
-                for i in range(int(returned.value)):
-                    p = arr[i]
-                    raw_nm = str(p.pPrinterName or "").strip()
-                    san_nm = _sanitize_printer_name(raw_nm)
-                    if not san_nm:
-                        continue
-                    attrs = int(p.Attributes)
-                    status = int(p.Status)
-                    jobs = max(0, int(p.cJobs))
-                    is_def = bool(raw_def_name and raw_nm.lower() == raw_def_name.lower())
-                    is_local = bool(attrs & 0x00000040)
-                    is_net = bool(attrs & 0x00000010)
-                    is_shared = bool(attrs & 0x00000008)
-                    low_nm = san_nm.lower()
-                    is_fax = bool(attrs & 0x00004000) or ("fax" in low_nm)
-                    is_virtual = any(tok in low_nm for tok in ("pdf", "xps", "onenote"))
-                    is_offline = bool(attrs & 0x00000400) or bool(status & 0x00000080)
-                    is_paused = bool(status & 0x00000001)
-                    has_err = bool(status & _PRINTER_ERROR_MASK)
-                    is_ready = (not is_offline) and (not is_paused) and (not has_err)
-                    sflags = [lbl for bit, lbl in _PRINTER_STATUS_FLAGS if status & bit]
-                    if is_offline and "offline" not in sflags:
-                        sflags.append("offline")
-                    if not sflags:
-                        sflags = ["ready"] if is_ready else ["unavailable"]
-                    printers_all.append(
-                        {
-                            "name": san_nm,
-                            "is_default": is_def,
-                            "is_local": is_local,
-                            "is_network": is_net,
-                            "is_shared": is_shared,
-                            "is_fax": is_fax,
-                            "is_virtual_pdf_or_xps": is_virtual,
-                            "is_offline": is_offline,
-                            "is_paused": is_paused,
-                            "has_error": has_err,
-                            "is_ready": is_ready,
-                            "status_flags": sflags,
-                            "jobs_count": jobs,
-                        }
-                    )
+        raw_def_low = raw_def_name.lower()
+        if ok and returned.value > 0:
+            arr = ctypes.cast(raw_buf, ctypes.POINTER(_PRINTER_INFO_2W))
+            for i in range(int(returned.value)):
+                p = arr[i]
+                raw_nm = str(p.pPrinterName or "").strip()
+                san_nm = _sanitize_printer_name(raw_nm)
+                if not san_nm:
+                    continue
+                attrs = int(p.Attributes)
+                status = int(p.Status)
+                jobs = max(0, int(p.cJobs))
+                is_def = bool(raw_def_low and raw_nm.lower() == raw_def_low)
+                is_local = bool(attrs & 0x00000040)
+                is_net = bool(attrs & 0x00000010)
+                is_shared = bool(attrs & 0x00000008)
+                low_nm = san_nm.lower()
+                is_fax = bool(attrs & 0x00004000) or ("fax" in low_nm)
+                is_virtual = ("pdf" in low_nm) or ("xps" in low_nm) or ("onenote" in low_nm)
+                is_offline = bool(attrs & 0x00000400) or bool(status & 0x00000080)
+                is_paused = bool(status & 0x00000001)
+                has_err = bool(status & _PRINTER_ERROR_MASK)
+                is_ready = (not is_offline) and (not is_paused) and (not has_err)
+                sflags = [lbl for bit, lbl in _PRINTER_STATUS_FLAGS if status & bit]
+                if is_offline and "offline" not in sflags:
+                    sflags.append("offline")
+                if not sflags:
+                    sflags = ["ready"] if is_ready else ["unavailable"]
+                printers_all.append(
+                    {
+                        "name": san_nm,
+                        "is_default": is_def,
+                        "is_local": is_local,
+                        "is_network": is_net,
+                        "is_shared": is_shared,
+                        "is_fax": is_fax,
+                        "is_virtual_pdf_or_xps": is_virtual,
+                        "is_offline": is_offline,
+                        "is_paused": is_paused,
+                        "has_error": has_err,
+                        "is_ready": is_ready,
+                        "status_flags": sflags,
+                        "jobs_count": jobs,
+                    }
+                )
 
         printers_all.sort(key=lambda x: (0 if x["is_default"] else 1, x["name"].lower()))
         cap = max(1, min(50, int(max_printers)))
@@ -13120,6 +13287,14 @@ _DEFAPP_SHL: Any = None
 _DEFAPP_TLS = threading.local()
 
 
+_CLSID_QUERY_ASSOCIATIONS = _GUID(
+    0xA07034FD, 0x6CAA, 0x4954, (ctypes.c_ubyte * 8)(0xAC, 0x3F, 0x97, 0xA2, 0x72, 0x16, 0xF9, 0x8A)
+)
+_IID_IQUERY_ASSOCIATIONS = _GUID(
+    0xC46CA590, 0x3C3F, 0x11D2, (ctypes.c_ubyte * 8)(0xBE, 0xE6, 0x00, 0x00, 0xF8, 0x05, 0xCA, 0x57)
+)
+
+
 def _get_defapp_shl() -> Any:
     global _DEFAPP_SHL
     if _DEFAPP_SHL is not None:
@@ -13137,8 +13312,34 @@ def _get_defapp_shl() -> Any:
             ctypes.POINTER(wintypes.DWORD),
         ]
         shl.AssocQueryStringW.restype = ctypes.c_long
+        shl.AssocCreate.argtypes = [_GUID, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        shl.AssocCreate.restype = ctypes.c_long
         _DEFAPP_SHL = shl
         return shl
+
+
+def _get_defapp_tls_iqa(shl: Any) -> tuple[ctypes.c_void_p | None, Any, Any]:
+    """Returns per-thread (IQueryAssociations ptr, bound Init fn, bound GetString fn) or (None, None, None)."""
+    cached = getattr(_DEFAPP_TLS, "iqa", None)
+    if cached is not None:
+        return cached
+    qa = ctypes.c_void_p()
+    try:
+        hr = int(shl.AssocCreate(_CLSID_QUERY_ASSOCIATIONS, ctypes.byref(_IID_IQUERY_ASSOCIATIONS), ctypes.byref(qa)))
+        if hr == 0 and qa.value:
+            fn_init = _bind_vfn(qa, 3, ctypes.c_long, [wintypes.DWORD, wintypes.LPCWSTR, ctypes.c_void_p, ctypes.c_void_p])
+            fn_get = _bind_vfn(
+                qa,
+                4,
+                ctypes.c_long,
+                [wintypes.DWORD, wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)],
+            )
+            cached = (qa, fn_init, fn_get)
+            _DEFAPP_TLS.iqa = cached
+            return cached
+    except Exception:
+        pass
+    return (None, None, None)
 
 
 def _sanitize_friendly_app_name(raw: str) -> str:
@@ -13154,9 +13355,10 @@ def _sanitize_friendly_app_name(raw: str) -> str:
 def read_win32_default_apps(*, targets: tuple[str, ...] | None = None) -> dict[str, Any] | None:
     """Zero-screenshot, zero-path Windows default protocol & file-extension handler sentinel.
 
-    Uses only Microsoft-signed `shlwapi.dll` (`AssocQueryStringW` for `ASSOCSTR_FRIENDLYAPPNAME`
-    and `ASSOCSTR_PROGID`) restricted strictly to `CURATED_DEFAULT_APP_TARGETS` (13 standard
-    desktop protocols/extensions). Never returns executable full paths, user-profile directories,
+    Uses only Microsoft-signed `shlwapi.dll` (TLS `IQueryAssociations::Init` once per target +
+    `GetString` for `ASSOCSTR_FRIENDLYAPPNAME` and `ASSOCSTR_PROGID`, with `AssocQueryStringW`
+    fallback) restricted strictly to `CURATED_DEFAULT_APP_TARGETS` (13 standard desktop
+    protocols/extensions). Never returns executable full paths, user-profile directories,
     or custom command-line templates.
     """
     if not IS_WINDOWS:
@@ -13183,6 +13385,7 @@ def read_win32_default_apps(*, targets: tuple[str, ...] | None = None) -> dict[s
             st = (buf, sz, ctypes.byref(sz))
             _DEFAPP_TLS.buf = st
         buf, sz, p_sz = st
+        qa, fn_init, fn_get = _get_defapp_tls_iqa(shl)
         q_str = shl.AssocQueryStringW
 
         entries: list[dict[str, Any]] = []
@@ -13190,13 +13393,25 @@ def read_win32_default_apps(*, targets: tuple[str, ...] | None = None) -> dict[s
         handled_cnt = 0
         unhandled_cnt = 0
         for tgt, tkind in work:
-            sz.value = 256
-            hr_app = int(q_str(0, 4, tgt, None, buf, p_sz))  # ASSOCSTR_FRIENDLYAPPNAME = 4
-            app_name = _sanitize_friendly_app_name(buf.value) if hr_app == 0 else ""
-
-            sz.value = 256
-            hr_pid = int(q_str(0, 20, tgt, None, buf, p_sz))  # ASSOCSTR_PROGID = 20
-            prog_id = str(buf.value or "").strip()[:100] if hr_pid == 0 else ""
+            if qa is not None and fn_init is not None and fn_get is not None:
+                hr_i = int(fn_init(qa, 0, tgt, None, None))
+                if hr_i == 0:
+                    sz.value = 256
+                    hr_app = int(fn_get(qa, 0, 4, None, buf, p_sz))  # ASSOCSTR_FRIENDLYAPPNAME = 4
+                    app_name = _sanitize_friendly_app_name(buf.value) if hr_app == 0 else ""
+                    sz.value = 256
+                    hr_pid = int(fn_get(qa, 0, 20, None, buf, p_sz))  # ASSOCSTR_PROGID = 20
+                    prog_id = str(buf.value or "").strip()[:100] if hr_pid == 0 else ""
+                else:
+                    app_name = ""
+                    prog_id = ""
+            else:
+                sz.value = 256
+                hr_app = int(q_str(0, 4, tgt, None, buf, p_sz))
+                app_name = _sanitize_friendly_app_name(buf.value) if hr_app == 0 else ""
+                sz.value = 256
+                hr_pid = int(q_str(0, 20, tgt, None, buf, p_sz))
+                prog_id = str(buf.value or "").strip()[:100] if hr_pid == 0 else ""
 
             open_with = (not prog_id) or (prog_id.lower() in ("unknown", "undecided"))
             has_handler = bool(app_name) and (not open_with)
@@ -13332,4 +13547,219 @@ def read_win32_media_and_camera_privacy() -> dict[str, Any] | None:
         }
     except Exception as exc:
         logger.debug("read_win32_media_and_camera_privacy failed: %s", exc)
+        return None
+
+
+_GUID_VIDEO_SUBGROUP = _GUID(
+    0x7516B95F, 0xF776, 0x4464, (ctypes.c_ubyte * 8)(0x8C, 0x53, 0x06, 0x16, 0x7F, 0x40, 0xCC, 0x99)
+)
+_GUID_VIDEO_POWERDOWN_TIMEOUT = _GUID(
+    0x3C0BC021, 0xC8A8, 0x4E07, (ctypes.c_ubyte * 8)(0xA9, 0x73, 0x6B, 0x14, 0xCB, 0xCB, 0x2B, 0x7E)
+)
+_GUID_SLEEP_SUBGROUP = _GUID(
+    0x238C9FA8, 0x0AAD, 0x41ED, (ctypes.c_ubyte * 8)(0x83, 0xF4, 0x97, 0xBE, 0x24, 0x2C, 0x8F, 0x20)
+)
+_GUID_STANDBY_TIMEOUT = _GUID(
+    0x29F6C1DB, 0x86DA, 0x48C5, (ctypes.c_ubyte * 8)(0x9F, 0xDB, 0xF2, 0xB6, 0x7B, 0x1F, 0x44, 0xDA)
+)
+_GUID_HIBERNATE_TIMEOUT = _GUID(
+    0x9D7815A6, 0x7EE4, 0x497E, (ctypes.c_ubyte * 8)(0x88, 0x88, 0x51, 0x5A, 0x05, 0xF0, 0x23, 0x64)
+)
+_GUID_ALLOW_WAKE_TIMERS = _GUID(
+    0xBD3B718A, 0x0680, 0x4D9D, (ctypes.c_ubyte * 8)(0x8A, 0xB2, 0xE1, 0xD2, 0xB4, 0xAC, 0x80, 0x6D)
+)
+_GUID_SYSTEM_BUTTON_SUBGROUP = _GUID(
+    0x4F971E89, 0xEEBD, 0x4455, (ctypes.c_ubyte * 8)(0xA8, 0xDE, 0x9E, 0x59, 0x04, 0x0E, 0x73, 0x47)
+)
+_GUID_LIDCLOSE_ACTION = _GUID(
+    0x5CA83367, 0x6E45, 0x459F, (ctypes.c_ubyte * 8)(0xA2, 0x7B, 0x47, 0x6B, 0x1D, 0x01, 0xC9, 0x36)
+)
+_WAKE_TIMER_MODES = {0: "disabled", 1: "enabled", 2: "important_only"}
+_LID_CLOSE_ACTIONS = {0: "do_nothing", 1: "sleep", 2: "hibernate", 3: "shutdown"}
+
+_SLEEP_TO_LOCK = threading.Lock()
+_SLEEP_TO_DLLS: tuple[Any, Any, Any] | None = None
+_SLEEP_TO_TLS = threading.local()
+
+
+def _get_sleep_timeout_dlls() -> tuple[Any, Any, Any]:
+    global _SLEEP_TO_DLLS
+    if _SLEEP_TO_DLLS is not None:
+        return _SLEEP_TO_DLLS
+    with _SLEEP_TO_LOCK:
+        if _SLEEP_TO_DLLS is not None:
+            return _SLEEP_TO_DLLS
+        pp = ctypes.WinDLL("powrprof", use_last_error=True)
+        pp.PowerGetActiveScheme.argtypes = [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)]
+        pp.PowerGetActiveScheme.restype = wintypes.DWORD
+        pp.PowerReadACValueIndex.argtypes = [
+            ctypes.c_void_p,
+            ctypes.c_void_p,
+            ctypes.POINTER(_GUID),
+            ctypes.POINTER(_GUID),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        pp.PowerReadACValueIndex.restype = wintypes.DWORD
+        pp.PowerReadDCValueIndex.argtypes = pp.PowerReadACValueIndex.argtypes
+        pp.PowerReadDCValueIndex.restype = wintypes.DWORD
+        pp.IsPwrHibernateAllowed.argtypes = []
+        pp.IsPwrHibernateAllowed.restype = ctypes.c_ubyte
+        pp.IsPwrSuspendAllowed.argtypes = []
+        pp.IsPwrSuspendAllowed.restype = ctypes.c_ubyte
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.LocalFree.argtypes = [ctypes.c_void_p]
+        k32.LocalFree.restype = ctypes.c_void_p
+        k32.GetSystemPowerStatus.argtypes = [ctypes.POINTER(_SYSTEM_POWER_STATUS)]
+        k32.GetSystemPowerStatus.restype = wintypes.BOOL
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+        u32.SystemParametersInfoW.restype = wintypes.BOOL
+
+        _SLEEP_TO_DLLS = (pp, k32, u32)
+        return _SLEEP_TO_DLLS
+
+
+def read_win32_sleep_and_display_timeouts() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows display-off, sleep, hibernate, lid & screensaver timeout sentinel.
+
+    Uses only Microsoft-signed `powrprof.dll` (`PowerGetActiveScheme`, `PowerReadACValueIndex`,
+    `PowerReadDCValueIndex`, `IsPwrHibernateAllowed`, `IsPwrSuspendAllowed`), `kernel32.dll`
+    (`GetSystemPowerStatus`), and `user32.dll` (`SystemParametersInfoW` screensaver queries).
+    Never exposes raw power-scheme GUIDs, custom plan names, device serials, or host/user PII.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        pp, k32, u32 = _get_sleep_timeout_dlls()
+        sc = getattr(_SLEEP_TO_TLS, "sc", None)
+        if sc is None:
+            p_sch = ctypes.c_void_p()
+            val = wintypes.DWORD(0)
+            sps = _SYSTEM_POWER_STATUS()
+            ss_act = wintypes.BOOL(0)
+            ss_to = wintypes.UINT(0)
+            ss_sec = wintypes.BOOL(0)
+            sc = (
+                p_sch,
+                ctypes.byref(p_sch),
+                val,
+                ctypes.byref(val),
+                sps,
+                ctypes.byref(sps),
+                ss_act,
+                ctypes.byref(ss_act),
+                ss_to,
+                ctypes.byref(ss_to),
+                ss_sec,
+                ctypes.byref(ss_sec),
+                ctypes.byref(_GUID_VIDEO_SUBGROUP),
+                ctypes.byref(_GUID_VIDEO_POWERDOWN_TIMEOUT),
+                ctypes.byref(_GUID_SLEEP_SUBGROUP),
+                ctypes.byref(_GUID_STANDBY_TIMEOUT),
+                ctypes.byref(_GUID_HIBERNATE_TIMEOUT),
+                ctypes.byref(_GUID_ALLOW_WAKE_TIMERS),
+                ctypes.byref(_GUID_SYSTEM_BUTTON_SUBGROUP),
+                ctypes.byref(_GUID_LIDCLOSE_ACTION),
+            )
+            _SLEEP_TO_TLS.sc = sc
+        (
+            p_sch,
+            pp_sch,
+            val,
+            p_val,
+            sps,
+            p_sps,
+            ss_act,
+            p_ss_act,
+            ss_to,
+            p_ss_to,
+            ss_sec,
+            p_ss_sec,
+            p_sub_vid,
+            p_set_vidoff,
+            p_sub_slp,
+            p_set_stdby,
+            p_set_hib,
+            p_set_wake,
+            p_sub_btn,
+            p_set_lid,
+        ) = sc
+
+        p_sch.value = None
+        if int(pp.PowerGetActiveScheme(None, pp_sch)) != 0 or not p_sch.value:
+            return None
+
+        r_ac = pp.PowerReadACValueIndex
+        r_dc = pp.PowerReadDCValueIndex
+        sch_ptr = p_sch.value
+        try:
+
+            def _read_pair(p_sg: Any, p_st: Any) -> tuple[int | None, int | None]:
+                ac_v = int(val.value) if int(r_ac(None, sch_ptr, p_sg, p_st, p_val)) == 0 else None
+                dc_v = int(val.value) if int(r_dc(None, sch_ptr, p_sg, p_st, p_val)) == 0 else None
+                return (ac_v, dc_v)
+
+            vid_ac, vid_dc = _read_pair(p_sub_vid, p_set_vidoff)
+            slp_ac, slp_dc = _read_pair(p_sub_slp, p_set_stdby)
+            hib_ac, hib_dc = _read_pair(p_sub_slp, p_set_hib)
+            wak_ac, wak_dc = _read_pair(p_sub_slp, p_set_wake)
+            lid_ac, lid_dc = _read_pair(p_sub_btn, p_set_lid)
+        finally:
+            k32.LocalFree(sch_ptr)
+
+        on_ac: bool | None = None
+        if k32.GetSystemPowerStatus(p_sps):
+            if sps.ACLineStatus == 1:
+                on_ac = True
+            elif sps.ACLineStatus == 0:
+                on_ac = False
+
+        active_vid = vid_ac if (on_ac is not False) else vid_dc
+        active_slp = slp_ac if (on_ac is not False) else slp_dc
+        active_hib = hib_ac if (on_ac is not False) else hib_dc
+
+        ss_act.value = 0
+        ss_to.value = 0
+        ss_sec.value = 0
+        spi = u32.SystemParametersInfoW
+        screensaver_active = bool(spi(0x0010, 0, p_ss_act, 0) and ss_act.value)
+        screensaver_timeout = int(ss_to.value) if spi(0x000E, 0, p_ss_to, 0) else 0
+        screensaver_locks = bool(spi(0x0076, 0, p_ss_sec, 0) and ss_sec.value)
+
+        disp_never_off = active_vid == 0
+        sys_never_sleeps = active_slp == 0
+        safe_unattended = bool(
+            (on_ac is True)
+            and (active_slp == 0 or (active_slp is not None and active_slp >= 3600))
+            and (not (screensaver_active and screensaver_locks))
+        )
+
+        return {
+            "on_ac_power": on_ac,
+            "display_off_ac_sec": vid_ac,
+            "display_off_dc_sec": vid_dc,
+            "active_display_off_sec": active_vid,
+            "sleep_ac_sec": slp_ac,
+            "sleep_dc_sec": slp_dc,
+            "active_sleep_sec": active_slp,
+            "hibernate_ac_sec": hib_ac,
+            "hibernate_dc_sec": hib_dc,
+            "active_hibernate_sec": active_hib,
+            "wake_timers_ac": _WAKE_TIMER_MODES.get(wak_ac, "unknown") if wak_ac is not None else "unknown",
+            "wake_timers_dc": _WAKE_TIMER_MODES.get(wak_dc, "unknown") if wak_dc is not None else "unknown",
+            "lid_close_ac_action": _LID_CLOSE_ACTIONS.get(lid_ac, "unknown") if lid_ac is not None else "unknown",
+            "lid_close_dc_action": _LID_CLOSE_ACTIONS.get(lid_dc, "unknown") if lid_dc is not None else "unknown",
+            "hibernation_supported": bool(pp.IsPwrHibernateAllowed()),
+            "suspend_supported": bool(pp.IsPwrSuspendAllowed()),
+            "screensaver_active": screensaver_active,
+            "screensaver_timeout_sec": screensaver_timeout,
+            "screensaver_locks_session": screensaver_locks,
+            "display_never_turns_off": disp_never_off,
+            "system_never_sleeps": sys_never_sleeps,
+            "safe_for_unattended_run": safe_unattended,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_sleep_and_display_timeouts failed: %s", exc)
         return None
