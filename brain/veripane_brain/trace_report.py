@@ -86,6 +86,7 @@ _STEP_DURATION_KEYS = (
     "virtualization_posture_result",
     "display_color_icm_result",
     "time_sync_clock_result",
+    "clipboard_shell_policy_result",
     "form_result",
     "window_list_result",
     "monitors_result",

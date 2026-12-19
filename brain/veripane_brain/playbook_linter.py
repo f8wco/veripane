@@ -88,6 +88,7 @@ from veripane_brain.control_state import (
     parse_read_virtualization_and_sandbox_posture_spec,
     parse_read_display_color_and_icm_profile_spec,
     parse_read_windows_time_sync_and_clock_health_spec,
+    parse_read_windows_clipboard_and_shell_history_policy_spec,
 )
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -200,6 +201,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_virtualization_and_sandbox_posture": parse_read_virtualization_and_sandbox_posture_spec,
     "read_display_color_and_icm_profile": parse_read_display_color_and_icm_profile_spec,
     "read_windows_time_sync_and_clock_health": parse_read_windows_time_sync_and_clock_health_spec,
+    "read_windows_clipboard_and_shell_history_policy": parse_read_windows_clipboard_and_shell_history_policy_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,

@@ -9355,6 +9355,36 @@ class ReadInputDevicesSpec:
     expect_min_mice: int | None = None
 
 
+_RID_S0 = ReadInputDevicesSpec.expect_mouse_present.__set__
+_RID_S1 = ReadInputDevicesSpec.expect_mouse_swapped.__set__
+_RID_S2 = ReadInputDevicesSpec.expect_touch_supported.__set__
+_RID_S3 = ReadInputDevicesSpec.expect_min_keyboards.__set__
+_RID_S4 = ReadInputDevicesSpec.expect_min_mice.__set__
+
+
+def _new_read_input_devices_spec(
+    expect_mouse_present: bool | None = None,
+    expect_mouse_swapped: bool | None = None,
+    expect_touch_supported: bool | None = None,
+    expect_min_keyboards: int | None = None,
+    expect_min_mice: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadInputDevicesSpec,
+    _s0: Any = _RID_S0,
+    _s1: Any = _RID_S1,
+    _s2: Any = _RID_S2,
+    _s3: Any = _RID_S3,
+    _s4: Any = _RID_S4,
+) -> ReadInputDevicesSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_mouse_present)
+    _s1(obj, expect_mouse_swapped)
+    _s2(obj, expect_touch_supported)
+    _s3(obj, expect_min_keyboards)
+    _s4(obj, expect_min_mice)
+    return obj
+
+
 @dataclass
 class ReadInputDevicesOutcome:
     ok: bool
@@ -9414,12 +9444,11 @@ def parse_read_input_devices_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
         raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_input_devices":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_input_devices'")
+    if len(raw) == 1:
+        return _new_read_input_devices_spec()
     if not (raw.keys() <= _READ_INPUT_DEVICES_ALLOWED_FIELDS):
         extra = sorted(raw.keys() - _READ_INPUT_DEVICES_ALLOWED_FIELDS)
         raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
-
-    if len(raw) == 1:
-        return ReadInputDevicesSpec()
 
     exp_mp: bool | None = None
     if "expect_mouse_present" in raw:
@@ -9455,7 +9484,7 @@ def parse_read_input_devices_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
                 raise ValueError(f"Validation failed at 'actions[{index}].expect_min_mice': integer in [0, 100] required")
             min_m = v if type(v) is int else int(v)
 
-    return ReadInputDevicesSpec(exp_mp, exp_ms, exp_ts, min_k, min_m)
+    return _new_read_input_devices_spec(exp_mp, exp_ms, exp_ts, min_k, min_m)
 
 
 def _default_native_input_devices() -> dict[str, Any] | None:
@@ -9659,6 +9688,56 @@ class ReadScreenOrientationSpec:
     max_monitors: int = 16
 
 
+_RSO_S0 = ReadScreenOrientationSpec.expect_orientation.__set__
+_RSO_S1 = ReadScreenOrientationSpec.expect_orientation_degrees.__set__
+_RSO_S2 = ReadScreenOrientationSpec.expect_min_refresh_hz.__set__
+_RSO_S3 = ReadScreenOrientationSpec.expect_max_refresh_hz.__set__
+_RSO_S4 = ReadScreenOrientationSpec.expect_min_monitors.__set__
+_RSO_S5 = ReadScreenOrientationSpec.expect_has_rotated_monitor.__set__
+_RSO_S6 = ReadScreenOrientationSpec.expect_has_portrait_monitor.__set__
+_RSO_S7 = ReadScreenOrientationSpec.expect_has_high_refresh_monitor.__set__
+_RSO_S8 = ReadScreenOrientationSpec.expect_is_remote_session.__set__
+_RSO_S9 = ReadScreenOrientationSpec.max_monitors.__set__
+
+
+def _new_read_screen_orientation_spec(
+    expect_orientation: str = "",
+    expect_orientation_degrees: int | None = None,
+    expect_min_refresh_hz: int | None = None,
+    expect_max_refresh_hz: int | None = None,
+    expect_min_monitors: int | None = None,
+    expect_has_rotated_monitor: bool | None = None,
+    expect_has_portrait_monitor: bool | None = None,
+    expect_has_high_refresh_monitor: bool | None = None,
+    expect_is_remote_session: bool | None = None,
+    max_monitors: int = 16,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadScreenOrientationSpec,
+    _s0: Any = _RSO_S0,
+    _s1: Any = _RSO_S1,
+    _s2: Any = _RSO_S2,
+    _s3: Any = _RSO_S3,
+    _s4: Any = _RSO_S4,
+    _s5: Any = _RSO_S5,
+    _s6: Any = _RSO_S6,
+    _s7: Any = _RSO_S7,
+    _s8: Any = _RSO_S8,
+    _s9: Any = _RSO_S9,
+) -> ReadScreenOrientationSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_orientation)
+    _s1(obj, expect_orientation_degrees)
+    _s2(obj, expect_min_refresh_hz)
+    _s3(obj, expect_max_refresh_hz)
+    _s4(obj, expect_min_monitors)
+    _s5(obj, expect_has_rotated_monitor)
+    _s6(obj, expect_has_portrait_monitor)
+    _s7(obj, expect_has_high_refresh_monitor)
+    _s8(obj, expect_is_remote_session)
+    _s9(obj, max_monitors)
+    return obj
+
+
 @dataclass
 class ReadScreenOrientationOutcome:
     ok: bool
@@ -9722,12 +9801,11 @@ def parse_read_screen_orientation_spec(
 ) -> ReadScreenOrientationSpec:
     if type(raw) is not dict and not isinstance(raw, dict):
         raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+    if len(raw) == 1 and "kind" in raw:
+        return _new_read_screen_orientation_spec()
     if not (raw.keys() <= _READ_SCREEN_ORIENTATION_ALLOWED):
         extra = sorted(raw.keys() - _READ_SCREEN_ORIENTATION_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1 and "kind" in raw:
-        return ReadScreenOrientationSpec()
 
     exp_orient = ""
     if "expect_orientation" in raw:
@@ -9825,7 +9903,7 @@ def parse_read_screen_orientation_spec(
             raise ValueError(f"Validation failed at 'actions[{index}].max_monitors': integer in [1, 32] required")
         max_mons = v if type(v) is int else int(v)
 
-    return ReadScreenOrientationSpec(
+    return _new_read_screen_orientation_spec(
         exp_orient, exp_deg, min_hz, max_hz, min_mons, exp_rot, exp_port, exp_high, exp_rem, max_mons
     )
 
@@ -10186,6 +10264,56 @@ class ReadWindowZOrderSpec:
     expect_max_topmost_count: int | None = None
 
 
+_RWZ_S0 = ReadWindowZOrderSpec.target_process.__set__
+_RWZ_S1 = ReadWindowZOrderSpec.target_title.__set__
+_RWZ_S2 = ReadWindowZOrderSpec.at_x.__set__
+_RWZ_S3 = ReadWindowZOrderSpec.at_y.__set__
+_RWZ_S4 = ReadWindowZOrderSpec.max_windows.__set__
+_RWZ_S5 = ReadWindowZOrderSpec.expect_target_unoccluded.__set__
+_RWZ_S6 = ReadWindowZOrderSpec.expect_max_occluded_ratio.__set__
+_RWZ_S7 = ReadWindowZOrderSpec.expect_target_is_top.__set__
+_RWZ_S8 = ReadWindowZOrderSpec.expect_point_process.__set__
+_RWZ_S9 = ReadWindowZOrderSpec.expect_max_topmost_count.__set__
+
+
+def _new_read_window_zorder_spec(
+    target_process: str = "",
+    target_title: str = "",
+    at_x: int | None = None,
+    at_y: int | None = None,
+    max_windows: int = 25,
+    expect_target_unoccluded: bool | None = None,
+    expect_max_occluded_ratio: float | None = None,
+    expect_target_is_top: bool | None = None,
+    expect_point_process: str = "",
+    expect_max_topmost_count: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowZOrderSpec,
+    _s0: Any = _RWZ_S0,
+    _s1: Any = _RWZ_S1,
+    _s2: Any = _RWZ_S2,
+    _s3: Any = _RWZ_S3,
+    _s4: Any = _RWZ_S4,
+    _s5: Any = _RWZ_S5,
+    _s6: Any = _RWZ_S6,
+    _s7: Any = _RWZ_S7,
+    _s8: Any = _RWZ_S8,
+    _s9: Any = _RWZ_S9,
+) -> ReadWindowZOrderSpec:
+    obj = _new(_cls)
+    _s0(obj, target_process)
+    _s1(obj, target_title)
+    _s2(obj, at_x)
+    _s3(obj, at_y)
+    _s4(obj, max_windows)
+    _s5(obj, expect_target_unoccluded)
+    _s6(obj, expect_max_occluded_ratio)
+    _s7(obj, expect_target_is_top)
+    _s8(obj, expect_point_process)
+    _s9(obj, expect_max_topmost_count)
+    return obj
+
+
 @dataclass
 class ReadWindowZOrderOutcome:
     ok: bool
@@ -10247,12 +10375,11 @@ def parse_read_window_zorder_spec(
 ) -> ReadWindowZOrderSpec:
     if type(raw) is not dict and not isinstance(raw, dict):
         raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+    if len(raw) == 1 and "kind" in raw:
+        return _new_read_window_zorder_spec()
     if not (raw.keys() <= _READ_WINDOW_ZORDER_ALLOWED):
         extra = sorted(raw.keys() - _READ_WINDOW_ZORDER_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1 and "kind" in raw:
-        return ReadWindowZOrderSpec()
 
     t_proc = ""
     if "target_process" in raw:
@@ -10352,7 +10479,7 @@ def parse_read_window_zorder_spec(
                 )
             max_tm = v if type(v) is int else int(v)
 
-    return ReadWindowZOrderSpec(
+    return _new_read_window_zorder_spec(
         t_proc, t_title, at_x, at_y, max_w, exp_unocc, exp_max_ratio, exp_top, exp_pt_proc, max_tm
     )
 
@@ -10725,6 +10852,44 @@ class ReadPowerProfileSpec:
     expect_min_uptime_seconds: int | None = None
 
 
+_RPP_S0 = ReadPowerProfileSpec.expect_power_plan.__set__
+_RPP_S1 = ReadPowerProfileSpec.expect_ac_online.__set__
+_RPP_S2 = ReadPowerProfileSpec.expect_battery_saver_active.__set__
+_RPP_S3 = ReadPowerProfileSpec.expect_has_battery.__set__
+_RPP_S4 = ReadPowerProfileSpec.expect_min_battery_percent.__set__
+_RPP_S5 = ReadPowerProfileSpec.expect_platform_role.__set__
+_RPP_S6 = ReadPowerProfileSpec.expect_min_uptime_seconds.__set__
+
+
+def _new_read_power_profile_spec(
+    expect_power_plan: str = "",
+    expect_ac_online: bool | None = None,
+    expect_battery_saver_active: bool | None = None,
+    expect_has_battery: bool | None = None,
+    expect_min_battery_percent: int | None = None,
+    expect_platform_role: str = "",
+    expect_min_uptime_seconds: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadPowerProfileSpec,
+    _s0: Any = _RPP_S0,
+    _s1: Any = _RPP_S1,
+    _s2: Any = _RPP_S2,
+    _s3: Any = _RPP_S3,
+    _s4: Any = _RPP_S4,
+    _s5: Any = _RPP_S5,
+    _s6: Any = _RPP_S6,
+) -> ReadPowerProfileSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_power_plan)
+    _s1(obj, expect_ac_online)
+    _s2(obj, expect_battery_saver_active)
+    _s3(obj, expect_has_battery)
+    _s4(obj, expect_min_battery_percent)
+    _s5(obj, expect_platform_role)
+    _s6(obj, expect_min_uptime_seconds)
+    return obj
+
+
 @dataclass
 class ReadPowerProfileOutcome:
     ok: bool
@@ -10778,12 +10943,11 @@ def parse_read_power_profile_spec(
 ) -> ReadPowerProfileSpec:
     if type(raw) is not dict and not isinstance(raw, dict):
         raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+    if len(raw) == 1 and "kind" in raw:
+        return _new_read_power_profile_spec()
     if not (raw.keys() <= _READ_POWER_PROFILE_ALLOWED):
         extra = sorted(raw.keys() - _READ_POWER_PROFILE_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1 and "kind" in raw:
-        return ReadPowerProfileSpec()
 
     exp_plan = ""
     if "expect_power_plan" in raw:
@@ -10853,7 +11017,7 @@ def parse_read_power_profile_spec(
                 )
             min_up = v if type(v) is int else int(v)
 
-    return ReadPowerProfileSpec(exp_plan, exp_ac, exp_bs, exp_hb, min_bp, exp_role, min_up)
+    return _new_read_power_profile_spec(exp_plan, exp_ac, exp_bs, exp_hb, min_bp, exp_role, min_up)
 
 
 def _default_native_power_profile() -> dict[str, Any] | None:
@@ -11059,6 +11223,52 @@ class ReadVirtualDesktopSpec:
     expect_max_other_desktop_windows: int | None = None
 
 
+_RVD_S0 = ReadVirtualDesktopSpec.target_process.__set__
+_RVD_S1 = ReadVirtualDesktopSpec.target_title.__set__
+_RVD_S2 = ReadVirtualDesktopSpec.expect_min_desktop_count.__set__
+_RVD_S3 = ReadVirtualDesktopSpec.expect_max_desktop_count.__set__
+_RVD_S4 = ReadVirtualDesktopSpec.expect_current_desktop_index.__set__
+_RVD_S5 = ReadVirtualDesktopSpec.expect_multi_desktop_active.__set__
+_RVD_S6 = ReadVirtualDesktopSpec.expect_foreground_on_current_desktop.__set__
+_RVD_S7 = ReadVirtualDesktopSpec.expect_target_on_current_desktop.__set__
+_RVD_S8 = ReadVirtualDesktopSpec.expect_max_other_desktop_windows.__set__
+
+
+def _new_read_virtual_desktop_spec(
+    target_process: str = "",
+    target_title: str = "",
+    expect_min_desktop_count: int | None = None,
+    expect_max_desktop_count: int | None = None,
+    expect_current_desktop_index: int | None = None,
+    expect_multi_desktop_active: bool | None = None,
+    expect_foreground_on_current_desktop: bool | None = None,
+    expect_target_on_current_desktop: bool | None = None,
+    expect_max_other_desktop_windows: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadVirtualDesktopSpec,
+    _s0: Any = _RVD_S0,
+    _s1: Any = _RVD_S1,
+    _s2: Any = _RVD_S2,
+    _s3: Any = _RVD_S3,
+    _s4: Any = _RVD_S4,
+    _s5: Any = _RVD_S5,
+    _s6: Any = _RVD_S6,
+    _s7: Any = _RVD_S7,
+    _s8: Any = _RVD_S8,
+) -> ReadVirtualDesktopSpec:
+    obj = _new(_cls)
+    _s0(obj, target_process)
+    _s1(obj, target_title)
+    _s2(obj, expect_min_desktop_count)
+    _s3(obj, expect_max_desktop_count)
+    _s4(obj, expect_current_desktop_index)
+    _s5(obj, expect_multi_desktop_active)
+    _s6(obj, expect_foreground_on_current_desktop)
+    _s7(obj, expect_target_on_current_desktop)
+    _s8(obj, expect_max_other_desktop_windows)
+    return obj
+
+
 @dataclass
 class ReadVirtualDesktopOutcome:
     ok: bool
@@ -11130,12 +11340,11 @@ def parse_read_virtual_desktop_spec(raw: dict[str, Any], *, index: int = 0) -> R
         raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_virtual_desktop":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_virtual_desktop'")
+    if len(raw) == 1:
+        return _new_read_virtual_desktop_spec()
     if not (raw.keys() <= _READ_VIRTUAL_DESKTOP_ALLOWED):
         extra = sorted(raw.keys() - _READ_VIRTUAL_DESKTOP_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1:
-        return ReadVirtualDesktopSpec()
 
     t_proc = ""
     if "target_process" in raw:
@@ -11230,7 +11439,7 @@ def parse_read_virtual_desktop_spec(raw: dict[str, Any], *, index: int = 0) -> R
                 )
             max_other = v if type(v) is int else int(v)
 
-    return ReadVirtualDesktopSpec(t_proc, t_title, min_d, max_d, cur_idx, exp_multi, exp_fg, exp_tgt, max_other)
+    return _new_read_virtual_desktop_spec(t_proc, t_title, min_d, max_d, cur_idx, exp_multi, exp_fg, exp_tgt, max_other)
 
 
 def _default_native_virtual_desktop() -> dict[str, Any] | None:
@@ -11511,6 +11720,44 @@ class ReadNotificationDndSpec:
     expect_toasts_enabled: bool | None = None
 
 
+_RND_S0 = ReadNotificationDndSpec.expect_notification_state.__set__
+_RND_S1 = ReadNotificationDndSpec.expect_focus_assist_mode.__set__
+_RND_S2 = ReadNotificationDndSpec.expect_accepts_notifications.__set__
+_RND_S3 = ReadNotificationDndSpec.expect_dnd_active.__set__
+_RND_S4 = ReadNotificationDndSpec.expect_fullscreen_or_presentation.__set__
+_RND_S5 = ReadNotificationDndSpec.expect_screensaver_running.__set__
+_RND_S6 = ReadNotificationDndSpec.expect_toasts_enabled.__set__
+
+
+def _new_read_notification_dnd_spec(
+    expect_notification_state: str = "",
+    expect_focus_assist_mode: str = "",
+    expect_accepts_notifications: bool | None = None,
+    expect_dnd_active: bool | None = None,
+    expect_fullscreen_or_presentation: bool | None = None,
+    expect_screensaver_running: bool | None = None,
+    expect_toasts_enabled: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadNotificationDndSpec,
+    _s0: Any = _RND_S0,
+    _s1: Any = _RND_S1,
+    _s2: Any = _RND_S2,
+    _s3: Any = _RND_S3,
+    _s4: Any = _RND_S4,
+    _s5: Any = _RND_S5,
+    _s6: Any = _RND_S6,
+) -> ReadNotificationDndSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_notification_state)
+    _s1(obj, expect_focus_assist_mode)
+    _s2(obj, expect_accepts_notifications)
+    _s3(obj, expect_dnd_active)
+    _s4(obj, expect_fullscreen_or_presentation)
+    _s5(obj, expect_screensaver_running)
+    _s6(obj, expect_toasts_enabled)
+    return obj
+
+
 @dataclass
 class ReadNotificationDndOutcome:
     ok: bool
@@ -11574,12 +11821,11 @@ def parse_read_notification_dnd_spec(raw: dict[str, Any], *, index: int = 0) -> 
         raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_notification_dnd":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_notification_dnd'")
+    if len(raw) == 1:
+        return _new_read_notification_dnd_spec()
     if not (raw.keys() <= _READ_NOTIFICATION_DND_ALLOWED):
         extra = sorted(raw.keys() - _READ_NOTIFICATION_DND_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1:
-        return ReadNotificationDndSpec()
 
     exp_ns = ""
     if "expect_notification_state" in raw:
@@ -11643,7 +11889,7 @@ def parse_read_notification_dnd_spec(raw: dict[str, Any], *, index: int = 0) -> 
         if exp_toasts is not None and type(exp_toasts) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].expect_toasts_enabled': boolean required")
 
-    return ReadNotificationDndSpec(exp_ns, exp_fa, exp_acc, exp_dnd, exp_fs, exp_ss, exp_toasts)
+    return _new_read_notification_dnd_spec(exp_ns, exp_fa, exp_acc, exp_dnd, exp_fs, exp_ss, exp_toasts)
 
 
 def _default_native_notification_dnd() -> dict[str, Any] | None:
@@ -11866,6 +12112,48 @@ class ReadPrinterStatusSpec:
     expect_printer_present: str = ""
 
 
+_RPS_S0 = ReadPrinterStatusSpec.name_filter.__set__
+_RPS_S1 = ReadPrinterStatusSpec.max_printers.__set__
+_RPS_S2 = ReadPrinterStatusSpec.expect_default_printer.__set__
+_RPS_S3 = ReadPrinterStatusSpec.expect_default_ready.__set__
+_RPS_S4 = ReadPrinterStatusSpec.expect_min_ready_count.__set__
+_RPS_S5 = ReadPrinterStatusSpec.expect_max_queued_jobs.__set__
+_RPS_S6 = ReadPrinterStatusSpec.expect_no_errors.__set__
+_RPS_S7 = ReadPrinterStatusSpec.expect_printer_present.__set__
+
+
+def _new_read_printer_status_spec(
+    name_filter: str = "",
+    max_printers: int = 20,
+    expect_default_printer: bool | None = None,
+    expect_default_ready: bool | None = None,
+    expect_min_ready_count: int | None = None,
+    expect_max_queued_jobs: int | None = None,
+    expect_no_errors: bool | None = None,
+    expect_printer_present: str = "",
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadPrinterStatusSpec,
+    _s0: Any = _RPS_S0,
+    _s1: Any = _RPS_S1,
+    _s2: Any = _RPS_S2,
+    _s3: Any = _RPS_S3,
+    _s4: Any = _RPS_S4,
+    _s5: Any = _RPS_S5,
+    _s6: Any = _RPS_S6,
+    _s7: Any = _RPS_S7,
+) -> ReadPrinterStatusSpec:
+    obj = _new(_cls)
+    _s0(obj, name_filter)
+    _s1(obj, max_printers)
+    _s2(obj, expect_default_printer)
+    _s3(obj, expect_default_ready)
+    _s4(obj, expect_min_ready_count)
+    _s5(obj, expect_max_queued_jobs)
+    _s6(obj, expect_no_errors)
+    _s7(obj, expect_printer_present)
+    return obj
+
+
 @dataclass
 class ReadPrinterStatusOutcome:
     ok: bool
@@ -11932,12 +12220,11 @@ def parse_read_printer_status_spec(raw: dict[str, Any], *, index: int = 0) -> Re
         raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_printer_status":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_printer_status'")
+    if len(raw) == 1:
+        return _new_read_printer_status_spec()
     if not (raw.keys() <= _READ_PRINTER_STATUS_ALLOWED):
         extra = sorted(raw.keys() - _READ_PRINTER_STATUS_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1:
-        return ReadPrinterStatusSpec()
 
     nf = ""
     if "name_filter" in raw:
@@ -12006,7 +12293,7 @@ def parse_read_printer_status_spec(raw: dict[str, Any], *, index: int = 0) -> Re
                     f"Validation failed at 'actions[{index}].expect_printer_present': max length 120 exceeded"
                 )
 
-    return ReadPrinterStatusSpec(nf, max_p, exp_dp, exp_dr, min_r, max_j, exp_ne, exp_pp)
+    return _new_read_printer_status_spec(nf, max_p, exp_dp, exp_dr, min_r, max_j, exp_ne, exp_pp)
 
 
 def _default_native_printer_status(max_printers: int = 20) -> dict[str, Any] | None:
@@ -12247,6 +12534,48 @@ class ReadAccessibilitySettingsSpec:
     expect_min_text_scale_percent: int | None = None
 
 
+_RAS_S0 = ReadAccessibilitySettingsSpec.expect_screen_reader_active.__set__
+_RAS_S1 = ReadAccessibilitySettingsSpec.expect_high_contrast_active.__set__
+_RAS_S2 = ReadAccessibilitySettingsSpec.expect_sticky_keys_enabled.__set__
+_RAS_S3 = ReadAccessibilitySettingsSpec.expect_filter_keys_enabled.__set__
+_RAS_S4 = ReadAccessibilitySettingsSpec.expect_keyboard_assist_active.__set__
+_RAS_S5 = ReadAccessibilitySettingsSpec.expect_magnifier_running.__set__
+_RAS_S6 = ReadAccessibilitySettingsSpec.expect_max_text_scale_percent.__set__
+_RAS_S7 = ReadAccessibilitySettingsSpec.expect_min_text_scale_percent.__set__
+
+
+def _new_read_accessibility_settings_spec(
+    expect_screen_reader_active: bool | None = None,
+    expect_high_contrast_active: bool | None = None,
+    expect_sticky_keys_enabled: bool | None = None,
+    expect_filter_keys_enabled: bool | None = None,
+    expect_keyboard_assist_active: bool | None = None,
+    expect_magnifier_running: bool | None = None,
+    expect_max_text_scale_percent: int | None = None,
+    expect_min_text_scale_percent: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadAccessibilitySettingsSpec,
+    _s0: Any = _RAS_S0,
+    _s1: Any = _RAS_S1,
+    _s2: Any = _RAS_S2,
+    _s3: Any = _RAS_S3,
+    _s4: Any = _RAS_S4,
+    _s5: Any = _RAS_S5,
+    _s6: Any = _RAS_S6,
+    _s7: Any = _RAS_S7,
+) -> ReadAccessibilitySettingsSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_screen_reader_active)
+    _s1(obj, expect_high_contrast_active)
+    _s2(obj, expect_sticky_keys_enabled)
+    _s3(obj, expect_filter_keys_enabled)
+    _s4(obj, expect_keyboard_assist_active)
+    _s5(obj, expect_magnifier_running)
+    _s6(obj, expect_max_text_scale_percent)
+    _s7(obj, expect_min_text_scale_percent)
+    return obj
+
+
 @dataclass
 class ReadAccessibilitySettingsOutcome:
     ok: bool
@@ -12321,12 +12650,11 @@ def parse_read_accessibility_settings_spec(
         raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_accessibility_settings":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_accessibility_settings'")
+    if len(raw) == 1:
+        return _new_read_accessibility_settings_spec()
     if not (raw.keys() <= _READ_ACCESSIBILITY_SETTINGS_ALLOWED):
         extra = sorted(raw.keys() - _READ_ACCESSIBILITY_SETTINGS_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1:
-        return ReadAccessibilitySettingsSpec()
 
     exp_sr: bool | None = None
     if "expect_screen_reader_active" in raw:
@@ -12389,7 +12717,7 @@ def parse_read_accessibility_settings_spec(
             f"Validation failed at 'actions[{index}]': expect_min_text_scale_percent ({min_ts}) > expect_max_text_scale_percent ({max_ts})"
         )
 
-    return ReadAccessibilitySettingsSpec(exp_sr, exp_hc, exp_sk, exp_fk, exp_ka, exp_mg, max_ts, min_ts)
+    return _new_read_accessibility_settings_spec(exp_sr, exp_hc, exp_sk, exp_fk, exp_ka, exp_mg, max_ts, min_ts)
 
 
 def _default_native_accessibility_settings() -> dict[str, Any] | None:
@@ -12563,6 +12891,40 @@ class ReadDisplayHdrAndNightlightSpec:
     expect_min_bits_per_channel: int | None = None
 
 
+_RDHN_S0 = ReadDisplayHdrAndNightlightSpec.max_displays.__set__
+_RDHN_S1 = ReadDisplayHdrAndNightlightSpec.expect_hdr_active.__set__
+_RDHN_S2 = ReadDisplayHdrAndNightlightSpec.expect_hdr_supported.__set__
+_RDHN_S3 = ReadDisplayHdrAndNightlightSpec.expect_night_light_active.__set__
+_RDHN_S4 = ReadDisplayHdrAndNightlightSpec.expect_color_shift_active.__set__
+_RDHN_S5 = ReadDisplayHdrAndNightlightSpec.expect_min_bits_per_channel.__set__
+
+
+def _new_read_display_hdr_and_nightlight_spec(
+    max_displays: int = 16,
+    expect_hdr_active: bool | None = None,
+    expect_hdr_supported: bool | None = None,
+    expect_night_light_active: bool | None = None,
+    expect_color_shift_active: bool | None = None,
+    expect_min_bits_per_channel: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadDisplayHdrAndNightlightSpec,
+    _s0: Any = _RDHN_S0,
+    _s1: Any = _RDHN_S1,
+    _s2: Any = _RDHN_S2,
+    _s3: Any = _RDHN_S3,
+    _s4: Any = _RDHN_S4,
+    _s5: Any = _RDHN_S5,
+) -> ReadDisplayHdrAndNightlightSpec:
+    obj = _new(_cls)
+    _s0(obj, max_displays)
+    _s1(obj, expect_hdr_active)
+    _s2(obj, expect_hdr_supported)
+    _s3(obj, expect_night_light_active)
+    _s4(obj, expect_color_shift_active)
+    _s5(obj, expect_min_bits_per_channel)
+    return obj
+
+
 @dataclass
 class ReadDisplayHdrAndNightlightOutcome:
     ok: bool
@@ -12629,12 +12991,11 @@ def parse_read_display_hdr_and_nightlight_spec(
         raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_display_hdr_and_nightlight":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_display_hdr_and_nightlight'")
+    if len(raw) == 1:
+        return _new_read_display_hdr_and_nightlight_spec()
     if not (raw.keys() <= _READ_DISPLAY_HDR_NIGHTLIGHT_ALLOWED):
         extra = sorted(raw.keys() - _READ_DISPLAY_HDR_NIGHTLIGHT_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1:
-        return ReadDisplayHdrAndNightlightSpec()
 
     max_d = 16
     if "max_displays" in raw:
@@ -12677,7 +13038,7 @@ def parse_read_display_hdr_and_nightlight_spec(
                 )
             min_bpc = v if type(v) is int else int(v)
 
-    return ReadDisplayHdrAndNightlightSpec(max_d, exp_ha, exp_hs, exp_nl, exp_cs, min_bpc)
+    return _new_read_display_hdr_and_nightlight_spec(max_d, exp_ha, exp_hs, exp_nl, exp_cs, min_bpc)
 
 
 def _default_native_display_hdr_and_nightlight(*, max_displays: int = 16) -> dict[str, Any] | None:
@@ -12852,6 +13213,40 @@ class ReadWindowsServicesSpec:
     expect_firewall_running: bool | None = None
 
 
+_RWSV_S0 = ReadWindowsServicesSpec.services.__set__
+_RWSV_S1 = ReadWindowsServicesSpec.expect_running.__set__
+_RWSV_S2 = ReadWindowsServicesSpec.expect_stopped.__set__
+_RWSV_S3 = ReadWindowsServicesSpec.expect_audio_ready.__set__
+_RWSV_S4 = ReadWindowsServicesSpec.expect_print_spooler_running.__set__
+_RWSV_S5 = ReadWindowsServicesSpec.expect_firewall_running.__set__
+
+
+def _new_read_windows_services_spec(
+    services: tuple[str, ...] = (),
+    expect_running: tuple[str, ...] = (),
+    expect_stopped: tuple[str, ...] = (),
+    expect_audio_ready: bool | None = None,
+    expect_print_spooler_running: bool | None = None,
+    expect_firewall_running: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsServicesSpec,
+    _s0: Any = _RWSV_S0,
+    _s1: Any = _RWSV_S1,
+    _s2: Any = _RWSV_S2,
+    _s3: Any = _RWSV_S3,
+    _s4: Any = _RWSV_S4,
+    _s5: Any = _RWSV_S5,
+) -> ReadWindowsServicesSpec:
+    obj = _new(_cls)
+    _s0(obj, services)
+    _s1(obj, expect_running)
+    _s2(obj, expect_stopped)
+    _s3(obj, expect_audio_ready)
+    _s4(obj, expect_print_spooler_running)
+    _s5(obj, expect_firewall_running)
+    return obj
+
+
 @dataclass
 class ReadWindowsServicesOutcome:
     ok: bool
@@ -12947,12 +13342,11 @@ def parse_read_windows_services_spec(
         raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_windows_services":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_windows_services'")
+    if len(raw) == 1:
+        return _new_read_windows_services_spec()
     if not (raw.keys() <= _READ_WINDOWS_SERVICES_ALLOWED):
         extra = sorted(raw.keys() - _READ_WINDOWS_SERVICES_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1:
-        return ReadWindowsServicesSpec()
 
     svcs: tuple[str, ...] = ()
     if "services" in raw:
@@ -12991,7 +13385,7 @@ def parse_read_windows_services_spec(
         if exp_fw is not None and type(exp_fw) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].expect_firewall_running': boolean required")
 
-    return ReadWindowsServicesSpec(svcs, exp_run, exp_stp, exp_ar, exp_ps, exp_fw)
+    return _new_read_windows_services_spec(svcs, exp_run, exp_stp, exp_ar, exp_ps, exp_fw)
 
 
 def _default_native_windows_services(*, services: tuple[str, ...] | None = None) -> dict[str, Any] | None:
@@ -13178,6 +13572,48 @@ class ReadOsAndHardwareProfileSpec:
     expect_min_logical_cpus: int | None = None
 
 
+_ROHP_S0 = ReadOsAndHardwareProfileSpec.expect_os_family.__set__
+_ROHP_S1 = ReadOsAndHardwareProfileSpec.expect_min_os_build.__set__
+_ROHP_S2 = ReadOsAndHardwareProfileSpec.expect_architecture.__set__
+_ROHP_S3 = ReadOsAndHardwareProfileSpec.expect_smart_app_control_state.__set__
+_ROHP_S4 = ReadOsAndHardwareProfileSpec.expect_reboot_pending.__set__
+_ROHP_S5 = ReadOsAndHardwareProfileSpec.expect_safe_mode_boot.__set__
+_ROHP_S6 = ReadOsAndHardwareProfileSpec.expect_min_ram_gib.__set__
+_ROHP_S7 = ReadOsAndHardwareProfileSpec.expect_min_logical_cpus.__set__
+
+
+def _new_read_os_and_hardware_profile_spec(
+    expect_os_family: str = "",
+    expect_min_os_build: int | None = None,
+    expect_architecture: str = "",
+    expect_smart_app_control_state: str = "",
+    expect_reboot_pending: bool | None = None,
+    expect_safe_mode_boot: bool | None = None,
+    expect_min_ram_gib: float | None = None,
+    expect_min_logical_cpus: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadOsAndHardwareProfileSpec,
+    _s0: Any = _ROHP_S0,
+    _s1: Any = _ROHP_S1,
+    _s2: Any = _ROHP_S2,
+    _s3: Any = _ROHP_S3,
+    _s4: Any = _ROHP_S4,
+    _s5: Any = _ROHP_S5,
+    _s6: Any = _ROHP_S6,
+    _s7: Any = _ROHP_S7,
+) -> ReadOsAndHardwareProfileSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_os_family)
+    _s1(obj, expect_min_os_build)
+    _s2(obj, expect_architecture)
+    _s3(obj, expect_smart_app_control_state)
+    _s4(obj, expect_reboot_pending)
+    _s5(obj, expect_safe_mode_boot)
+    _s6(obj, expect_min_ram_gib)
+    _s7(obj, expect_min_logical_cpus)
+    return obj
+
+
 @dataclass
 class ReadOsAndHardwareProfileOutcome:
     ok: bool
@@ -13264,12 +13700,11 @@ def parse_read_os_and_hardware_profile_spec(
         raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_os_and_hardware_profile":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_os_and_hardware_profile'")
+    if len(raw) == 1:
+        return _new_read_os_and_hardware_profile_spec()
     if not (raw.keys() <= _READ_OS_HW_ALLOWED):
         extra = sorted(raw.keys() - _READ_OS_HW_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1:
-        return ReadOsAndHardwareProfileSpec()
 
     exp_fam = ""
     if "expect_os_family" in raw:
@@ -13364,7 +13799,7 @@ def parse_read_os_and_hardware_profile_spec(
                 )
             min_cpus = v if type(v) is int else int(v)
 
-    return ReadOsAndHardwareProfileSpec(exp_fam, min_build, exp_arch, exp_sac, exp_rb, exp_sm, min_ram, min_cpus)
+    return _new_read_os_and_hardware_profile_spec(exp_fam, min_build, exp_arch, exp_sac, exp_rb, exp_sm, min_ram, min_cpus)
 
 
 def _default_native_os_and_hardware_profile() -> dict[str, Any] | None:
@@ -13590,6 +14025,36 @@ class ReadDefaultAppsSpec:
     expect_handled: tuple[str, ...] = ()
 
 
+_RDA_S0 = ReadDefaultAppsSpec.targets.__set__
+_RDA_S1 = ReadDefaultAppsSpec.expect_browser_contains.__set__
+_RDA_S2 = ReadDefaultAppsSpec.expect_pdf_viewer_contains.__set__
+_RDA_S3 = ReadDefaultAppsSpec.expect_text_editor_contains.__set__
+_RDA_S4 = ReadDefaultAppsSpec.expect_handled.__set__
+
+
+def _new_read_default_apps_spec(
+    targets: tuple[str, ...] = (),
+    expect_browser_contains: str = "",
+    expect_pdf_viewer_contains: str = "",
+    expect_text_editor_contains: str = "",
+    expect_handled: tuple[str, ...] = (),
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadDefaultAppsSpec,
+    _s0: Any = _RDA_S0,
+    _s1: Any = _RDA_S1,
+    _s2: Any = _RDA_S2,
+    _s3: Any = _RDA_S3,
+    _s4: Any = _RDA_S4,
+) -> ReadDefaultAppsSpec:
+    obj = _new(_cls)
+    _s0(obj, targets)
+    _s1(obj, expect_browser_contains)
+    _s2(obj, expect_pdf_viewer_contains)
+    _s3(obj, expect_text_editor_contains)
+    _s4(obj, expect_handled)
+    return obj
+
+
 @dataclass
 class ReadDefaultAppsOutcome:
     ok: bool
@@ -13678,12 +14143,11 @@ def parse_read_default_apps_spec(raw: dict[str, Any], *, index: int = 0) -> Read
         raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_default_apps":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_default_apps'")
+    if len(raw) == 1:
+        return _new_read_default_apps_spec()
     if not (raw.keys() <= _READ_DEFAULT_APPS_ALLOWED):
         extra = sorted(raw.keys() - _READ_DEFAULT_APPS_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1:
-        return ReadDefaultAppsSpec()
 
     tgts: tuple[str, ...] = ()
     if "targets" in raw:
@@ -13717,7 +14181,7 @@ def parse_read_default_apps_spec(raw: dict[str, Any], *, index: int = 0) -> Read
     if "expect_handled" in raw:
         exp_h = _parse_curated_default_targets(raw["expect_handled"], field_path=f"actions[{index}].expect_handled")
 
-    return ReadDefaultAppsSpec(tgts, exp_br, exp_pdf, exp_txt, exp_h)
+    return _new_read_default_apps_spec(tgts, exp_br, exp_pdf, exp_txt, exp_h)
 
 
 def _default_native_default_apps(*, targets: tuple[str, ...] | None = None) -> dict[str, Any] | None:
@@ -19238,3 +19702,401 @@ async def execute_read_windows_time_sync_and_clock_health(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 83rd Zero-Coordinate Semantic Primitive:
+# `kind: "read_windows_clipboard_and_shell_history_policy"` (v0.88.0)
+# ---------------------------------------------------------------------------
+
+_READ_CLIP_SHELL_POLICY_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_clipboard_history_enabled",
+        "expect_cloud_clipboard_enabled",
+        "expect_clipboard_cloud_isolated",
+        "expect_clipboard_local_ephemeral",
+        "expect_recall_ai_analysis_disabled",
+        "expect_recent_docs_tracking_enabled",
+        "expect_activity_upload_policy_enabled",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsClipboardAndShellHistoryPolicySpec:
+    expect_clipboard_history_enabled: bool | None = None
+    expect_cloud_clipboard_enabled: bool | None = None
+    expect_clipboard_cloud_isolated: bool | None = None
+    expect_clipboard_local_ephemeral: bool | None = None
+    expect_recall_ai_analysis_disabled: bool | None = None
+    expect_recent_docs_tracking_enabled: bool | None = None
+    expect_activity_upload_policy_enabled: bool | None = None
+
+
+_RWCS_S0 = ReadWindowsClipboardAndShellHistoryPolicySpec.expect_clipboard_history_enabled.__set__
+_RWCS_S1 = ReadWindowsClipboardAndShellHistoryPolicySpec.expect_cloud_clipboard_enabled.__set__
+_RWCS_S2 = ReadWindowsClipboardAndShellHistoryPolicySpec.expect_clipboard_cloud_isolated.__set__
+_RWCS_S3 = ReadWindowsClipboardAndShellHistoryPolicySpec.expect_clipboard_local_ephemeral.__set__
+_RWCS_S4 = ReadWindowsClipboardAndShellHistoryPolicySpec.expect_recall_ai_analysis_disabled.__set__
+_RWCS_S5 = ReadWindowsClipboardAndShellHistoryPolicySpec.expect_recent_docs_tracking_enabled.__set__
+_RWCS_S6 = ReadWindowsClipboardAndShellHistoryPolicySpec.expect_activity_upload_policy_enabled.__set__
+
+
+def _new_read_windows_clipboard_and_shell_history_policy_spec(
+    expect_clipboard_history_enabled: bool | None = None,
+    expect_cloud_clipboard_enabled: bool | None = None,
+    expect_clipboard_cloud_isolated: bool | None = None,
+    expect_clipboard_local_ephemeral: bool | None = None,
+    expect_recall_ai_analysis_disabled: bool | None = None,
+    expect_recent_docs_tracking_enabled: bool | None = None,
+    expect_activity_upload_policy_enabled: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsClipboardAndShellHistoryPolicySpec,
+    _s0: Any = _RWCS_S0,
+    _s1: Any = _RWCS_S1,
+    _s2: Any = _RWCS_S2,
+    _s3: Any = _RWCS_S3,
+    _s4: Any = _RWCS_S4,
+    _s5: Any = _RWCS_S5,
+    _s6: Any = _RWCS_S6,
+) -> ReadWindowsClipboardAndShellHistoryPolicySpec:
+    obj = _new(_cls)
+    _s0(obj, expect_clipboard_history_enabled)
+    _s1(obj, expect_cloud_clipboard_enabled)
+    _s2(obj, expect_clipboard_cloud_isolated)
+    _s3(obj, expect_clipboard_local_ephemeral)
+    _s4(obj, expect_recall_ai_analysis_disabled)
+    _s5(obj, expect_recent_docs_tracking_enabled)
+    _s6(obj, expect_activity_upload_policy_enabled)
+    return obj
+
+
+@dataclass
+class ReadWindowsClipboardAndShellHistoryPolicyOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    clipboard_history_enabled: bool = False
+    cloud_clipboard_enabled: bool = False
+    cloud_clipboard_auto_upload: bool = False
+    clipboard_history_policy_allowed: bool = True
+    cross_device_clipboard_policy_allowed: bool = True
+    clipboard_service_start_type: str = "unknown"
+    activity_feed_policy_enabled: bool = True
+    activity_publish_policy_enabled: bool = True
+    activity_upload_policy_enabled: bool = True
+    recall_ai_analysis_disabled_by_policy: bool = False
+    recent_docs_tracking_enabled: bool = True
+    recent_apps_tracking_enabled: bool = True
+    snipping_tool_disabled_by_policy: bool = False
+    tailored_experiences_enabled: bool = False
+    clipboard_cloud_isolated: bool = True
+    clipboard_local_ephemeral: bool = True
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "clipboard_history_enabled": self.clipboard_history_enabled,
+            "cloud_clipboard_enabled": self.cloud_clipboard_enabled,
+            "cloud_clipboard_auto_upload": self.cloud_clipboard_auto_upload,
+            "clipboard_history_policy_allowed": self.clipboard_history_policy_allowed,
+            "cross_device_clipboard_policy_allowed": self.cross_device_clipboard_policy_allowed,
+            "clipboard_service_start_type": self.clipboard_service_start_type,
+            "activity_feed_policy_enabled": self.activity_feed_policy_enabled,
+            "activity_publish_policy_enabled": self.activity_publish_policy_enabled,
+            "activity_upload_policy_enabled": self.activity_upload_policy_enabled,
+            "recall_ai_analysis_disabled_by_policy": self.recall_ai_analysis_disabled_by_policy,
+            "recent_docs_tracking_enabled": self.recent_docs_tracking_enabled,
+            "recent_apps_tracking_enabled": self.recent_apps_tracking_enabled,
+            "snipping_tool_disabled_by_policy": self.snipping_tool_disabled_by_policy,
+            "tailored_experiences_enabled": self.tailored_experiences_enabled,
+            "clipboard_cloud_isolated": self.clipboard_cloud_isolated,
+            "clipboard_local_ephemeral": self.clipboard_local_ephemeral,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_clipboard_and_shell_history_policy_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsClipboardAndShellHistoryPolicySpec:
+    """Validates a `kind: 'read_windows_clipboard_and_shell_history_policy'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_clipboard_and_shell_history_policy action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_clipboard_and_shell_history_policy"
+        and kind_v.strip().lower() != "read_windows_clipboard_and_shell_history_policy"
+    ):
+        raise ValueError("action kind must be 'read_windows_clipboard_and_shell_history_policy'")
+    if len(raw) == 1:
+        return _new_read_windows_clipboard_and_shell_history_policy_spec()
+    if not (raw.keys() <= _READ_CLIP_SHELL_POLICY_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_CLIP_SHELL_POLICY_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_clipboard_and_shell_history_policy has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_hist: bool | None = None
+    if "expect_clipboard_history_enabled" in raw:
+        exp_hist = raw["expect_clipboard_history_enabled"]
+        if exp_hist is not None and type(exp_hist) is not bool:
+            raise ValueError(
+                "read_windows_clipboard_and_shell_history_policy.expect_clipboard_history_enabled must be a boolean"
+            )
+
+    exp_cloud: bool | None = None
+    if "expect_cloud_clipboard_enabled" in raw:
+        exp_cloud = raw["expect_cloud_clipboard_enabled"]
+        if exp_cloud is not None and type(exp_cloud) is not bool:
+            raise ValueError(
+                "read_windows_clipboard_and_shell_history_policy.expect_cloud_clipboard_enabled must be a boolean"
+            )
+
+    exp_iso: bool | None = None
+    if "expect_clipboard_cloud_isolated" in raw:
+        exp_iso = raw["expect_clipboard_cloud_isolated"]
+        if exp_iso is not None and type(exp_iso) is not bool:
+            raise ValueError(
+                "read_windows_clipboard_and_shell_history_policy.expect_clipboard_cloud_isolated must be a boolean"
+            )
+
+    exp_eph: bool | None = None
+    if "expect_clipboard_local_ephemeral" in raw:
+        exp_eph = raw["expect_clipboard_local_ephemeral"]
+        if exp_eph is not None and type(exp_eph) is not bool:
+            raise ValueError(
+                "read_windows_clipboard_and_shell_history_policy.expect_clipboard_local_ephemeral must be a boolean"
+            )
+
+    exp_rec: bool | None = None
+    if "expect_recall_ai_analysis_disabled" in raw:
+        exp_rec = raw["expect_recall_ai_analysis_disabled"]
+        if exp_rec is not None and type(exp_rec) is not bool:
+            raise ValueError(
+                "read_windows_clipboard_and_shell_history_policy.expect_recall_ai_analysis_disabled must be a boolean"
+            )
+
+    exp_docs: bool | None = None
+    if "expect_recent_docs_tracking_enabled" in raw:
+        exp_docs = raw["expect_recent_docs_tracking_enabled"]
+        if exp_docs is not None and type(exp_docs) is not bool:
+            raise ValueError(
+                "read_windows_clipboard_and_shell_history_policy.expect_recent_docs_tracking_enabled must be a boolean"
+            )
+
+    exp_up: bool | None = None
+    if "expect_activity_upload_policy_enabled" in raw:
+        exp_up = raw["expect_activity_upload_policy_enabled"]
+        if exp_up is not None and type(exp_up) is not bool:
+            raise ValueError(
+                "read_windows_clipboard_and_shell_history_policy.expect_activity_upload_policy_enabled must be a boolean"
+            )
+
+    return _new_read_windows_clipboard_and_shell_history_policy_spec(
+        exp_hist, exp_cloud, exp_iso, exp_eph, exp_rec, exp_docs, exp_up
+    )
+
+
+def _default_native_windows_clipboard_and_shell_history_policy() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_clipboard_and_shell_history_policy
+
+        return read_win32_windows_clipboard_and_shell_history_policy()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_clipboard_and_shell_history_policy(
+    spec: ReadWindowsClipboardAndShellHistoryPolicySpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_clipboard_shell_policy_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsClipboardAndShellHistoryPolicyOutcome:
+    """Zero-screenshot, zero-PII Windows Clipboard History, Cloud Sync, Activity Feed & Recall DLP policy sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_clipboard_and_shell_history_policy: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_clipboard_and_shell_history_policy blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_clipboard_shell_policy_fn
+        if native_clipboard_shell_policy_fn is not None
+        else _default_native_windows_clipboard_and_shell_history_policy
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="clipboard_shell_policy_unavailable",
+            reason=f"read_windows_clipboard_and_shell_history_policy: Windows policy info unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    clip_hist = bool(raw.get("clipboard_history_enabled", False))
+    cloud_clip = bool(raw.get("cloud_clipboard_enabled", False))
+    cloud_auto = bool(raw.get("cloud_clipboard_auto_upload", False))
+    hist_pol = bool(raw.get("clipboard_history_policy_allowed", True))
+    xdev_pol = bool(raw.get("cross_device_clipboard_policy_allowed", True))
+    cb_start = str(raw.get("clipboard_service_start_type") or "unknown").strip().lower()
+    if cb_start not in ("boot", "system", "automatic", "manual", "disabled", "unknown"):
+        cb_start = "unknown"
+    act_feed = bool(raw.get("activity_feed_policy_enabled", True))
+    act_pub = bool(raw.get("activity_publish_policy_enabled", True))
+    act_up = bool(raw.get("activity_upload_policy_enabled", True))
+    rec_dis = bool(raw.get("recall_ai_analysis_disabled_by_policy", False))
+    rec_docs = bool(raw.get("recent_docs_tracking_enabled", True))
+    rec_apps = bool(raw.get("recent_apps_tracking_enabled", True))
+    snip_dis = bool(raw.get("snipping_tool_disabled_by_policy", False))
+    tailored = bool(raw.get("tailored_experiences_enabled", False))
+    cloud_iso = bool(raw.get("clipboard_cloud_isolated", (not cloud_clip) and (not cloud_auto)))
+    local_eph = bool(raw.get("clipboard_local_ephemeral", (not clip_hist) and cloud_iso))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "clipboard_history_enabled": clip_hist,
+        "cloud_clipboard_enabled": cloud_clip,
+        "cloud_clipboard_auto_upload": cloud_auto,
+        "clipboard_history_policy_allowed": hist_pol,
+        "cross_device_clipboard_policy_allowed": xdev_pol,
+        "clipboard_service_start_type": cb_start,
+        "activity_feed_policy_enabled": act_feed,
+        "activity_publish_policy_enabled": act_pub,
+        "activity_upload_policy_enabled": act_up,
+        "recall_ai_analysis_disabled_by_policy": rec_dis,
+        "recent_docs_tracking_enabled": rec_docs,
+        "recent_apps_tracking_enabled": rec_apps,
+        "snipping_tool_disabled_by_policy": snip_dis,
+        "tailored_experiences_enabled": tailored,
+        "clipboard_cloud_isolated": cloud_iso,
+        "clipboard_local_ephemeral": local_eph,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_clipboard_history_enabled is not None and clip_hist != spec.expect_clipboard_history_enabled:
+        return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="clipboard_history_mismatch",
+            reason=f"read_windows_clipboard_and_shell_history_policy expected clipboard_history_enabled={spec.expect_clipboard_history_enabled}, got {clip_hist} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_cloud_clipboard_enabled is not None and cloud_clip != spec.expect_cloud_clipboard_enabled:
+        return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="cloud_clipboard_mismatch",
+            reason=f"read_windows_clipboard_and_shell_history_policy expected cloud_clipboard_enabled={spec.expect_cloud_clipboard_enabled}, got {cloud_clip} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_clipboard_cloud_isolated is not None and cloud_iso != spec.expect_clipboard_cloud_isolated:
+        return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="clipboard_cloud_isolated_mismatch",
+            reason=f"read_windows_clipboard_and_shell_history_policy expected clipboard_cloud_isolated={spec.expect_clipboard_cloud_isolated}, got {cloud_iso} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_clipboard_local_ephemeral is not None and local_eph != spec.expect_clipboard_local_ephemeral:
+        return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="clipboard_local_ephemeral_mismatch",
+            reason=f"read_windows_clipboard_and_shell_history_policy expected clipboard_local_ephemeral={spec.expect_clipboard_local_ephemeral}, got {local_eph} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_recall_ai_analysis_disabled is not None and rec_dis != spec.expect_recall_ai_analysis_disabled:
+        return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="recall_ai_policy_mismatch",
+            reason=f"read_windows_clipboard_and_shell_history_policy expected recall_ai_analysis_disabled_by_policy={spec.expect_recall_ai_analysis_disabled}, got {rec_dis} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_recent_docs_tracking_enabled is not None and rec_docs != spec.expect_recent_docs_tracking_enabled:
+        return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="recent_docs_tracking_mismatch",
+            reason=f"read_windows_clipboard_and_shell_history_policy expected recent_docs_tracking_enabled={spec.expect_recent_docs_tracking_enabled}, got {rec_docs} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_activity_upload_policy_enabled is not None and act_up != spec.expect_activity_upload_policy_enabled:
+        return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="activity_upload_policy_mismatch",
+            reason=f"read_windows_clipboard_and_shell_history_policy expected activity_upload_policy_enabled={spec.expect_activity_upload_policy_enabled}, got {act_up} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadWindowsClipboardAndShellHistoryPolicyOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_clipboard_and_shell_history_policy: history={clip_hist}, cloud={cloud_clip}, "
+            f"cloud_isolated={cloud_iso}, local_ephemeral={local_eph}, recall_disabled={rec_dis}, "
+            f"recent_docs={rec_docs}, cbdhsvc={cb_start} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+

@@ -16756,3 +16756,112 @@ def read_win32_windows_time_sync_and_clock_health() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_windows_time_sync_and_clock_health failed: %s", exc)
         return None
+
+
+def read_win32_windows_clipboard_and_shell_history_policy() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Clipboard History, Cloud Sync, Activity Feed & Recall DLP policy reader.
+
+    Uses only non-elevated HKCU/HKLM `winreg` (100% Microsoft-signed stdlib).
+    Strictly zero PII: never opens the clipboard, never reads clipboard items or MRU filenames,
+    never reads account IDs, file paths, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        hkcu = winreg.HKEY_CURRENT_USER
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        kread = winreg.KEY_READ
+
+        def _q(root: Any, subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(root, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        # Group Policy gates (HKLM\SOFTWARE\Policies\Microsoft\Windows\System)
+        pol_sys = r"SOFTWARE\Policies\Microsoft\Windows\System"
+        allow_hist_v = _q(hklm, pol_sys, "AllowClipboardHistory")
+        allow_xdev_v = _q(hklm, pol_sys, "AllowCrossDeviceClipboard")
+        act_feed_v = _q(hklm, pol_sys, "EnableActivityFeed")
+        act_pub_v = _q(hklm, pol_sys, "PublishUserActivities")
+        act_up_v = _q(hklm, pol_sys, "UploadUserActivities")
+
+        hist_pol_allowed = not (isinstance(allow_hist_v, int) and allow_hist_v == 0)
+        xdev_pol_allowed = not (isinstance(allow_xdev_v, int) and allow_xdev_v == 0)
+        act_feed_en = not (isinstance(act_feed_v, int) and act_feed_v == 0)
+        act_pub_en = not (isinstance(act_pub_v, int) and act_pub_v == 0)
+        act_up_en = not (isinstance(act_up_v, int) and act_up_v == 0)
+
+        # User Clipboard settings (HKCU\Software\Microsoft\Clipboard) — default OFF when unset
+        clip_key = r"Software\Microsoft\Clipboard"
+        hkcu_hist = _q(hkcu, clip_key, "EnableClipboardHistory")
+        hkcu_cloud = _q(hkcu, clip_key, "EnableCloudClipboard")
+        hkcu_auto = _q(hkcu, clip_key, "CloudClipboardAutomaticUpload")
+
+        clip_hist_en = bool(hist_pol_allowed and isinstance(hkcu_hist, int) and hkcu_hist == 1)
+        cloud_clip_en = bool(xdev_pol_allowed and isinstance(hkcu_cloud, int) and hkcu_cloud == 1)
+        cloud_auto_up = bool(cloud_clip_en and isinstance(hkcu_auto, int) and hkcu_auto == 1)
+
+        # Clipboard User Service (`cbdhsvc`) start type
+        cb_start_v = _q(hklm, r"SYSTEM\CurrentControlSet\Services\cbdhsvc", "Start")
+        cb_start_type = _W32TIME_START_MAP.get(int(cb_start_v), "unknown") if isinstance(cb_start_v, int) else "unknown"
+
+        # Windows Recall / AI Data Analysis policy (HKLM / HKCU WindowsAI)
+        ai_pol_hklm = _q(hklm, r"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis")
+        ai_pol_hkcu = _q(hkcu, r"SOFTWARE\Policies\Microsoft\Windows\WindowsAI", "DisableAIDataAnalysis")
+        recall_disabled = bool(
+            (isinstance(ai_pol_hklm, int) and ai_pol_hklm == 1)
+            or (isinstance(ai_pol_hkcu, int) and ai_pol_hkcu == 1)
+        )
+
+        # Shell Recent Documents & Programs tracking
+        no_recent_u = _q(hkcu, r"Software\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoRecentDocsHistory")
+        no_recent_m = _q(hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\Explorer", "NoRecentDocsHistory")
+        no_recent_pol = bool(
+            (isinstance(no_recent_u, int) and no_recent_u == 1)
+            or (isinstance(no_recent_m, int) and no_recent_m == 1)
+        )
+        track_docs_v = _q(hkcu, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackDocs")
+        track_progs_v = _q(hkcu, r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced", "Start_TrackProgs")
+        recent_docs_en = bool((not no_recent_pol) and not (isinstance(track_docs_v, int) and track_docs_v == 0))
+        recent_apps_en = bool(not (isinstance(track_progs_v, int) and track_progs_v == 0))
+
+        # Screen Snipping policy + Tailored Experiences
+        snip_dis_v = _q(hklm, r"SOFTWARE\Policies\Microsoft\TabletPC", "DisableSnippingTool")
+        snip_disabled = bool(isinstance(snip_dis_v, int) and snip_dis_v == 1)
+        tailored_v = _q(
+            hkcu,
+            r"Software\Microsoft\Windows\CurrentVersion\Privacy",
+            "TailoredExperiencesWithDiagnosticDataEnabled",
+        )
+        tailored_en = bool(isinstance(tailored_v, int) and tailored_v == 1)
+
+        cloud_isolated = bool((not cloud_clip_en) and (not cloud_auto_up))
+        local_ephemeral = bool((not clip_hist_en) and cloud_isolated)
+
+        return {
+            "clipboard_history_enabled": clip_hist_en,
+            "cloud_clipboard_enabled": cloud_clip_en,
+            "cloud_clipboard_auto_upload": cloud_auto_up,
+            "clipboard_history_policy_allowed": hist_pol_allowed,
+            "cross_device_clipboard_policy_allowed": xdev_pol_allowed,
+            "clipboard_service_start_type": cb_start_type,
+            "activity_feed_policy_enabled": act_feed_en,
+            "activity_publish_policy_enabled": act_pub_en,
+            "activity_upload_policy_enabled": act_up_en,
+            "recall_ai_analysis_disabled_by_policy": recall_disabled,
+            "recent_docs_tracking_enabled": recent_docs_en,
+            "recent_apps_tracking_enabled": recent_apps_en,
+            "snipping_tool_disabled_by_policy": snip_disabled,
+            "tailored_experiences_enabled": tailored_en,
+            "clipboard_cloud_isolated": cloud_isolated,
+            "clipboard_local_ephemeral": local_ephemeral,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_clipboard_and_shell_history_policy failed: %s", exc)
+        return None
+
