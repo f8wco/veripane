@@ -23545,7 +23545,7 @@ async def execute_read_windows_certificate_store_and_trust_posture(
     has_cu_root = bool(raw.get("has_user_custom_root_cas", cu_root > 0))
     has_dis = bool(raw.get("has_disallowed_certs", lm_dis > 0))
     has_pub = bool(raw.get("has_trusted_publishers", lm_pub > 0))
-    hlth = bool(raw.get("trust_store_healthy", lm_root >= 10 and crypt_st == "running" and root_auto))
+    hlth = bool(raw.get("trust_store_healthy", lm_root >= 10 and crypt_st == "running"))
     elapsed = _ms()
 
     common: dict[str, Any] = {

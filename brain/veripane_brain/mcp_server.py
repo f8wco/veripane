@@ -2260,7 +2260,7 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
             "required": ["kind"],
             "properties": {
                 "kind": {"const": "read_windows_certificate_store_and_trust_posture"},
-                "expect_trust_store_healthy": {"type": "boolean", "description": "Optional assertion that LocalMachine Root CA store (>=10 roots), CryptSvc, and Root Auto-Update are healthy."},
+                "expect_trust_store_healthy": {"type": "boolean", "description": "Optional assertion that LocalMachine Root CA store (>=10 roots) and CryptSvc are healthy."},
                 "expect_cryptsvc_running": {"type": "boolean", "description": "Optional assertion on whether Windows Cryptographic Services (CryptSvc) is running."},
                 "expect_root_auto_update_enabled": {"type": "boolean", "description": "Optional assertion on whether automatic Root Certificate Update is enabled."},
                 "expect_no_user_custom_root_cas": {"type": "boolean", "description": "Optional assertion that no custom HKCU user-level Root CAs are installed."},

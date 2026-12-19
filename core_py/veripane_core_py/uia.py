@@ -18116,7 +18116,7 @@ def read_win32_windows_certificate_store_and_trust_posture() -> dict[str, Any] |
         has_user_roots = user_custom_roots > 0
         has_dis = lm_dis > 0
         has_pub = lm_pub > 0
-        healthy = bool(lm_root >= 10 and crypt_st == "running" and root_auto_en)
+        healthy = bool(lm_root >= 10 and crypt_st == "running")
 
         return {
             "cryptsvc_service_state": crypt_st,
