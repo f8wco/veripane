@@ -16865,3 +16865,152 @@ def read_win32_windows_clipboard_and_shell_history_policy() -> dict[str, Any] | 
         logger.debug("read_win32_windows_clipboard_and_shell_history_policy failed: %s", exc)
         return None
 
+
+_FS_CODEPAGE_LOCK = threading.Lock()
+_FS_CODEPAGE_K32: Any = None
+
+_NTFS_8DOT3_MAP: dict[int, str] = {
+    0: "enabled_all",
+    1: "disabled_all",
+    2: "per_volume",
+    3: "disabled_non_system",
+}
+_PS_POLICY_WHITELIST = frozenset(
+    ("restricted", "allsigned", "remotesigned", "unrestricted", "bypass", "undefined")
+)
+_WT_DELEGATION_GUID = "{2eaca947-7f5f-4cfa-ba87-8676eef31141}"
+_CONHOST_DELEGATION_GUID = "{b23d10c0-e52e-411e-9d5b-c09fdf70bc67}"
+
+
+def _get_fs_codepage_k32() -> Any:
+    global _FS_CODEPAGE_K32
+    if _FS_CODEPAGE_K32 is not None:
+        return _FS_CODEPAGE_K32
+    with _FS_CODEPAGE_LOCK:
+        if _FS_CODEPAGE_K32 is not None:
+            return _FS_CODEPAGE_K32
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetACP.argtypes = []
+        k32.GetACP.restype = wintypes.UINT
+        k32.GetOEMCP.argtypes = []
+        k32.GetOEMCP.restype = wintypes.UINT
+        _FS_CODEPAGE_K32 = k32
+    return _FS_CODEPAGE_K32
+
+
+def read_win32_windows_filesystem_and_codepage_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows ANSI/OEM codepage, LongPaths, NTFS symlink, PowerShell policy & terminal reader.
+
+    Uses only pre-bound Microsoft-signed `kernel32.dll` (`GetACP`/`GetOEMCP`) + non-elevated HKLM/HKCU `winreg`.
+    Strictly zero PII: never reads PATH, environment variables, file paths, raw GUIDs, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        k32 = _get_fs_codepage_k32()
+        acp = int(k32.GetACP())
+        oemcp = int(k32.GetOEMCP())
+        utf8_beta = bool(acp == 65001)
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        hkcu = winreg.HKEY_CURRENT_USER
+        kread = winreg.KEY_READ
+
+        def _q(root: Any, subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(root, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        fs_key = r"SYSTEM\CurrentControlSet\Control\FileSystem"
+        lp_v = _q(hklm, fs_key, "LongPathsEnabled")
+        long_paths = bool(isinstance(lp_v, int) and lp_v == 1)
+
+        n83_v = _q(hklm, fs_key, "NtfsDisable8dot3NameCreation")
+        ntfs_8dot3 = _NTFS_8DOT3_MAP.get(int(n83_v), "unknown") if isinstance(n83_v, int) else "unknown"
+
+        nla_v = _q(hklm, fs_key, "NtfsDisableLastAccessUpdate")
+        ntfs_la_disabled = bool(isinstance(nla_v, int) and ((nla_v & 1) == 1))
+
+        l2l_v = _q(hklm, fs_key, "SymlinkLocalToLocalEvaluation")
+        l2r_v = _q(hklm, fs_key, "SymlinkLocalToRemoteEvaluation")
+        r2l_v = _q(hklm, fs_key, "SymlinkRemoteToLocalEvaluation")
+        r2r_v = _q(hklm, fs_key, "SymlinkRemoteToRemoteEvaluation")
+        sym_l2l = True if not isinstance(l2l_v, int) else (l2l_v != 0)
+        sym_l2r = True if not isinstance(l2r_v, int) else (l2r_v != 0)
+        sym_r2l = False if not isinstance(r2l_v, int) else (r2l_v != 0)
+        sym_r2r = False if not isinstance(r2r_v, int) else (r2r_v != 0)
+
+        dev_v = _q(
+            hklm,
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\AppModelUnlock",
+            "AllowDevelopmentWithoutDevLicense",
+        )
+        dev_mode = bool(isinstance(dev_v, int) and dev_v == 1)
+
+        def _norm_ps(raw_p: Any) -> str:
+            if not isinstance(raw_p, str):
+                return "undefined"
+            s = raw_p.strip().lower()
+            return s if s in _PS_POLICY_WHITELIST else "undefined"
+
+        ps_gp = _norm_ps(_q(hklm, r"SOFTWARE\Policies\Microsoft\Windows\PowerShell", "ExecutionPolicy"))
+        ps_mach = _norm_ps(
+            _q(hklm, r"SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell", "ExecutionPolicy")
+        )
+        ps_user = _norm_ps(
+            _q(hkcu, r"SOFTWARE\Microsoft\PowerShell\1\ShellIds\Microsoft.PowerShell", "ExecutionPolicy")
+        )
+        if ps_gp != "undefined":
+            ps_eff = ps_gp
+        elif ps_user != "undefined":
+            ps_eff = ps_user
+        elif ps_mach != "undefined":
+            ps_eff = ps_mach
+        else:
+            ps_eff = "restricted"
+
+        del_raw = _q(hkcu, r"Console\%%Startup", "DelegationConsole")
+        if not isinstance(del_raw, str) or not del_raw.strip():
+            term_mode = "system_default"
+        else:
+            dl = del_raw.strip().lower()
+            if dl == _WT_DELEGATION_GUID:
+                term_mode = "windows_terminal"
+            elif dl == _CONHOST_DELEGATION_GUID:
+                term_mode = "conhost"
+            elif dl == "{00000000-0000-0000-0000-000000000000}":
+                term_mode = "system_default"
+            else:
+                term_mode = "custom"
+
+        dev_sym_ready = bool(dev_mode and sym_l2l)
+
+        return {
+            "ansi_codepage": acp,
+            "oem_codepage": oemcp,
+            "utf8_system_beta_enabled": utf8_beta,
+            "long_paths_enabled": long_paths,
+            "ntfs_8dot3_mode": ntfs_8dot3,
+            "ntfs_last_access_disabled": ntfs_la_disabled,
+            "symlink_local_to_local": sym_l2l,
+            "symlink_local_to_remote": sym_l2r,
+            "symlink_remote_to_local": sym_r2l,
+            "symlink_remote_to_remote": sym_r2r,
+            "developer_mode_enabled": dev_mode,
+            "powershell_group_policy": ps_gp,
+            "powershell_machine_policy": ps_mach,
+            "powershell_user_policy": ps_user,
+            "powershell_effective_policy": ps_eff,
+            "default_terminal_mode": term_mode,
+            "dev_symlink_ready": dev_sym_ready,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_filesystem_and_codepage_posture failed: %s", exc)
+        return None
+
+

@@ -14345,6 +14345,40 @@ class ReadMediaAndCameraPrivacySpec:
     expect_location_allowed: bool | None = None
 
 
+_RMCP_S0 = ReadMediaAndCameraPrivacySpec.expect_webcam_in_use.__set__
+_RMCP_S1 = ReadMediaAndCameraPrivacySpec.expect_microphone_in_use.__set__
+_RMCP_S2 = ReadMediaAndCameraPrivacySpec.expect_in_active_call_or_recording.__set__
+_RMCP_S3 = ReadMediaAndCameraPrivacySpec.expect_webcam_allowed.__set__
+_RMCP_S4 = ReadMediaAndCameraPrivacySpec.expect_microphone_allowed.__set__
+_RMCP_S5 = ReadMediaAndCameraPrivacySpec.expect_location_allowed.__set__
+
+
+def _new_read_media_and_camera_privacy_spec(
+    expect_webcam_in_use: bool | None = None,
+    expect_microphone_in_use: bool | None = None,
+    expect_in_active_call_or_recording: bool | None = None,
+    expect_webcam_allowed: bool | None = None,
+    expect_microphone_allowed: bool | None = None,
+    expect_location_allowed: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadMediaAndCameraPrivacySpec,
+    _s0: Any = _RMCP_S0,
+    _s1: Any = _RMCP_S1,
+    _s2: Any = _RMCP_S2,
+    _s3: Any = _RMCP_S3,
+    _s4: Any = _RMCP_S4,
+    _s5: Any = _RMCP_S5,
+) -> ReadMediaAndCameraPrivacySpec:
+    obj = _new(_cls)
+    _s0(obj, expect_webcam_in_use)
+    _s1(obj, expect_microphone_in_use)
+    _s2(obj, expect_in_active_call_or_recording)
+    _s3(obj, expect_webcam_allowed)
+    _s4(obj, expect_microphone_allowed)
+    _s5(obj, expect_location_allowed)
+    return obj
+
+
 @dataclass
 class ReadMediaAndCameraPrivacyOutcome:
     ok: bool
@@ -14417,12 +14451,11 @@ def parse_read_media_and_camera_privacy_spec(
         raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_media_and_camera_privacy":
         raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_media_and_camera_privacy'")
+    if len(raw) == 1:
+        return _new_read_media_and_camera_privacy_spec()
     if not (raw.keys() <= _READ_MEDIA_PRIVACY_ALLOWED):
         extra = sorted(raw.keys() - _READ_MEDIA_PRIVACY_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
-
-    if len(raw) == 1:
-        return ReadMediaAndCameraPrivacySpec()
 
     exp_wu: bool | None = None
     if "expect_webcam_in_use" in raw:
@@ -14462,7 +14495,7 @@ def parse_read_media_and_camera_privacy_spec(
         if exp_la is not None and type(exp_la) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].expect_location_allowed': boolean required")
 
-    return ReadMediaAndCameraPrivacySpec(exp_wu, exp_mu, exp_call, exp_wa, exp_ma, exp_la)
+    return _new_read_media_and_camera_privacy_spec(exp_wu, exp_mu, exp_call, exp_wa, exp_ma, exp_la)
 
 
 def _default_native_media_and_camera_privacy() -> dict[str, Any] | None:
@@ -14624,6 +14657,40 @@ class ReadSleepAndDisplayTimeoutsSpec:
     min_active_display_off_sec: int | None = None
 
 
+_RSDT_S0 = ReadSleepAndDisplayTimeoutsSpec.expect_system_never_sleeps.__set__
+_RSDT_S1 = ReadSleepAndDisplayTimeoutsSpec.expect_display_never_off.__set__
+_RSDT_S2 = ReadSleepAndDisplayTimeoutsSpec.expect_safe_for_unattended.__set__
+_RSDT_S3 = ReadSleepAndDisplayTimeoutsSpec.expect_screensaver_inactive.__set__
+_RSDT_S4 = ReadSleepAndDisplayTimeoutsSpec.min_active_sleep_sec.__set__
+_RSDT_S5 = ReadSleepAndDisplayTimeoutsSpec.min_active_display_off_sec.__set__
+
+
+def _new_read_sleep_and_display_timeouts_spec(
+    expect_system_never_sleeps: bool | None = None,
+    expect_display_never_off: bool | None = None,
+    expect_safe_for_unattended: bool | None = None,
+    expect_screensaver_inactive: bool | None = None,
+    min_active_sleep_sec: int | None = None,
+    min_active_display_off_sec: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadSleepAndDisplayTimeoutsSpec,
+    _s0: Any = _RSDT_S0,
+    _s1: Any = _RSDT_S1,
+    _s2: Any = _RSDT_S2,
+    _s3: Any = _RSDT_S3,
+    _s4: Any = _RSDT_S4,
+    _s5: Any = _RSDT_S5,
+) -> ReadSleepAndDisplayTimeoutsSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_system_never_sleeps)
+    _s1(obj, expect_display_never_off)
+    _s2(obj, expect_safe_for_unattended)
+    _s3(obj, expect_screensaver_inactive)
+    _s4(obj, min_active_sleep_sec)
+    _s5(obj, min_active_display_off_sec)
+    return obj
+
+
 @dataclass
 class ReadSleepAndDisplayTimeoutsOutcome:
     ok: bool
@@ -14708,12 +14775,11 @@ def parse_read_sleep_and_display_timeouts_spec(
         kv != "read_sleep_and_display_timeouts" and kv.strip().lower() != "read_sleep_and_display_timeouts"
     ):
         raise ValueError("action kind must be 'read_sleep_and_display_timeouts'")
+    if len(raw) == 1:
+        return _new_read_sleep_and_display_timeouts_spec()
     if not (raw.keys() <= _READ_SLEEP_TIMEOUTS_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_SLEEP_TIMEOUTS_ALLOWED_FIELDS)
         raise ValueError(f"read_sleep_and_display_timeouts has unsupported fields: {', '.join(unknown)}")
-
-    if len(raw) == 1:
-        return ReadSleepAndDisplayTimeoutsSpec()
 
     exp_ns: bool | None = None
     if "expect_system_never_sleeps" in raw:
@@ -14755,7 +14821,7 @@ def parse_read_sleep_and_display_timeouts_spec(
                 raise ValueError("read_sleep_and_display_timeouts.min_active_display_off_sec must be an integer in [0, 604800]")
             min_disp = v if type(v) is int else int(v)
 
-    return ReadSleepAndDisplayTimeoutsSpec(exp_ns, exp_do, exp_su, exp_ss, min_slp, min_disp)
+    return _new_read_sleep_and_display_timeouts_spec(exp_ns, exp_do, exp_su, exp_ss, min_slp, min_disp)
 
 
 def _default_native_sleep_and_display_timeouts() -> dict[str, Any] | None:
@@ -14996,6 +15062,44 @@ class ReadGpuAndGraphicsAdaptersSpec:
     min_attached_outputs: int | None = None
 
 
+_RGGA_S0 = ReadGpuAndGraphicsAdaptersSpec.include_software.__set__
+_RGGA_S1 = ReadGpuAndGraphicsAdaptersSpec.expect_hardware_gpu.__set__
+_RGGA_S2 = ReadGpuAndGraphicsAdaptersSpec.expect_dxgi_capture_ready.__set__
+_RGGA_S3 = ReadGpuAndGraphicsAdaptersSpec.expect_not_warp_only.__set__
+_RGGA_S4 = ReadGpuAndGraphicsAdaptersSpec.expect_vendor.__set__
+_RGGA_S5 = ReadGpuAndGraphicsAdaptersSpec.min_vram_gb.__set__
+_RGGA_S6 = ReadGpuAndGraphicsAdaptersSpec.min_attached_outputs.__set__
+
+
+def _new_read_gpu_and_graphics_adapters_spec(
+    include_software: bool = True,
+    expect_hardware_gpu: bool | None = None,
+    expect_dxgi_capture_ready: bool | None = None,
+    expect_not_warp_only: bool | None = None,
+    expect_vendor: str = "",
+    min_vram_gb: float | None = None,
+    min_attached_outputs: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadGpuAndGraphicsAdaptersSpec,
+    _s0: Any = _RGGA_S0,
+    _s1: Any = _RGGA_S1,
+    _s2: Any = _RGGA_S2,
+    _s3: Any = _RGGA_S3,
+    _s4: Any = _RGGA_S4,
+    _s5: Any = _RGGA_S5,
+    _s6: Any = _RGGA_S6,
+) -> ReadGpuAndGraphicsAdaptersSpec:
+    obj = _new(_cls)
+    _s0(obj, include_software)
+    _s1(obj, expect_hardware_gpu)
+    _s2(obj, expect_dxgi_capture_ready)
+    _s3(obj, expect_not_warp_only)
+    _s4(obj, expect_vendor)
+    _s5(obj, min_vram_gb)
+    _s6(obj, min_attached_outputs)
+    return obj
+
+
 @dataclass
 class ReadGpuAndGraphicsAdaptersOutcome:
     ok: bool
@@ -15062,12 +15166,11 @@ def parse_read_gpu_and_graphics_adapters_spec(
         kv != "read_gpu_and_graphics_adapters" and kv.strip().lower() != "read_gpu_and_graphics_adapters"
     ):
         raise ValueError("action kind must be 'read_gpu_and_graphics_adapters'")
+    if len(raw) == 1:
+        return _new_read_gpu_and_graphics_adapters_spec()
     if not (raw.keys() <= _READ_GPU_ADAPTERS_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_GPU_ADAPTERS_ALLOWED_FIELDS)
         raise ValueError(f"read_gpu_and_graphics_adapters has unsupported fields: {', '.join(unknown)}")
-
-    if len(raw) == 1:
-        return ReadGpuAndGraphicsAdaptersSpec()
 
     inc_sw = True
     if "include_software" in raw:
@@ -15128,7 +15231,7 @@ def parse_read_gpu_and_graphics_adapters_spec(
                 raise ValueError("read_gpu_and_graphics_adapters.min_attached_outputs must be an integer in [0, 32]")
             min_out = v if type(v) is int else int(v)
 
-    return ReadGpuAndGraphicsAdaptersSpec(inc_sw, exp_hw, exp_dxgi, exp_nw, exp_vendor, min_vram, min_out)
+    return _new_read_gpu_and_graphics_adapters_spec(inc_sw, exp_hw, exp_dxgi, exp_nw, exp_vendor, min_vram, min_out)
 
 
 def _default_native_gpu_and_graphics_adapters(include_software: bool = True) -> dict[str, Any] | None:
@@ -15333,6 +15436,44 @@ class ReadSecurityAndDefenderPostureSpec:
     expect_rdp_enabled: bool | None = None
 
 
+_RSDP_S0 = ReadSecurityAndDefenderPostureSpec.expect_uac_enabled.__set__
+_RSDP_S1 = ReadSecurityAndDefenderPostureSpec.expect_not_elevated.__set__
+_RSDP_S2 = ReadSecurityAndDefenderPostureSpec.expect_firewall_all_enabled.__set__
+_RSDP_S3 = ReadSecurityAndDefenderPostureSpec.expect_defender_realtime.__set__
+_RSDP_S4 = ReadSecurityAndDefenderPostureSpec.expect_tamper_protection.__set__
+_RSDP_S5 = ReadSecurityAndDefenderPostureSpec.expect_smart_app_control_state.__set__
+_RSDP_S6 = ReadSecurityAndDefenderPostureSpec.expect_rdp_enabled.__set__
+
+
+def _new_read_security_and_defender_posture_spec(
+    expect_uac_enabled: bool | None = None,
+    expect_not_elevated: bool | None = None,
+    expect_firewall_all_enabled: bool | None = None,
+    expect_defender_realtime: bool | None = None,
+    expect_tamper_protection: bool | None = None,
+    expect_smart_app_control_state: str = "",
+    expect_rdp_enabled: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadSecurityAndDefenderPostureSpec,
+    _s0: Any = _RSDP_S0,
+    _s1: Any = _RSDP_S1,
+    _s2: Any = _RSDP_S2,
+    _s3: Any = _RSDP_S3,
+    _s4: Any = _RSDP_S4,
+    _s5: Any = _RSDP_S5,
+    _s6: Any = _RSDP_S6,
+) -> ReadSecurityAndDefenderPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_uac_enabled)
+    _s1(obj, expect_not_elevated)
+    _s2(obj, expect_firewall_all_enabled)
+    _s3(obj, expect_defender_realtime)
+    _s4(obj, expect_tamper_protection)
+    _s5(obj, expect_smart_app_control_state)
+    _s6(obj, expect_rdp_enabled)
+    return obj
+
+
 @dataclass
 class ReadSecurityAndDefenderPostureOutcome:
     ok: bool
@@ -15401,12 +15542,11 @@ def parse_read_security_and_defender_posture_spec(
         kv != "read_security_and_defender_posture" and kv.strip().lower() != "read_security_and_defender_posture"
     ):
         raise ValueError("action kind must be 'read_security_and_defender_posture'")
+    if len(raw) == 1:
+        return _new_read_security_and_defender_posture_spec()
     if not (raw.keys() <= _READ_SEC_POSTURE_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_SEC_POSTURE_ALLOWED_FIELDS)
         raise ValueError(f"read_security_and_defender_posture has unsupported fields: {', '.join(unknown)}")
-
-    if len(raw) == 1:
-        return ReadSecurityAndDefenderPostureSpec()
 
     exp_uac: bool | None = None
     if "expect_uac_enabled" in raw:
@@ -15456,7 +15596,7 @@ def parse_read_security_and_defender_posture_spec(
         if exp_rdp is not None and type(exp_rdp) is not bool:
             raise ValueError("read_security_and_defender_posture.expect_rdp_enabled must be a boolean")
 
-    return ReadSecurityAndDefenderPostureSpec(exp_uac, exp_ne, exp_fw, exp_dr, exp_tp, sac_s, exp_rdp)
+    return _new_read_security_and_defender_posture_spec(exp_uac, exp_ne, exp_fw, exp_dr, exp_tp, sac_s, exp_rdp)
 
 
 def _default_native_security_and_defender_posture() -> dict[str, Any] | None:
@@ -15640,6 +15780,36 @@ class ReadWindowsSessionInfoSpec:
     expect_connect_state: str = ""
 
 
+_RWSI_S0 = ReadWindowsSessionInfoSpec.expect_console_session.__set__
+_RWSI_S1 = ReadWindowsSessionInfoSpec.expect_not_rdp.__set__
+_RWSI_S2 = ReadWindowsSessionInfoSpec.expect_unlocked.__set__
+_RWSI_S3 = ReadWindowsSessionInfoSpec.expect_interactive_ready.__set__
+_RWSI_S4 = ReadWindowsSessionInfoSpec.expect_connect_state.__set__
+
+
+def _new_read_windows_session_info_spec(
+    expect_console_session: bool | None = None,
+    expect_not_rdp: bool | None = None,
+    expect_unlocked: bool | None = None,
+    expect_interactive_ready: bool | None = None,
+    expect_connect_state: str = "",
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsSessionInfoSpec,
+    _s0: Any = _RWSI_S0,
+    _s1: Any = _RWSI_S1,
+    _s2: Any = _RWSI_S2,
+    _s3: Any = _RWSI_S3,
+    _s4: Any = _RWSI_S4,
+) -> ReadWindowsSessionInfoSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_console_session)
+    _s1(obj, expect_not_rdp)
+    _s2(obj, expect_unlocked)
+    _s3(obj, expect_interactive_ready)
+    _s4(obj, expect_connect_state)
+    return obj
+
+
 @dataclass
 class ReadWindowsSessionInfoOutcome:
     ok: bool
@@ -15704,12 +15874,11 @@ def parse_read_windows_session_info_spec(
         kv != "read_windows_session_info" and kv.strip().lower() != "read_windows_session_info"
     ):
         raise ValueError("action kind must be 'read_windows_session_info'")
+    if len(raw) == 1:
+        return _new_read_windows_session_info_spec()
     if not (raw.keys() <= _READ_WIN_SESSION_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_WIN_SESSION_ALLOWED_FIELDS)
         raise ValueError(f"read_windows_session_info has unsupported fields: {', '.join(unknown)}")
-
-    if len(raw) == 1:
-        return ReadWindowsSessionInfoSpec()
 
     exp_cs: bool | None = None
     if "expect_console_session" in raw:
@@ -15747,7 +15916,7 @@ def parse_read_windows_session_info_spec(
                     f"read_windows_session_info.expect_connect_state must be one of {sorted(x for x in _VALID_WTS_EXPECT_STATES if x)}"
                 )
 
-    return ReadWindowsSessionInfoSpec(exp_cs, exp_nr, exp_ul, exp_ir, cs_s)
+    return _new_read_windows_session_info_spec(exp_cs, exp_nr, exp_ul, exp_ir, cs_s)
 
 
 def _default_native_windows_session_info() -> dict[str, Any] | None:
@@ -15939,6 +16108,40 @@ class ReadWirelessAndBluetoothRadiosSpec:
     expect_wireless_ready: bool | None = None
 
 
+_RWBR_S0 = ReadWirelessAndBluetoothRadiosSpec.expect_not_airplane_mode.__set__
+_RWBR_S1 = ReadWirelessAndBluetoothRadiosSpec.expect_wifi_connected.__set__
+_RWBR_S2 = ReadWirelessAndBluetoothRadiosSpec.expect_wifi_radio_on.__set__
+_RWBR_S3 = ReadWirelessAndBluetoothRadiosSpec.expect_bluetooth_present.__set__
+_RWBR_S4 = ReadWirelessAndBluetoothRadiosSpec.expect_bluetooth_connectable.__set__
+_RWBR_S5 = ReadWirelessAndBluetoothRadiosSpec.expect_wireless_ready.__set__
+
+
+def _new_read_wireless_and_bluetooth_radios_spec(
+    expect_not_airplane_mode: bool | None = None,
+    expect_wifi_connected: bool | None = None,
+    expect_wifi_radio_on: bool | None = None,
+    expect_bluetooth_present: bool | None = None,
+    expect_bluetooth_connectable: bool | None = None,
+    expect_wireless_ready: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWirelessAndBluetoothRadiosSpec,
+    _s0: Any = _RWBR_S0,
+    _s1: Any = _RWBR_S1,
+    _s2: Any = _RWBR_S2,
+    _s3: Any = _RWBR_S3,
+    _s4: Any = _RWBR_S4,
+    _s5: Any = _RWBR_S5,
+) -> ReadWirelessAndBluetoothRadiosSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_not_airplane_mode)
+    _s1(obj, expect_wifi_connected)
+    _s2(obj, expect_wifi_radio_on)
+    _s3(obj, expect_bluetooth_present)
+    _s4(obj, expect_bluetooth_connectable)
+    _s5(obj, expect_wireless_ready)
+    return obj
+
+
 @dataclass
 class ReadWirelessAndBluetoothRadiosOutcome:
     ok: bool
@@ -16008,14 +16211,13 @@ def parse_read_wireless_and_bluetooth_radios_spec(
         and kind_v.strip().lower() != "read_wireless_and_bluetooth_radios"
     ):
         raise ValueError("action kind must be 'read_wireless_and_bluetooth_radios'")
+    if len(raw) == 1:
+        return _new_read_wireless_and_bluetooth_radios_spec()
     if not (raw.keys() <= _READ_WIRELESS_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_WIRELESS_ALLOWED_FIELDS)
         raise ValueError(
             f"read_wireless_and_bluetooth_radios has unsupported fields: {', '.join(unknown)}"
         )
-
-    if len(raw) == 1:
-        return ReadWirelessAndBluetoothRadiosSpec()
 
     exp_not_ap: bool | None = None
     if "expect_not_airplane_mode" in raw:
@@ -16065,7 +16267,7 @@ def parse_read_wireless_and_bluetooth_radios_spec(
                 raise ValueError("read_wireless_and_bluetooth_radios.expect_wireless_ready must be a boolean")
             exp_ready = v
 
-    return ReadWirelessAndBluetoothRadiosSpec(
+    return _new_read_wireless_and_bluetooth_radios_spec(
         exp_not_ap,
         exp_wifi_conn,
         exp_wifi_on,
@@ -16244,6 +16446,40 @@ class ReadFontAndClearTypeSettingsSpec:
     expect_min_ui_font_pt: float | None = None
 
 
+_RFCT_S0 = ReadFontAndClearTypeSettingsSpec.expect_font_smoothing.__set__
+_RFCT_S1 = ReadFontAndClearTypeSettingsSpec.expect_cleartype.__set__
+_RFCT_S2 = ReadFontAndClearTypeSettingsSpec.expect_subpixel_orientation.__set__
+_RFCT_S3 = ReadFontAndClearTypeSettingsSpec.expect_min_dpi_scale_percent.__set__
+_RFCT_S4 = ReadFontAndClearTypeSettingsSpec.expect_max_dpi_scale_percent.__set__
+_RFCT_S5 = ReadFontAndClearTypeSettingsSpec.expect_min_ui_font_pt.__set__
+
+
+def _new_read_font_and_cleartype_settings_spec(
+    expect_font_smoothing: bool | None = None,
+    expect_cleartype: bool | None = None,
+    expect_subpixel_orientation: str = "",
+    expect_min_dpi_scale_percent: int | None = None,
+    expect_max_dpi_scale_percent: int | None = None,
+    expect_min_ui_font_pt: float | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadFontAndClearTypeSettingsSpec,
+    _s0: Any = _RFCT_S0,
+    _s1: Any = _RFCT_S1,
+    _s2: Any = _RFCT_S2,
+    _s3: Any = _RFCT_S3,
+    _s4: Any = _RFCT_S4,
+    _s5: Any = _RFCT_S5,
+) -> ReadFontAndClearTypeSettingsSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_font_smoothing)
+    _s1(obj, expect_cleartype)
+    _s2(obj, expect_subpixel_orientation)
+    _s3(obj, expect_min_dpi_scale_percent)
+    _s4(obj, expect_max_dpi_scale_percent)
+    _s5(obj, expect_min_ui_font_pt)
+    return obj
+
+
 @dataclass
 class ReadFontAndClearTypeSettingsOutcome:
     ok: bool
@@ -16313,14 +16549,13 @@ def parse_read_font_and_cleartype_settings_spec(
         and kind_v.strip().lower() != "read_font_and_cleartype_settings"
     ):
         raise ValueError("action kind must be 'read_font_and_cleartype_settings'")
+    if len(raw) == 1:
+        return _new_read_font_and_cleartype_settings_spec()
     if not (raw.keys() <= _READ_FONT_CT_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_FONT_CT_ALLOWED_FIELDS)
         raise ValueError(
             f"read_font_and_cleartype_settings has unsupported fields: {', '.join(unknown)}"
         )
-
-    if len(raw) == 1:
-        return ReadFontAndClearTypeSettingsSpec()
 
     exp_fs: bool | None = None
     if "expect_font_smoothing" in raw:
@@ -16394,7 +16629,7 @@ def parse_read_font_and_cleartype_settings_spec(
                 )
             exp_min_pt = fv
 
-    return ReadFontAndClearTypeSettingsSpec(
+    return _new_read_font_and_cleartype_settings_spec(
         exp_fs,
         exp_ct,
         exp_ori,
@@ -16622,6 +16857,36 @@ class ReadTaskbarAndShellSettingsSpec:
     expect_show_hidden_files: bool | None = None
 
 
+_RTSS_S0 = ReadTaskbarAndShellSettingsSpec.expect_taskbar_edge.__set__
+_RTSS_S1 = ReadTaskbarAndShellSettingsSpec.expect_auto_hide.__set__
+_RTSS_S2 = ReadTaskbarAndShellSettingsSpec.expect_alignment.__set__
+_RTSS_S3 = ReadTaskbarAndShellSettingsSpec.expect_show_file_extensions.__set__
+_RTSS_S4 = ReadTaskbarAndShellSettingsSpec.expect_show_hidden_files.__set__
+
+
+def _new_read_taskbar_and_shell_settings_spec(
+    expect_taskbar_edge: str = "",
+    expect_auto_hide: bool | None = None,
+    expect_alignment: str = "",
+    expect_show_file_extensions: bool | None = None,
+    expect_show_hidden_files: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadTaskbarAndShellSettingsSpec,
+    _s0: Any = _RTSS_S0,
+    _s1: Any = _RTSS_S1,
+    _s2: Any = _RTSS_S2,
+    _s3: Any = _RTSS_S3,
+    _s4: Any = _RTSS_S4,
+) -> ReadTaskbarAndShellSettingsSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_taskbar_edge)
+    _s1(obj, expect_auto_hide)
+    _s2(obj, expect_alignment)
+    _s3(obj, expect_show_file_extensions)
+    _s4(obj, expect_show_hidden_files)
+    return obj
+
+
 @dataclass
 class ReadTaskbarAndShellSettingsOutcome:
     ok: bool
@@ -16691,14 +16956,13 @@ def parse_read_taskbar_and_shell_settings_spec(
         and kind_v.strip().lower() != "read_taskbar_and_shell_settings"
     ):
         raise ValueError("action kind must be 'read_taskbar_and_shell_settings'")
+    if len(raw) == 1:
+        return _new_read_taskbar_and_shell_settings_spec()
     if not (raw.keys() <= _READ_TASKBAR_SHELL_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_TASKBAR_SHELL_ALLOWED_FIELDS)
         raise ValueError(
             f"read_taskbar_and_shell_settings has unsupported fields: {', '.join(unknown)}"
         )
-
-    if len(raw) == 1:
-        return ReadTaskbarAndShellSettingsSpec()
 
     exp_edge = ""
     if "expect_taskbar_edge" in raw:
@@ -16746,7 +17010,7 @@ def parse_read_taskbar_and_shell_settings_spec(
                 raise ValueError("read_taskbar_and_shell_settings.expect_show_hidden_files must be a boolean")
             exp_hid = v
 
-    return ReadTaskbarAndShellSettingsSpec(exp_edge, exp_ah, exp_align, exp_ext, exp_hid)
+    return _new_read_taskbar_and_shell_settings_spec(exp_edge, exp_ah, exp_align, exp_ext, exp_hid)
 
 
 def _default_native_taskbar_and_shell_settings() -> dict[str, Any] | None:
@@ -16951,6 +17215,36 @@ class ReadCpuAndMemoryLoadSpec:
     expect_pressure_level: str = ""
 
 
+_RCML_S0 = ReadCpuAndMemoryLoadSpec.sample_window_ms.__set__
+_RCML_S1 = ReadCpuAndMemoryLoadSpec.expect_max_cpu_percent.__set__
+_RCML_S2 = ReadCpuAndMemoryLoadSpec.expect_max_memory_load_percent.__set__
+_RCML_S3 = ReadCpuAndMemoryLoadSpec.expect_min_available_ram_gib.__set__
+_RCML_S4 = ReadCpuAndMemoryLoadSpec.expect_pressure_level.__set__
+
+
+def _new_read_cpu_and_memory_load_spec(
+    sample_window_ms: int = 0,
+    expect_max_cpu_percent: float | None = None,
+    expect_max_memory_load_percent: int | None = None,
+    expect_min_available_ram_gib: float | None = None,
+    expect_pressure_level: str = "",
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadCpuAndMemoryLoadSpec,
+    _s0: Any = _RCML_S0,
+    _s1: Any = _RCML_S1,
+    _s2: Any = _RCML_S2,
+    _s3: Any = _RCML_S3,
+    _s4: Any = _RCML_S4,
+) -> ReadCpuAndMemoryLoadSpec:
+    obj = _new(_cls)
+    _s0(obj, sample_window_ms)
+    _s1(obj, expect_max_cpu_percent)
+    _s2(obj, expect_max_memory_load_percent)
+    _s3(obj, expect_min_available_ram_gib)
+    _s4(obj, expect_pressure_level)
+    return obj
+
+
 @dataclass
 class ReadCpuAndMemoryLoadOutcome:
     ok: bool
@@ -17020,12 +17314,11 @@ def parse_read_cpu_and_memory_load_spec(
         and kind_v.strip().lower() != "read_cpu_and_memory_load"
     ):
         raise ValueError("action kind must be 'read_cpu_and_memory_load'")
+    if len(raw) == 1:
+        return _new_read_cpu_and_memory_load_spec()
     if not (raw.keys() <= _READ_CPU_MEM_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_CPU_MEM_ALLOWED_FIELDS)
         raise ValueError(f"read_cpu_and_memory_load has unsupported fields: {', '.join(unknown)}")
-
-    if len(raw) == 1:
-        return ReadCpuAndMemoryLoadSpec()
 
     win_ms = 0
     if "sample_window_ms" in raw:
@@ -17085,7 +17378,7 @@ def parse_read_cpu_and_memory_load_spec(
             if exp_pl not in _VALID_PRESSURE_LEVELS:
                 raise ValueError("read_cpu_and_memory_load.expect_pressure_level must be normal, elevated, or high")
 
-    return ReadCpuAndMemoryLoadSpec(win_ms, max_cpu, max_mem, min_ram, exp_pl)
+    return _new_read_cpu_and_memory_load_spec(win_ms, max_cpu, max_mem, min_ram, exp_pl)
 
 
 def _default_native_cpu_and_memory_load(sample_window_ms: int) -> dict[str, Any] | None:
@@ -17282,6 +17575,40 @@ class ReadStartupAndBootPerformanceSpec:
     expect_ready_for_normal_automation: bool | None = None
 
 
+_RSBP_S0 = ReadStartupAndBootPerformanceSpec.expect_boot_mode.__set__
+_RSBP_S1 = ReadStartupAndBootPerformanceSpec.expect_firmware_type.__set__
+_RSBP_S2 = ReadStartupAndBootPerformanceSpec.expect_fast_startup_enabled.__set__
+_RSBP_S3 = ReadStartupAndBootPerformanceSpec.expect_hibernation_enabled.__set__
+_RSBP_S4 = ReadStartupAndBootPerformanceSpec.expect_min_uptime_seconds.__set__
+_RSBP_S5 = ReadStartupAndBootPerformanceSpec.expect_ready_for_normal_automation.__set__
+
+
+def _new_read_startup_and_boot_performance_spec(
+    expect_boot_mode: str = "",
+    expect_firmware_type: str = "",
+    expect_fast_startup_enabled: bool | None = None,
+    expect_hibernation_enabled: bool | None = None,
+    expect_min_uptime_seconds: int | None = None,
+    expect_ready_for_normal_automation: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadStartupAndBootPerformanceSpec,
+    _s0: Any = _RSBP_S0,
+    _s1: Any = _RSBP_S1,
+    _s2: Any = _RSBP_S2,
+    _s3: Any = _RSBP_S3,
+    _s4: Any = _RSBP_S4,
+    _s5: Any = _RSBP_S5,
+) -> ReadStartupAndBootPerformanceSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_boot_mode)
+    _s1(obj, expect_firmware_type)
+    _s2(obj, expect_fast_startup_enabled)
+    _s3(obj, expect_hibernation_enabled)
+    _s4(obj, expect_min_uptime_seconds)
+    _s5(obj, expect_ready_for_normal_automation)
+    return obj
+
+
 @dataclass
 class ReadStartupAndBootPerformanceOutcome:
     ok: bool
@@ -17357,12 +17684,11 @@ def parse_read_startup_and_boot_performance_spec(
         and kind_v.strip().lower() != "read_startup_and_boot_performance"
     ):
         raise ValueError("action kind must be 'read_startup_and_boot_performance'")
+    if len(raw) == 1:
+        return _new_read_startup_and_boot_performance_spec()
     if not (raw.keys() <= _READ_STARTUP_BOOT_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_STARTUP_BOOT_ALLOWED_FIELDS)
         raise ValueError(f"read_startup_and_boot_performance has unsupported fields: {', '.join(unknown)}")
-
-    if len(raw) == 1:
-        return ReadStartupAndBootPerformanceSpec()
 
     exp_bm = ""
     if "expect_boot_mode" in raw:
@@ -17414,7 +17740,7 @@ def parse_read_startup_and_boot_performance_spec(
         if exp_rdy is not None and type(exp_rdy) is not bool:
             raise ValueError("read_startup_and_boot_performance.expect_ready_for_normal_automation must be a boolean")
 
-    return ReadStartupAndBootPerformanceSpec(exp_bm, exp_fw, exp_fs, exp_hb, min_up, exp_rdy)
+    return _new_read_startup_and_boot_performance_spec(exp_bm, exp_fw, exp_fs, exp_hb, min_up, exp_rdy)
 
 
 def _default_native_startup_and_boot_performance() -> dict[str, Any] | None:
@@ -17628,6 +17954,44 @@ class ReadUsbAndStorageTopologySpec:
     expect_min_fixed_drives: int | None = None
 
 
+_RUST_S0 = ReadUsbAndStorageTopologySpec.drive.__set__
+_RUST_S1 = ReadUsbAndStorageTopologySpec.include_network.__set__
+_RUST_S2 = ReadUsbAndStorageTopologySpec.expect_system_drive_ssd.__set__
+_RUST_S3 = ReadUsbAndStorageTopologySpec.expect_has_removable_usb.__set__
+_RUST_S4 = ReadUsbAndStorageTopologySpec.expect_filesystem.__set__
+_RUST_S5 = ReadUsbAndStorageTopologySpec.expect_bus_type.__set__
+_RUST_S6 = ReadUsbAndStorageTopologySpec.expect_min_fixed_drives.__set__
+
+
+def _new_read_usb_and_storage_topology_spec(
+    drive: str = "",
+    include_network: bool = False,
+    expect_system_drive_ssd: bool | None = None,
+    expect_has_removable_usb: bool | None = None,
+    expect_filesystem: str = "",
+    expect_bus_type: str = "",
+    expect_min_fixed_drives: int | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadUsbAndStorageTopologySpec,
+    _s0: Any = _RUST_S0,
+    _s1: Any = _RUST_S1,
+    _s2: Any = _RUST_S2,
+    _s3: Any = _RUST_S3,
+    _s4: Any = _RUST_S4,
+    _s5: Any = _RUST_S5,
+    _s6: Any = _RUST_S6,
+) -> ReadUsbAndStorageTopologySpec:
+    obj = _new(_cls)
+    _s0(obj, drive)
+    _s1(obj, include_network)
+    _s2(obj, expect_system_drive_ssd)
+    _s3(obj, expect_has_removable_usb)
+    _s4(obj, expect_filesystem)
+    _s5(obj, expect_bus_type)
+    _s6(obj, expect_min_fixed_drives)
+    return obj
+
+
 @dataclass
 class ReadUsbAndStorageTopologyOutcome:
     ok: bool
@@ -17697,12 +18061,11 @@ def parse_read_usb_and_storage_topology_spec(
         and kind_v.strip().lower() != "read_usb_and_storage_topology"
     ):
         raise ValueError("action kind must be 'read_usb_and_storage_topology'")
+    if len(raw) == 1:
+        return _new_read_usb_and_storage_topology_spec()
     if not (raw.keys() <= _READ_STORAGE_TOPO_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_STORAGE_TOPO_ALLOWED_FIELDS)
         raise ValueError(f"read_usb_and_storage_topology has unsupported fields: {', '.join(unknown)}")
-
-    if len(raw) == 1:
-        return ReadUsbAndStorageTopologySpec()
 
     drv_norm = ""
     if "drive" in raw:
@@ -17769,7 +18132,7 @@ def parse_read_usb_and_storage_topology_spec(
                 raise ValueError("read_usb_and_storage_topology.expect_min_fixed_drives must be an integer in [0, 26]")
             min_fix = v if type(v) is int else int(v)
 
-    return ReadUsbAndStorageTopologySpec(drv_norm, inc_net, exp_ssd, exp_usb, exp_fs, exp_bus, min_fix)
+    return _new_read_usb_and_storage_topology_spec(drv_norm, inc_net, exp_ssd, exp_usb, exp_fs, exp_bus, min_fix)
 
 
 def _default_native_usb_and_storage_topology(drive: str, include_network: bool) -> dict[str, Any] | None:
@@ -17962,6 +18325,40 @@ class ReadDisplayDpiAndScalingProfileSpec:
     expect_coordinate_mapping_safe: bool | None = None
 
 
+_RDDS_S0 = ReadDisplayDpiAndScalingProfileSpec.expect_per_monitor_v2.__set__
+_RDDS_S1 = ReadDisplayDpiAndScalingProfileSpec.expect_primary_scale_percent.__set__
+_RDDS_S2 = ReadDisplayDpiAndScalingProfileSpec.expect_max_scale_percent.__set__
+_RDDS_S3 = ReadDisplayDpiAndScalingProfileSpec.expect_mixed_dpi_active.__set__
+_RDDS_S4 = ReadDisplayDpiAndScalingProfileSpec.expect_fractional_scaling.__set__
+_RDDS_S5 = ReadDisplayDpiAndScalingProfileSpec.expect_coordinate_mapping_safe.__set__
+
+
+def _new_read_display_dpi_and_scaling_profile_spec(
+    expect_per_monitor_v2: bool | None = None,
+    expect_primary_scale_percent: int | None = None,
+    expect_max_scale_percent: int | None = None,
+    expect_mixed_dpi_active: bool | None = None,
+    expect_fractional_scaling: bool | None = None,
+    expect_coordinate_mapping_safe: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadDisplayDpiAndScalingProfileSpec,
+    _s0: Any = _RDDS_S0,
+    _s1: Any = _RDDS_S1,
+    _s2: Any = _RDDS_S2,
+    _s3: Any = _RDDS_S3,
+    _s4: Any = _RDDS_S4,
+    _s5: Any = _RDDS_S5,
+) -> ReadDisplayDpiAndScalingProfileSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_per_monitor_v2)
+    _s1(obj, expect_primary_scale_percent)
+    _s2(obj, expect_max_scale_percent)
+    _s3(obj, expect_mixed_dpi_active)
+    _s4(obj, expect_fractional_scaling)
+    _s5(obj, expect_coordinate_mapping_safe)
+    return obj
+
+
 @dataclass
 class ReadDisplayDpiAndScalingProfileOutcome:
     ok: bool
@@ -18033,12 +18430,11 @@ def parse_read_display_dpi_and_scaling_profile_spec(
         and kind_v.strip().lower() != "read_display_dpi_and_scaling_profile"
     ):
         raise ValueError("action kind must be 'read_display_dpi_and_scaling_profile'")
+    if len(raw) == 1:
+        return _new_read_display_dpi_and_scaling_profile_spec()
     if not (raw.keys() <= _READ_DPI_SCALING_ALLOWED_FIELDS):
         unknown = sorted(raw.keys() - _READ_DPI_SCALING_ALLOWED_FIELDS)
         raise ValueError(f"read_display_dpi_and_scaling_profile has unsupported fields: {', '.join(unknown)}")
-
-    if len(raw) == 1:
-        return ReadDisplayDpiAndScalingProfileSpec()
 
     exp_pmv2: bool | None = None
     if "expect_per_monitor_v2" in raw:
@@ -18084,7 +18480,7 @@ def parse_read_display_dpi_and_scaling_profile_spec(
         if exp_safe is not None and type(exp_safe) is not bool:
             raise ValueError("read_display_dpi_and_scaling_profile.expect_coordinate_mapping_safe must be a boolean")
 
-    return ReadDisplayDpiAndScalingProfileSpec(exp_pmv2, exp_pri_s, exp_max_s, exp_mix, exp_frac, exp_safe)
+    return _new_read_display_dpi_and_scaling_profile_spec(exp_pmv2, exp_pri_s, exp_max_s, exp_mix, exp_frac, exp_safe)
 
 
 def _default_native_display_dpi_and_scaling_profile() -> dict[str, Any] | None:
@@ -20099,4 +20495,432 @@ async def execute_read_windows_clipboard_and_shell_history_policy(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 84th Zero-Coordinate Semantic Primitive:
+# `kind: "read_windows_filesystem_and_codepage_posture"` (v0.89.0)
+# ---------------------------------------------------------------------------
+
+_READ_FS_CODEPAGE_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_utf8_system_beta",
+        "expect_ansi_codepage",
+        "expect_long_paths_enabled",
+        "expect_developer_mode_enabled",
+        "expect_powershell_effective_policy",
+        "expect_default_terminal_mode",
+        "expect_dev_symlink_ready",
+    )
+)
+_VALID_PS_EXEC_POLICIES = frozenset(
+    ("restricted", "allsigned", "remotesigned", "unrestricted", "bypass", "undefined")
+)
+_VALID_TERMINAL_MODES = frozenset(("windows_terminal", "conhost", "system_default", "custom"))
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsFilesystemAndCodepagePostureSpec:
+    expect_utf8_system_beta: bool | None = None
+    expect_ansi_codepage: int | None = None
+    expect_long_paths_enabled: bool | None = None
+    expect_developer_mode_enabled: bool | None = None
+    expect_powershell_effective_policy: str = ""
+    expect_default_terminal_mode: str = ""
+    expect_dev_symlink_ready: bool | None = None
+
+
+_RWFC_S0 = ReadWindowsFilesystemAndCodepagePostureSpec.expect_utf8_system_beta.__set__
+_RWFC_S1 = ReadWindowsFilesystemAndCodepagePostureSpec.expect_ansi_codepage.__set__
+_RWFC_S2 = ReadWindowsFilesystemAndCodepagePostureSpec.expect_long_paths_enabled.__set__
+_RWFC_S3 = ReadWindowsFilesystemAndCodepagePostureSpec.expect_developer_mode_enabled.__set__
+_RWFC_S4 = ReadWindowsFilesystemAndCodepagePostureSpec.expect_powershell_effective_policy.__set__
+_RWFC_S5 = ReadWindowsFilesystemAndCodepagePostureSpec.expect_default_terminal_mode.__set__
+_RWFC_S6 = ReadWindowsFilesystemAndCodepagePostureSpec.expect_dev_symlink_ready.__set__
+
+
+def _new_read_windows_filesystem_and_codepage_posture_spec(
+    expect_utf8_system_beta: bool | None = None,
+    expect_ansi_codepage: int | None = None,
+    expect_long_paths_enabled: bool | None = None,
+    expect_developer_mode_enabled: bool | None = None,
+    expect_powershell_effective_policy: str = "",
+    expect_default_terminal_mode: str = "",
+    expect_dev_symlink_ready: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsFilesystemAndCodepagePostureSpec,
+    _s0: Any = _RWFC_S0,
+    _s1: Any = _RWFC_S1,
+    _s2: Any = _RWFC_S2,
+    _s3: Any = _RWFC_S3,
+    _s4: Any = _RWFC_S4,
+    _s5: Any = _RWFC_S5,
+    _s6: Any = _RWFC_S6,
+) -> ReadWindowsFilesystemAndCodepagePostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_utf8_system_beta)
+    _s1(obj, expect_ansi_codepage)
+    _s2(obj, expect_long_paths_enabled)
+    _s3(obj, expect_developer_mode_enabled)
+    _s4(obj, expect_powershell_effective_policy)
+    _s5(obj, expect_default_terminal_mode)
+    _s6(obj, expect_dev_symlink_ready)
+    return obj
+
+
+@dataclass
+class ReadWindowsFilesystemAndCodepagePostureOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    ansi_codepage: int = 0
+    oem_codepage: int = 0
+    utf8_system_beta_enabled: bool = False
+    long_paths_enabled: bool = False
+    ntfs_8dot3_mode: str = "unknown"
+    ntfs_last_access_disabled: bool = False
+    symlink_local_to_local: bool = True
+    symlink_local_to_remote: bool = True
+    symlink_remote_to_local: bool = False
+    symlink_remote_to_remote: bool = False
+    developer_mode_enabled: bool = False
+    powershell_group_policy: str = "undefined"
+    powershell_machine_policy: str = "undefined"
+    powershell_user_policy: str = "undefined"
+    powershell_effective_policy: str = "restricted"
+    default_terminal_mode: str = "system_default"
+    dev_symlink_ready: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "ansi_codepage": self.ansi_codepage,
+            "oem_codepage": self.oem_codepage,
+            "utf8_system_beta_enabled": self.utf8_system_beta_enabled,
+            "long_paths_enabled": self.long_paths_enabled,
+            "ntfs_8dot3_mode": self.ntfs_8dot3_mode,
+            "ntfs_last_access_disabled": self.ntfs_last_access_disabled,
+            "symlink_local_to_local": self.symlink_local_to_local,
+            "symlink_local_to_remote": self.symlink_local_to_remote,
+            "symlink_remote_to_local": self.symlink_remote_to_local,
+            "symlink_remote_to_remote": self.symlink_remote_to_remote,
+            "developer_mode_enabled": self.developer_mode_enabled,
+            "powershell_group_policy": self.powershell_group_policy,
+            "powershell_machine_policy": self.powershell_machine_policy,
+            "powershell_user_policy": self.powershell_user_policy,
+            "powershell_effective_policy": self.powershell_effective_policy,
+            "default_terminal_mode": self.default_terminal_mode,
+            "dev_symlink_ready": self.dev_symlink_ready,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_filesystem_and_codepage_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsFilesystemAndCodepagePostureSpec:
+    """Validates a `kind: 'read_windows_filesystem_and_codepage_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_filesystem_and_codepage_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_filesystem_and_codepage_posture"
+        and kind_v.strip().lower() != "read_windows_filesystem_and_codepage_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_filesystem_and_codepage_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_filesystem_and_codepage_posture_spec()
+    if not (raw.keys() <= _READ_FS_CODEPAGE_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_FS_CODEPAGE_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_filesystem_and_codepage_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_u8: bool | None = None
+    if "expect_utf8_system_beta" in raw:
+        exp_u8 = raw["expect_utf8_system_beta"]
+        if exp_u8 is not None and type(exp_u8) is not bool:
+            raise ValueError("read_windows_filesystem_and_codepage_posture.expect_utf8_system_beta must be a boolean")
+
+    exp_acp: int | None = None
+    if "expect_ansi_codepage" in raw:
+        v = raw["expect_ansi_codepage"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 65535:
+                raise ValueError(
+                    "read_windows_filesystem_and_codepage_posture.expect_ansi_codepage must be integer in [1, 65535]"
+                )
+            exp_acp = v if type(v) is int else int(v)
+
+    exp_lp: bool | None = None
+    if "expect_long_paths_enabled" in raw:
+        exp_lp = raw["expect_long_paths_enabled"]
+        if exp_lp is not None and type(exp_lp) is not bool:
+            raise ValueError(
+                "read_windows_filesystem_and_codepage_posture.expect_long_paths_enabled must be a boolean"
+            )
+
+    exp_dev: bool | None = None
+    if "expect_developer_mode_enabled" in raw:
+        exp_dev = raw["expect_developer_mode_enabled"]
+        if exp_dev is not None and type(exp_dev) is not bool:
+            raise ValueError(
+                "read_windows_filesystem_and_codepage_posture.expect_developer_mode_enabled must be a boolean"
+            )
+
+    exp_ps = ""
+    if "expect_powershell_effective_policy" in raw:
+        v = raw["expect_powershell_effective_policy"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(
+                    "read_windows_filesystem_and_codepage_posture.expect_powershell_effective_policy must be a string"
+                )
+            exp_ps = v if v in _VALID_PS_EXEC_POLICIES else v.strip().lower()
+            if exp_ps and exp_ps not in _VALID_PS_EXEC_POLICIES:
+                raise ValueError(
+                    f"read_windows_filesystem_and_codepage_posture.expect_powershell_effective_policy must be one of {sorted(_VALID_PS_EXEC_POLICIES)}"
+                )
+
+    exp_tm = ""
+    if "expect_default_terminal_mode" in raw:
+        v = raw["expect_default_terminal_mode"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(
+                    "read_windows_filesystem_and_codepage_posture.expect_default_terminal_mode must be a string"
+                )
+            exp_tm = v if v in _VALID_TERMINAL_MODES else v.strip().lower()
+            if exp_tm and exp_tm not in _VALID_TERMINAL_MODES:
+                raise ValueError(
+                    f"read_windows_filesystem_and_codepage_posture.expect_default_terminal_mode must be one of {sorted(_VALID_TERMINAL_MODES)}"
+                )
+
+    exp_sym: bool | None = None
+    if "expect_dev_symlink_ready" in raw:
+        exp_sym = raw["expect_dev_symlink_ready"]
+        if exp_sym is not None and type(exp_sym) is not bool:
+            raise ValueError(
+                "read_windows_filesystem_and_codepage_posture.expect_dev_symlink_ready must be a boolean"
+            )
+
+    return _new_read_windows_filesystem_and_codepage_posture_spec(
+        exp_u8, exp_acp, exp_lp, exp_dev, exp_ps, exp_tm, exp_sym
+    )
+
+
+def _default_native_windows_filesystem_and_codepage_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_filesystem_and_codepage_posture
+
+        return read_win32_windows_filesystem_and_codepage_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_filesystem_and_codepage_posture(
+    spec: ReadWindowsFilesystemAndCodepagePostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_fs_codepage_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsFilesystemAndCodepagePostureOutcome:
+    """Zero-screenshot, zero-PII Windows ANSI/OEM codepage, LongPaths, NTFS symlink & PowerShell posture sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsFilesystemAndCodepagePostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_filesystem_and_codepage_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsFilesystemAndCodepagePostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_filesystem_and_codepage_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_fs_codepage_fn
+        if native_fs_codepage_fn is not None
+        else _default_native_windows_filesystem_and_codepage_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsFilesystemAndCodepagePostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="filesystem_codepage_unavailable",
+            reason=f"read_windows_filesystem_and_codepage_posture: Windows filesystem/codepage info unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    acp = max(0, int(raw.get("ansi_codepage") or 0))
+    oemcp = max(0, int(raw.get("oem_codepage") or 0))
+    utf8_b = bool(raw.get("utf8_system_beta_enabled", acp == 65001))
+    long_p = bool(raw.get("long_paths_enabled", False))
+    n83 = str(raw.get("ntfs_8dot3_mode") or "unknown").strip().lower()
+    if n83 not in ("enabled_all", "disabled_all", "per_volume", "disabled_non_system", "unknown"):
+        n83 = "unknown"
+    nla = bool(raw.get("ntfs_last_access_disabled", False))
+    s_l2l = bool(raw.get("symlink_local_to_local", True))
+    s_l2r = bool(raw.get("symlink_local_to_remote", True))
+    s_r2l = bool(raw.get("symlink_remote_to_local", False))
+    s_r2r = bool(raw.get("symlink_remote_to_remote", False))
+    dev_m = bool(raw.get("developer_mode_enabled", False))
+    ps_gp = str(raw.get("powershell_group_policy") or "undefined").strip().lower()
+    if ps_gp not in _VALID_PS_EXEC_POLICIES:
+        ps_gp = "undefined"
+    ps_mach = str(raw.get("powershell_machine_policy") or "undefined").strip().lower()
+    if ps_mach not in _VALID_PS_EXEC_POLICIES:
+        ps_mach = "undefined"
+    ps_user = str(raw.get("powershell_user_policy") or "undefined").strip().lower()
+    if ps_user not in _VALID_PS_EXEC_POLICIES:
+        ps_user = "undefined"
+    ps_eff = str(raw.get("powershell_effective_policy") or "restricted").strip().lower()
+    if ps_eff not in _VALID_PS_EXEC_POLICIES:
+        ps_eff = "restricted"
+    t_mode = str(raw.get("default_terminal_mode") or "system_default").strip().lower()
+    if t_mode not in _VALID_TERMINAL_MODES:
+        t_mode = "system_default"
+    dev_sym = bool(raw.get("dev_symlink_ready", dev_m and s_l2l))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "ansi_codepage": acp,
+        "oem_codepage": oemcp,
+        "utf8_system_beta_enabled": utf8_b,
+        "long_paths_enabled": long_p,
+        "ntfs_8dot3_mode": n83,
+        "ntfs_last_access_disabled": nla,
+        "symlink_local_to_local": s_l2l,
+        "symlink_local_to_remote": s_l2r,
+        "symlink_remote_to_local": s_r2l,
+        "symlink_remote_to_remote": s_r2r,
+        "developer_mode_enabled": dev_m,
+        "powershell_group_policy": ps_gp,
+        "powershell_machine_policy": ps_mach,
+        "powershell_user_policy": ps_user,
+        "powershell_effective_policy": ps_eff,
+        "default_terminal_mode": t_mode,
+        "dev_symlink_ready": dev_sym,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_utf8_system_beta is not None and utf8_b != spec.expect_utf8_system_beta:
+        return ReadWindowsFilesystemAndCodepagePostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="utf8_system_beta_mismatch",
+            reason=f"read_windows_filesystem_and_codepage_posture expected utf8_system_beta_enabled={spec.expect_utf8_system_beta}, got {utf8_b} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_ansi_codepage is not None and acp != spec.expect_ansi_codepage:
+        return ReadWindowsFilesystemAndCodepagePostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="ansi_codepage_mismatch",
+            reason=f"read_windows_filesystem_and_codepage_posture expected ansi_codepage={spec.expect_ansi_codepage}, got {acp} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_long_paths_enabled is not None and long_p != spec.expect_long_paths_enabled:
+        return ReadWindowsFilesystemAndCodepagePostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="long_paths_mismatch",
+            reason=f"read_windows_filesystem_and_codepage_posture expected long_paths_enabled={spec.expect_long_paths_enabled}, got {long_p} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_developer_mode_enabled is not None and dev_m != spec.expect_developer_mode_enabled:
+        return ReadWindowsFilesystemAndCodepagePostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="developer_mode_mismatch",
+            reason=f"read_windows_filesystem_and_codepage_posture expected developer_mode_enabled={spec.expect_developer_mode_enabled}, got {dev_m} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_powershell_effective_policy and ps_eff != spec.expect_powershell_effective_policy:
+        return ReadWindowsFilesystemAndCodepagePostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="powershell_policy_mismatch",
+            reason=f"read_windows_filesystem_and_codepage_posture expected powershell_effective_policy={spec.expect_powershell_effective_policy!r}, got {ps_eff!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_default_terminal_mode and t_mode != spec.expect_default_terminal_mode:
+        return ReadWindowsFilesystemAndCodepagePostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="default_terminal_mode_mismatch",
+            reason=f"read_windows_filesystem_and_codepage_posture expected default_terminal_mode={spec.expect_default_terminal_mode!r}, got {t_mode!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_dev_symlink_ready is not None and dev_sym != spec.expect_dev_symlink_ready:
+        return ReadWindowsFilesystemAndCodepagePostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="dev_symlink_ready_mismatch",
+            reason=f"read_windows_filesystem_and_codepage_posture expected dev_symlink_ready={spec.expect_dev_symlink_ready}, got {dev_sym} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadWindowsFilesystemAndCodepagePostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_filesystem_and_codepage_posture: acp={acp}/oem={oemcp} (utf8={utf8_b}), "
+            f"long_paths={long_p}, ntfs_8dot3={n83}, ps={ps_eff}, term={t_mode}, dev_symlink={dev_sym} "
+            f"in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
 

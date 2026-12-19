@@ -141,6 +141,7 @@ from veripane_brain.control_state import (
     ReadDisplayColorAndIcmProfileSpec,
     ReadWindowsTimeSyncAndClockHealthSpec,
     ReadWindowsClipboardAndShellHistoryPolicySpec,
+    ReadWindowsFilesystemAndCodepagePostureSpec,
     execute_read_accessibility_settings,
     execute_read_active_dialog,
     execute_read_active_menu,
@@ -194,6 +195,7 @@ from veripane_brain.control_state import (
     execute_read_display_color_and_icm_profile,
     execute_read_windows_time_sync_and_clock_health,
     execute_read_windows_clipboard_and_shell_history_policy,
+    execute_read_windows_filesystem_and_codepage_posture,
     parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
@@ -247,6 +249,7 @@ from veripane_brain.control_state import (
     parse_read_display_color_and_icm_profile_spec,
     parse_read_windows_time_sync_and_clock_health_spec,
     parse_read_windows_clipboard_and_shell_history_policy_spec,
+    parse_read_windows_filesystem_and_codepage_posture_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -411,6 +414,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_display_color_and_icm_profile": parse_read_display_color_and_icm_profile_spec,
     "read_windows_time_sync_and_clock_health": parse_read_windows_time_sync_and_clock_health_spec,
     "read_windows_clipboard_and_shell_history_policy": parse_read_windows_clipboard_and_shell_history_policy_spec,
+    "read_windows_filesystem_and_codepage_posture": parse_read_windows_filesystem_and_codepage_posture_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -489,6 +493,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadDisplayColorAndIcmProfileSpec,
     ReadWindowsTimeSyncAndClockHealthSpec,
     ReadWindowsClipboardAndShellHistoryPolicySpec,
+    ReadWindowsFilesystemAndCodepagePostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -553,6 +558,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadDisplayColorAndIcmProfileSpec,
     ReadWindowsTimeSyncAndClockHealthSpec,
     ReadWindowsClipboardAndShellHistoryPolicySpec,
+    ReadWindowsFilesystemAndCodepagePostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -1993,6 +1999,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_recall_ai_analysis_disabled": {"type": "boolean", "description": "Optional assertion on whether Windows Recall / AI Data Analysis is disabled by policy."},
                 "expect_recent_docs_tracking_enabled": {"type": "boolean", "description": "Optional assertion on whether Explorer Recent Documents history tracking is enabled."},
                 "expect_activity_upload_policy_enabled": {"type": "boolean", "description": "Optional assertion on whether Activity History cloud upload policy is allowed."},
+            },
+        },
+        {
+            "title": "ReadWindowsFilesystemAndCodepagePostureAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_windows_filesystem_and_codepage_posture"},
+                "expect_utf8_system_beta": {"type": "boolean", "description": "Optional assertion on whether Windows UTF-8 system codepage (CP 65001) is active."},
+                "expect_ansi_codepage": {"type": "integer", "minimum": 1, "maximum": 65535, "description": "Optional expected Windows ANSI codepage (e.g. 936 or 65001)."},
+                "expect_long_paths_enabled": {"type": "boolean", "description": "Optional assertion on whether Win32 LongPathsEnabled (>260 chars) is active."},
+                "expect_developer_mode_enabled": {"type": "boolean", "description": "Optional assertion on whether Windows Developer Mode is enabled."},
+                "expect_powershell_effective_policy": {"type": "string", "enum": ["restricted", "allsigned", "remotesigned", "unrestricted", "bypass", "undefined"], "description": "Optional expected effective PowerShell execution policy."},
+                "expect_default_terminal_mode": {"type": "string", "enum": ["windows_terminal", "conhost", "system_default", "custom"], "description": "Optional expected default Windows console delegation mode."},
+                "expect_dev_symlink_ready": {"type": "boolean", "description": "Optional assertion that Developer Mode and local-to-local symlinks are both enabled."},
             },
         },
     ]
@@ -7349,6 +7370,56 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
+            if isinstance(act, ReadWindowsFilesystemAndCodepagePostureSpec):
+                dispatched_count += 1
+                fc_out = await execute_read_windows_filesystem_and_codepage_posture(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_fc: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": fc_out.ok,
+                    "executed": fc_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": fc_out.blocked_by_emergency_stop,
+                    "tier": fc_out.tier,
+                    "rule_id": fc_out.rule_id,
+                    "message": fc_out.reason,
+                    "filesystem_codepage_result": fc_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_windows_filesystem_and_codepage_posture_{fc_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_fc)
+                if not fc_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if fc_out.status == "denied"
+                        else "read_windows_filesystem_and_codepage_posture"
+                    )
+                    failed_tier = fc_out.tier
+                    failed_rule_id = fc_out.rule_id
+                    top_status = fc_out.status
+                    top_error_code = fc_out.error_code
+                    top_reason = fc_out.reason
+                    if fc_out.blocked_by_emergency_stop or fc_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
             if isinstance(act, FillFormSpec):
                 dispatched_count += 1
 
@@ -9443,8 +9514,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 83 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/read_windows_filesystem_and_codepage_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 84 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `read_windows_filesystem_and_codepage_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={
