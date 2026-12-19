@@ -15061,3 +15061,168 @@ def read_win32_font_and_cleartype_settings() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_font_and_cleartype_settings failed: %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 74th Zero-Coordinate Primitive: read_taskbar_and_shell_settings
+# ---------------------------------------------------------------------------
+
+_TASKBAR_SHELL_DLLS: tuple[Any, Any] | None = None
+_TASKBAR_SHELL_LOCK = threading.Lock()
+_TASKBAR_SHELL_TLS = threading.local()
+
+_TASKBAR_EDGE_MAP = {0: "left", 1: "top", 2: "right", 3: "bottom"}
+_TASKBAR_SIZE_MAP = {0: "small", 1: "medium", 2: "large"}
+_SEARCHBOX_MODE_MAP = {0: "hidden", 1: "icon_only", 2: "search_box", 3: "icon_and_label"}
+
+
+class _APPBARDATA_TB(ctypes.Structure):
+    _fields_ = [
+        ("cbSize", wintypes.DWORD),
+        ("hWnd", wintypes.HWND),
+        ("uCallbackMessage", wintypes.UINT),
+        ("uEdge", wintypes.UINT),
+        ("rc", wintypes.RECT),
+        ("lParam", wintypes.LPARAM),
+    ]
+
+
+def _get_taskbar_shell_dlls() -> tuple[Any, Any]:
+    global _TASKBAR_SHELL_DLLS
+    if _TASKBAR_SHELL_DLLS is not None:
+        return _TASKBAR_SHELL_DLLS
+    with _TASKBAR_SHELL_LOCK:
+        if _TASKBAR_SHELL_DLLS is not None:
+            return _TASKBAR_SHELL_DLLS
+        s32 = ctypes.WinDLL("shell32", use_last_error=True)
+        s32.SHAppBarMessage.argtypes = [wintypes.DWORD, ctypes.POINTER(_APPBARDATA_TB)]
+        s32.SHAppBarMessage.restype = ctypes.c_size_t
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+        _TASKBAR_SHELL_DLLS = (s32, u32)
+        return _TASKBAR_SHELL_DLLS
+
+
+def read_win32_taskbar_and_shell_settings() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Taskbar geometry, alignment, auto-hide & Explorer shell settings.
+
+    Uses only Microsoft-signed `shell32.dll` (`SHAppBarMessage` ABM_GETTASKBARPOS/ABM_GETSTATE),
+    `user32.dll` (`GetSystemMetrics`), and stdlib `winreg` (`Explorer\\Advanced` + `Search`).
+    Never reads pinned taskbar apps, recent files, Jump Lists, Quick Access paths, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        s32, u32 = _get_taskbar_shell_dlls()
+        sc = getattr(_TASKBAR_SHELL_TLS, "sc", None)
+        if sc is None:
+            abd = _APPBARDATA_TB()
+            abd_sz = ctypes.sizeof(_APPBARDATA_TB)
+            abd.cbSize = abd_sz
+            sc = (abd, ctypes.byref(abd), abd_sz)
+            _TASKBAR_SHELL_TLS.sc = sc
+        abd, p_abd, abd_sz = sc
+
+        abd.cbSize = abd_sz
+        abd.hWnd = None
+        abd.uEdge = 3
+        abd.rc.left = 0
+        abd.rc.top = 0
+        abd.rc.right = 0
+        abd.rc.bottom = 0
+
+        pos_ok = bool(s32.SHAppBarMessage(5, p_abd))  # ABM_GETTASKBARPOS
+        state_bits = int(s32.SHAppBarMessage(4, p_abd))  # ABM_GETSTATE
+
+        edge = _TASKBAR_EDGE_MAP.get(int(abd.uEdge), "bottom") if pos_ok else "unknown"
+        rl = int(abd.rc.left)
+        rt = int(abd.rc.top)
+        rr = int(abd.rc.right)
+        rb = int(abd.rc.bottom)
+        tb_w = max(0, rr - rl)
+        tb_h = max(0, rb - rt)
+        auto_hide = bool(state_bits & 0x1)  # ABS_AUTOHIDE
+
+        scr_w = max(1, int(u32.GetSystemMetrics(0)))
+        scr_h = max(1, int(u32.GetSystemMetrics(1)))
+        norm_l = max(0, min(1000, int(round(rl * 1000.0 / scr_w))))
+        norm_t = max(0, min(1000, int(round(rt * 1000.0 / scr_h))))
+        norm_r = max(0, min(1000, int(round(rr * 1000.0 / scr_w))))
+        norm_b = max(0, min(1000, int(round(rb * 1000.0 / scr_h))))
+
+        tb_al = 1  # Windows 11 default: centered
+        tb_si = 1  # medium
+        mm_tb = 1
+        show_tv = 1
+        widgets_on = 1
+        hide_ext = 1
+        hidden_mode = 2
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Explorer\Advanced",
+            ) as k:
+                for val_name, target in (
+                    ("TaskbarAl", "al"),
+                    ("TaskbarSi", "si"),
+                    ("MMTaskbarEnabled", "mm"),
+                    ("ShowTaskViewButton", "tv"),
+                    ("TaskbarDa", "wd"),
+                    ("HideFileExt", "he"),
+                    ("Hidden", "hd"),
+                ):
+                    try:
+                        v, _ = winreg.QueryValueEx(k, val_name)
+                        iv = int(v)
+                        if target == "al":
+                            tb_al = iv
+                        elif target == "si":
+                            tb_si = iv
+                        elif target == "mm":
+                            mm_tb = iv
+                        elif target == "tv":
+                            show_tv = iv
+                        elif target == "wd":
+                            widgets_on = iv
+                        elif target == "he":
+                            hide_ext = iv
+                        elif target == "hd":
+                            hidden_mode = iv
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+        sb_mode_code = 2
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_CURRENT_USER,
+                r"Software\Microsoft\Windows\CurrentVersion\Search",
+            ) as k2:
+                v2, _ = winreg.QueryValueEx(k2, "SearchboxTaskbarMode")
+                sb_mode_code = int(v2)
+        except OSError:
+            pass
+
+        return {
+            "taskbar_edge": edge,
+            "taskbar_rect_px": [rl, rt, rr, rb],
+            "taskbar_rect_norm": [norm_l, norm_t, norm_r, norm_b],
+            "taskbar_width_px": tb_w,
+            "taskbar_height_px": tb_h,
+            "taskbar_auto_hide": auto_hide,
+            "taskbar_alignment": "left" if tb_al == 0 else "center",
+            "taskbar_size_mode": _TASKBAR_SIZE_MAP.get(tb_si, "medium"),
+            "multi_monitor_taskbar_enabled": bool(mm_tb != 0),
+            "search_box_mode": _SEARCHBOX_MODE_MAP.get(sb_mode_code, "search_box"),
+            "task_view_button_visible": bool(show_tv != 0),
+            "widgets_button_visible": bool(widgets_on != 0),
+            "show_file_extensions": bool(hide_ext == 0),
+            "show_hidden_files": bool(hidden_mode == 1),
+        }
+    except Exception as exc:
+        logger.debug("read_win32_taskbar_and_shell_settings failed: %s", exc)
+        return None

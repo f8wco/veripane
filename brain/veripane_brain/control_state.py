@@ -77,7 +77,7 @@ def _pick_cs_probes(needle_low: str) -> tuple[str, str, str, str]:
     return (p1_lo, p1_hi, p2_lo, p2_hi)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadControlStateSpec:
     target: str = ""
     control_type: str = ""
@@ -122,13 +122,8 @@ class ReadControlStateOutcome:
         }
 
 
-def parse_read_control_state_spec(raw: dict[str, Any], *, index: int = 0) -> ReadControlStateSpec:
-    """Strictly validates a `read_control_state` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_READ_CONTROL_STATE_ALLOWED = frozenset(
+    (
         "kind",
         "target",
         "control_type",
@@ -143,107 +138,173 @@ def parse_read_control_state_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
         "expect_value_contains",
         "expect_range_min",
         "expect_range_max",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    )
+)
 
-    def _str_field(name: str) -> str:
-        v = raw.get(name, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
-        return v.strip()
 
-    target = _str_field("target")
-    control_type = _str_field("control_type")
-    automation_id = _str_field("automation_id")
+def parse_read_control_state_spec(raw: dict[str, Any], *, index: int = 0) -> ReadControlStateSpec:
+    """Strictly validates a `read_control_state` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _READ_CONTROL_STATE_ALLOWED):
+        extra = sorted(raw.keys() - _READ_CONTROL_STATE_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    target = ""
+    if "target" in raw:
+        v = raw["target"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                target = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
+
+    control_type = ""
+    if "control_type" in raw:
+        v = raw["control_type"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                control_type = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].control_type': string required")
+
+    automation_id = ""
+    if "automation_id" in raw:
+        v = raw["automation_id"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                automation_id = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].automation_id': string required")
+
     if not target and not control_type and not automation_id:
         raise ValueError(
-            f"Validation failed at '{prefix}': specify at least one of 'target', 'control_type', or 'automation_id'"
+            f"Validation failed at 'actions[{index}]': specify at least one of 'target', 'control_type', or 'automation_id'"
         )
 
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
+    n_keys = len(raw)
+    if (
+        (n_keys == 2 and "kind" in raw)
+        or (n_keys == 3 and "kind" in raw and ("target" in raw) + ("control_type" in raw) + ("automation_id" in raw) == 2)
+    ):
+        return ReadControlStateSpec(target, control_type, automation_id)
 
-    idx_val = raw.get("index", 0)
-    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
-
-    req_match = raw.get("require_match", True)
-    if not isinstance(req_match, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_match': boolean required")
-
-    def _opt_bool(name: str) -> bool | None:
-        v = raw.get(name)
-        if v is None:
-            return None
-        if not isinstance(v, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': boolean required")
-        return v
-
-    def _opt_num(name: str) -> float | None:
-        v = raw.get(name)
-        if v is None:
-            return None
-        if not isinstance(v, (int, float)) or isinstance(v, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': number required")
-        return float(v)
-
-    exp_toggle = raw.get("expect_toggle")
-    if exp_toggle is not None:
-        if not isinstance(exp_toggle, str) or exp_toggle.strip().lower() not in _VALID_TOGGLE_EXPECT:
-            raise ValueError(
-                f"Validation failed at '{prefix}.expect_toggle': must be one of {sorted(_VALID_TOGGLE_EXPECT)}"
-            )
-        exp_toggle = exp_toggle.strip().lower()
-
-    exp_expand = raw.get("expect_expand_state")
-    if exp_expand is not None:
-        if not isinstance(exp_expand, str) or exp_expand.strip().lower() not in _VALID_EXPAND_EXPECT:
-            raise ValueError(
-                f"Validation failed at '{prefix}.expect_expand_state': must be one of {sorted(_VALID_EXPAND_EXPECT)}"
-            )
-        exp_expand = exp_expand.strip().lower()
-
-    exp_val_contains = raw.get("expect_value_contains")
-    if exp_val_contains is not None:
-        if not isinstance(exp_val_contains, str):
-            raise ValueError(f"Validation failed at '{prefix}.expect_value_contains': string required")
-
-    exp_rmin = _opt_num("expect_range_min")
-    exp_rmax = _opt_num("expect_range_max")
-    if exp_rmin is not None and exp_rmax is not None and exp_rmin > exp_rmax:
-        raise ValueError(f"Validation failed at '{prefix}': expect_range_min cannot exceed expect_range_max")
-
+    match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
-    if match_mode == "regex":
-        pattern_src = target or automation_id
-        if pattern_src:
-            try:
-                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
-            except re.error as exc:
-                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if match_mode == "regex":
+            pattern_src = target or automation_id
+            if pattern_src:
+                try:
+                    compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+                except re.error as exc:
+                    raise ValueError(f"Validation failed at 'actions[{index}]': invalid regex ({exc})") from exc
+
+    idx_val = 0
+    if "index" in raw:
+        iv = raw["index"]
+        if (type(iv) is not int and (isinstance(iv, bool) or not isinstance(iv, int))) or iv < 0 or iv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_val = iv if type(iv) is int else int(iv)
+
+    req_match = True
+    if "require_match" in raw:
+        req_match = raw["require_match"]
+        if type(req_match) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_match': boolean required")
+
+    exp_enabled: bool | None = None
+    if "expect_enabled" in raw:
+        v = raw["expect_enabled"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_enabled': boolean required")
+            exp_enabled = v
+
+    exp_toggle: str | None = None
+    if "expect_toggle" in raw:
+        v = raw["expect_toggle"]
+        if v is not None:
+            if (type(v) is not str and not isinstance(v, str)) or (et := v.strip().lower()) not in _VALID_TOGGLE_EXPECT:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_toggle': must be one of {sorted(_VALID_TOGGLE_EXPECT)}"
+                )
+            exp_toggle = et
+
+    exp_selected: bool | None = None
+    if "expect_selected" in raw:
+        v = raw["expect_selected"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_selected': boolean required")
+            exp_selected = v
+
+    exp_expand: str | None = None
+    if "expect_expand_state" in raw:
+        v = raw["expect_expand_state"]
+        if v is not None:
+            if (type(v) is not str and not isinstance(v, str)) or (ee := v.strip().lower()) not in _VALID_EXPAND_EXPECT:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_expand_state': must be one of {sorted(_VALID_EXPAND_EXPECT)}"
+                )
+            exp_expand = ee
+
+    exp_val_contains: str | None = None
+    if "expect_value_contains" in raw:
+        v = raw["expect_value_contains"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_value_contains': string required")
+            exp_val_contains = v
+
+    exp_rmin: float | None = None
+    if "expect_range_min" in raw:
+        v = raw["expect_range_min"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                exp_rmin = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_range_min': number required")
+            else:
+                exp_rmin = float(v)
+
+    exp_rmax: float | None = None
+    if "expect_range_max" in raw:
+        v = raw["expect_range_max"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                exp_rmax = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_range_max': number required")
+            else:
+                exp_rmax = float(v)
+
+    if exp_rmin is not None and exp_rmax is not None and exp_rmin > exp_rmax:
+        raise ValueError(f"Validation failed at 'actions[{index}]': expect_range_min cannot exceed expect_range_max")
 
     return ReadControlStateSpec(
-        target=target,
-        control_type=control_type,
-        automation_id=automation_id,
-        match_mode=match_mode,
-        index=int(idx_val),
-        require_match=req_match,
-        expect_enabled=_opt_bool("expect_enabled"),
-        expect_toggle=exp_toggle,
-        expect_selected=_opt_bool("expect_selected"),
-        expect_expand_state=exp_expand,
-        expect_value_contains=exp_val_contains,
-        expect_range_min=exp_rmin,
-        expect_range_max=exp_rmax,
-        compiled_regex=compiled_rx,
+        target,
+        control_type,
+        automation_id,
+        match_mode,
+        idx_val,
+        req_match,
+        exp_enabled,
+        exp_toggle,
+        exp_selected,
+        exp_expand,
+        exp_val_contains,
+        exp_rmin,
+        exp_rmax,
+        compiled_rx,
     )
 
 
@@ -639,7 +700,7 @@ async def execute_read_control_state(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadFocusedControlSpec:
     include_value: bool = True
     require_focused: bool = True
@@ -678,13 +739,8 @@ class ReadFocusedControlOutcome:
         }
 
 
-def parse_read_focused_control_spec(raw: dict[str, Any], *, index: int = 0) -> ReadFocusedControlSpec:
-    """Strictly validates a `read_focused_control` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_READ_FOCUSED_CONTROL_ALLOWED = frozenset(
+    (
         "kind",
         "include_value",
         "require_focused",
@@ -692,46 +748,69 @@ def parse_read_focused_control_spec(raw: dict[str, Any], *, index: int = 0) -> R
         "expect_name_contains",
         "expect_automation_id",
         "expect_value_contains",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
-
-    inc_val = raw.get("include_value", True)
-    if not isinstance(inc_val, bool):
-        raise ValueError(f"Validation failed at '{prefix}.include_value': boolean required")
-
-    req_f = raw.get("require_focused", True)
-    if not isinstance(req_f, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_focused': boolean required")
-
-    def _opt_str(name: str) -> str:
-        v = raw.get(name, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
-        return v.strip()
-
-    exp_ct = _opt_str("expect_control_type")
-    exp_aid = _opt_str("expect_automation_id")
-
-    exp_name = raw.get("expect_name_contains")
-    if exp_name is not None and not isinstance(exp_name, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_name_contains': string required")
-
-    exp_val = raw.get("expect_value_contains")
-    if exp_val is not None and not isinstance(exp_val, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_value_contains': string required")
-
-    return ReadFocusedControlSpec(
-        include_value=inc_val,
-        require_focused=req_f,
-        expect_control_type=exp_ct,
-        expect_name_contains=exp_name,
-        expect_automation_id=exp_aid,
-        expect_value_contains=exp_val,
     )
+)
+
+
+def parse_read_focused_control_spec(raw: dict[str, Any], *, index: int = 0) -> ReadFocusedControlSpec:
+    """Strictly validates a `read_focused_control` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _READ_FOCUSED_CONTROL_ALLOWED):
+        extra = sorted(raw.keys() - _READ_FOCUSED_CONTROL_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    if len(raw) <= 1:
+        return ReadFocusedControlSpec()
+
+    inc_val = True
+    if "include_value" in raw:
+        inc_val = raw["include_value"]
+        if type(inc_val) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_value': boolean required")
+
+    req_f = True
+    if "require_focused" in raw:
+        req_f = raw["require_focused"]
+        if type(req_f) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_focused': boolean required")
+
+    exp_ct = ""
+    if "expect_control_type" in raw:
+        v = raw["expect_control_type"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                exp_ct = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_control_type': string required")
+
+    exp_aid = ""
+    if "expect_automation_id" in raw:
+        v = raw["expect_automation_id"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                exp_aid = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_automation_id': string required")
+
+    exp_name: str | None = None
+    if "expect_name_contains" in raw:
+        v = raw["expect_name_contains"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_name_contains': string required")
+            exp_name = v
+
+    exp_val: str | None = None
+    if "expect_value_contains" in raw:
+        v = raw["expect_value_contains"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_value_contains': string required")
+            exp_val = v
+
+    return ReadFocusedControlSpec(inc_val, req_f, exp_ct, exp_name, exp_aid, exp_val)
 
 
 def _default_native_read_focused(monitor: Any, spec: ReadFocusedControlSpec) -> dict[str, Any] | None:
@@ -914,7 +993,7 @@ async def execute_read_focused_control(
 VALID_TEXT_SELECTION_SCOPES = frozenset({"selection", "document", "both"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadTextSelectionSpec:
     scope: str = "selection"  # "selection" | "document" | "both"
     max_chars: int = 8000
@@ -972,54 +1051,63 @@ class ReadTextSelectionOutcome:
         }
 
 
+_READ_TEXT_SELECTION_ALLOWED = frozenset(
+    ("kind", "scope", "max_chars", "normalize_newlines", "require_non_empty", "expect_contains")
+)
+
+
 def parse_read_text_selection_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTextSelectionSpec:
     """Strictly validates a `read_text_selection` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {
-        "kind",
-        "scope",
-        "max_chars",
-        "normalize_newlines",
-        "require_non_empty",
-        "expect_contains",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _READ_TEXT_SELECTION_ALLOWED):
+        extra = sorted(raw.keys() - _READ_TEXT_SELECTION_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    scope = raw.get("scope", "selection")
-    if not isinstance(scope, str) or scope.strip().lower() not in VALID_TEXT_SELECTION_SCOPES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.scope': must be one of {sorted(VALID_TEXT_SELECTION_SCOPES)}"
-        )
-    scope = scope.strip().lower()
+    if len(raw) <= 1:
+        return ReadTextSelectionSpec()
 
-    max_chars = raw.get("max_chars", 8000)
-    if not isinstance(max_chars, int) or isinstance(max_chars, bool) or max_chars < 1 or max_chars > 32000:
-        raise ValueError(f"Validation failed at '{prefix}.max_chars': integer in [1, 32000] required")
+    scope = "selection"
+    if "scope" in raw:
+        sv = raw["scope"]
+        if type(sv) is str or isinstance(sv, str):
+            scope = sv if sv in VALID_TEXT_SELECTION_SCOPES else sv.strip().lower()
+        else:
+            scope = ""
+        if scope not in VALID_TEXT_SELECTION_SCOPES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].scope': must be one of {sorted(VALID_TEXT_SELECTION_SCOPES)}"
+            )
 
-    norm_nl = raw.get("normalize_newlines", True)
-    if not isinstance(norm_nl, bool):
-        raise ValueError(f"Validation failed at '{prefix}.normalize_newlines': boolean required")
+    max_chars = 8000
+    if "max_chars" in raw:
+        mc = raw["max_chars"]
+        if (type(mc) is not int and (isinstance(mc, bool) or not isinstance(mc, int))) or mc < 1 or mc > 32000:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_chars': integer in [1, 32000] required")
+        max_chars = mc if type(mc) is int else int(mc)
 
-    req_ne = raw.get("require_non_empty", False)
-    if not isinstance(req_ne, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_non_empty': boolean required")
+    norm_nl = True
+    if "normalize_newlines" in raw:
+        norm_nl = raw["normalize_newlines"]
+        if type(norm_nl) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].normalize_newlines': boolean required")
 
-    exp_c = raw.get("expect_contains")
-    if exp_c is not None and not isinstance(exp_c, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_contains': string required")
+    req_ne = False
+    if "require_non_empty" in raw:
+        req_ne = raw["require_non_empty"]
+        if type(req_ne) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_non_empty': boolean required")
 
-    return ReadTextSelectionSpec(
-        scope=scope,
-        max_chars=int(max_chars),
-        normalize_newlines=norm_nl,
-        require_non_empty=req_ne,
-        expect_contains=exp_c,
-    )
+    exp_c: str | None = None
+    if "expect_contains" in raw:
+        v = raw["expect_contains"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_contains': string required")
+            exp_c = v
+
+    return ReadTextSelectionSpec(scope, max_chars, norm_nl, req_ne, exp_c)
 
 
 def _default_native_read_text_pattern(hwnd: int, spec: ReadTextSelectionSpec) -> dict[str, Any] | None:
@@ -1225,7 +1313,7 @@ async def execute_read_text_selection(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadControlTreeSpec:
     max_depth: int = 4
     max_nodes: int = 80
@@ -1269,13 +1357,8 @@ class ReadControlTreeOutcome:
         }
 
 
-def parse_read_control_tree_spec(raw: dict[str, Any], *, index: int = 0) -> ReadControlTreeSpec:
-    """Strictly validates a `read_control_tree` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_READ_CONTROL_TREE_ALLOWED = frozenset(
+    (
         "kind",
         "max_depth",
         "max_nodes",
@@ -1284,44 +1367,76 @@ def parse_read_control_tree_spec(raw: dict[str, Any], *, index: int = 0) -> Read
         "root_target",
         "root_control_type",
         "root_automation_id",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
-
-    max_depth = raw.get("max_depth", 4)
-    if not isinstance(max_depth, int) or isinstance(max_depth, bool) or max_depth < 1 or max_depth > 8:
-        raise ValueError(f"Validation failed at '{prefix}.max_depth': integer in [1, 8] required")
-
-    max_nodes = raw.get("max_nodes", 80)
-    if not isinstance(max_nodes, int) or isinstance(max_nodes, bool) or max_nodes < 1 or max_nodes > 200:
-        raise ValueError(f"Validation failed at '{prefix}.max_nodes': integer in [1, 200] required")
-
-    inc_off = raw.get("include_offscreen", False)
-    if not isinstance(inc_off, bool):
-        raise ValueError(f"Validation failed at '{prefix}.include_offscreen': boolean required")
-
-    inter_only = raw.get("interactive_only", False)
-    if not isinstance(inter_only, bool):
-        raise ValueError(f"Validation failed at '{prefix}.interactive_only': boolean required")
-
-    def _opt_str(name: str) -> str:
-        v = raw.get(name, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
-        return v.strip()
-
-    return ReadControlTreeSpec(
-        max_depth=int(max_depth),
-        max_nodes=int(max_nodes),
-        include_offscreen=inc_off,
-        interactive_only=inter_only,
-        root_target=_opt_str("root_target"),
-        root_control_type=_opt_str("root_control_type"),
-        root_automation_id=_opt_str("root_automation_id"),
     )
+)
+
+
+def parse_read_control_tree_spec(raw: dict[str, Any], *, index: int = 0) -> ReadControlTreeSpec:
+    """Strictly validates a `read_control_tree` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _READ_CONTROL_TREE_ALLOWED):
+        extra = sorted(raw.keys() - _READ_CONTROL_TREE_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    if len(raw) <= 1:
+        return ReadControlTreeSpec()
+
+    max_depth = 4
+    if "max_depth" in raw:
+        v = raw["max_depth"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 8:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_depth': integer in [1, 8] required")
+        max_depth = v if type(v) is int else int(v)
+
+    max_nodes = 80
+    if "max_nodes" in raw:
+        v = raw["max_nodes"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 200:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_nodes': integer in [1, 200] required")
+        max_nodes = v if type(v) is int else int(v)
+
+    inc_off = False
+    if "include_offscreen" in raw:
+        inc_off = raw["include_offscreen"]
+        if type(inc_off) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_offscreen': boolean required")
+
+    inter_only = False
+    if "interactive_only" in raw:
+        inter_only = raw["interactive_only"]
+        if type(inter_only) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].interactive_only': boolean required")
+
+    root_target = ""
+    if "root_target" in raw:
+        v = raw["root_target"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                root_target = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].root_target': string required")
+
+    root_ct = ""
+    if "root_control_type" in raw:
+        v = raw["root_control_type"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                root_ct = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].root_control_type': string required")
+
+    root_aid = ""
+    if "root_automation_id" in raw:
+        v = raw["root_automation_id"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                root_aid = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].root_automation_id': string required")
+
+    return ReadControlTreeSpec(max_depth, max_nodes, inc_off, inter_only, root_target, root_ct, root_aid)
 
 
 def _default_native_read_control_tree(hwnd: int, monitor: Any, spec: ReadControlTreeSpec) -> dict[str, Any] | None:
@@ -1533,7 +1648,7 @@ async def execute_read_control_tree(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadActiveDialogSpec:
     include_inputs: bool = True
     include_in_window_dialogs: bool = True
@@ -1600,45 +1715,49 @@ class ReadActiveDialogOutcome:
         }
 
 
+_READ_ACTIVE_DIALOG_ALLOWED = frozenset(
+    ("kind", "include_inputs", "include_in_window_dialogs", "require_dialog", "max_elements")
+)
+
+
 def parse_read_active_dialog_spec(raw: dict[str, Any], *, index: int = 0) -> ReadActiveDialogSpec:
     """Strictly validates a `read_active_dialog` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {
-        "kind",
-        "include_inputs",
-        "include_in_window_dialogs",
-        "require_dialog",
-        "max_elements",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _READ_ACTIVE_DIALOG_ALLOWED):
+        extra = sorted(raw.keys() - _READ_ACTIVE_DIALOG_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    inc_inputs = raw.get("include_inputs", True)
-    if not isinstance(inc_inputs, bool):
-        raise ValueError(f"Validation failed at '{prefix}.include_inputs': boolean required")
+    if len(raw) <= 1:
+        return ReadActiveDialogSpec()
 
-    inc_in_win = raw.get("include_in_window_dialogs", True)
-    if not isinstance(inc_in_win, bool):
-        raise ValueError(f"Validation failed at '{prefix}.include_in_window_dialogs': boolean required")
+    inc_inputs = True
+    if "include_inputs" in raw:
+        inc_inputs = raw["include_inputs"]
+        if type(inc_inputs) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_inputs': boolean required")
 
-    req_dlg = raw.get("require_dialog", False)
-    if not isinstance(req_dlg, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_dialog': boolean required")
+    inc_in_win = True
+    if "include_in_window_dialogs" in raw:
+        inc_in_win = raw["include_in_window_dialogs"]
+        if type(inc_in_win) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_in_window_dialogs': boolean required")
 
-    max_els = raw.get("max_elements", 80)
-    if not isinstance(max_els, int) or isinstance(max_els, bool) or max_els < 10 or max_els > 200:
-        raise ValueError(f"Validation failed at '{prefix}.max_elements': integer in [10, 200] required")
+    req_dlg = False
+    if "require_dialog" in raw:
+        req_dlg = raw["require_dialog"]
+        if type(req_dlg) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_dialog': boolean required")
 
-    return ReadActiveDialogSpec(
-        include_inputs=inc_inputs,
-        include_in_window_dialogs=inc_in_win,
-        require_dialog=req_dlg,
-        max_elements=int(max_els),
-    )
+    max_els = 80
+    if "max_elements" in raw:
+        v = raw["max_elements"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 10 or v > 200:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_elements': integer in [10, 200] required")
+        max_els = v if type(v) is int else int(v)
+
+    return ReadActiveDialogSpec(inc_inputs, inc_in_win, req_dlg, max_els)
 
 
 def _default_native_inspect_dialog(hwnd: int, monitor: Any, spec: ReadActiveDialogSpec) -> dict[str, Any] | None:
@@ -1917,7 +2036,7 @@ async def execute_read_active_dialog(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadCaretPositionSpec:
     include_uia_fallback: bool = True
     require_caret: bool = False
@@ -1980,29 +2099,34 @@ class ReadCaretPositionOutcome:
         }
 
 
+_READ_CARET_POSITION_ALLOWED = frozenset(("kind", "include_uia_fallback", "require_caret"))
+
+
 def parse_read_caret_position_spec(raw: dict[str, Any], *, index: int = 0) -> ReadCaretPositionSpec:
     """Strictly validates a `read_caret_position` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "include_uia_fallback", "require_caret"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _READ_CARET_POSITION_ALLOWED):
+        extra = sorted(raw.keys() - _READ_CARET_POSITION_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    inc_uia = raw.get("include_uia_fallback", True)
-    if not isinstance(inc_uia, bool):
-        raise ValueError(f"Validation failed at '{prefix}.include_uia_fallback': boolean required")
+    if len(raw) <= 1:
+        return ReadCaretPositionSpec()
 
-    req_caret = raw.get("require_caret", False)
-    if not isinstance(req_caret, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_caret': boolean required")
+    inc_uia = True
+    if "include_uia_fallback" in raw:
+        inc_uia = raw["include_uia_fallback"]
+        if type(inc_uia) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_uia_fallback': boolean required")
 
-    return ReadCaretPositionSpec(
-        include_uia_fallback=inc_uia,
-        require_caret=req_caret,
-    )
+    req_caret = False
+    if "require_caret" in raw:
+        req_caret = raw["require_caret"]
+        if type(req_caret) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_caret': boolean required")
+
+    return ReadCaretPositionSpec(inc_uia, req_caret)
 
 
 def _default_native_read_caret(hwnd: int, monitor: Any, spec: ReadCaretPositionSpec) -> dict[str, Any] | None:
@@ -2163,7 +2287,7 @@ async def execute_read_caret_position(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadStatusBarSpec:
     include_bottom_strip_fallback: bool = True
     max_segments: int = 24
@@ -2214,47 +2338,54 @@ class ReadStatusBarOutcome:
         }
 
 
+_READ_STATUS_BAR_ALLOWED = frozenset(
+    ("kind", "include_bottom_strip_fallback", "max_segments", "require_non_empty", "expect_contains")
+)
+
+
 def parse_read_status_bar_spec(raw: dict[str, Any], *, index: int = 0) -> ReadStatusBarSpec:
     """Strictly validates a `read_status_bar` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {
-        "kind",
-        "include_bottom_strip_fallback",
-        "max_segments",
-        "require_non_empty",
-        "expect_contains",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _READ_STATUS_BAR_ALLOWED):
+        extra = sorted(raw.keys() - _READ_STATUS_BAR_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    inc_fb = raw.get("include_bottom_strip_fallback", True)
-    if not isinstance(inc_fb, bool):
-        raise ValueError(f"Validation failed at '{prefix}.include_bottom_strip_fallback': boolean required")
+    if len(raw) <= 1:
+        return ReadStatusBarSpec()
 
-    max_seg = raw.get("max_segments", 24)
-    if not isinstance(max_seg, int) or isinstance(max_seg, bool) or max_seg < 1 or max_seg > 60:
-        raise ValueError(f"Validation failed at '{prefix}.max_segments': integer in [1, 60] required")
+    inc_fb = True
+    if "include_bottom_strip_fallback" in raw:
+        inc_fb = raw["include_bottom_strip_fallback"]
+        if type(inc_fb) is not bool:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].include_bottom_strip_fallback': boolean required"
+            )
 
-    req_ne = raw.get("require_non_empty", False)
-    if not isinstance(req_ne, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_non_empty': boolean required")
+    max_seg = 24
+    if "max_segments" in raw:
+        v = raw["max_segments"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 60:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_segments': integer in [1, 60] required")
+        max_seg = v if type(v) is int else int(v)
 
-    exp = raw.get("expect_contains", "")
-    if exp is None:
-        exp = ""
-    if not isinstance(exp, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_contains': string required")
+    req_ne = False
+    if "require_non_empty" in raw:
+        req_ne = raw["require_non_empty"]
+        if type(req_ne) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_non_empty': boolean required")
 
-    return ReadStatusBarSpec(
-        include_bottom_strip_fallback=inc_fb,
-        max_segments=int(max_seg),
-        require_non_empty=req_ne,
-        expect_contains=exp.strip(),
-    )
+    exp = ""
+    if "expect_contains" in raw:
+        v = raw["expect_contains"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                exp = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_contains': string required")
+
+    return ReadStatusBarSpec(inc_fb, max_seg, req_ne, exp)
 
 
 def _default_native_read_status_bar(hwnd: int, monitor: Any, spec: ReadStatusBarSpec) -> dict[str, Any] | None:
@@ -2502,7 +2633,7 @@ def rgb_to_hsl_and_name(r: int, g: int, b: int) -> tuple[list[int], float, str, 
     return ([h_i, s_i, l_i], lum, cname, is_dark)
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadPixelColorSpec:
     x: int | None = None
     y: int | None = None
@@ -2560,101 +2691,103 @@ class ReadPixelColorOutcome:
         }
 
 
+_READ_PIXEL_COLOR_ALLOWED = frozenset(
+    ("kind", "x", "y", "target", "match_mode", "index", "radius_px", "expect_hex", "expect_color_name", "tolerance")
+)
+
+
 def parse_read_pixel_color_spec(raw: dict[str, Any], *, index: int = 0) -> ReadPixelColorSpec:
     """Strictly validates a `read_pixel_color` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {
-        "kind",
-        "x",
-        "y",
-        "target",
-        "match_mode",
-        "index",
-        "radius_px",
-        "expect_hex",
-        "expect_color_name",
-        "tolerance",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
-
-    x_raw = raw.get("x")
-    y_raw = raw.get("y")
-    tgt_raw = raw.get("target", "")
-    if tgt_raw is None:
-        tgt_raw = ""
-    if not isinstance(tgt_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.target': string required")
-    target = tgt_raw.strip()
+    if not (raw.keys() <= _READ_PIXEL_COLOR_ALLOWED):
+        extra = sorted(raw.keys() - _READ_PIXEL_COLOR_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     x_val: int | None = None
     y_val: int | None = None
+    x_raw = raw.get("x")
+    y_raw = raw.get("y")
     if x_raw is not None or y_raw is not None:
         if x_raw is None or y_raw is None:
-            raise ValueError(f"Validation failed at '{prefix}': both 'x' and 'y' must be provided together")
-        if not isinstance(x_raw, int) or isinstance(x_raw, bool) or x_raw < 0 or x_raw > 1000:
-            raise ValueError(f"Validation failed at '{prefix}.x': integer in [0, 1000] required")
-        if not isinstance(y_raw, int) or isinstance(y_raw, bool) or y_raw < 0 or y_raw > 1000:
-            raise ValueError(f"Validation failed at '{prefix}.y': integer in [0, 1000] required")
-        x_val, y_val = int(x_raw), int(y_raw)
+            raise ValueError(f"Validation failed at 'actions[{index}]': both 'x' and 'y' must be provided together")
+        if (type(x_raw) is not int and (isinstance(x_raw, bool) or not isinstance(x_raw, int))) or x_raw < 0 or x_raw > 1000:
+            raise ValueError(f"Validation failed at 'actions[{index}].x': integer in [0, 1000] required")
+        if (type(y_raw) is not int and (isinstance(y_raw, bool) or not isinstance(y_raw, int))) or y_raw < 0 or y_raw > 1000:
+            raise ValueError(f"Validation failed at 'actions[{index}].y': integer in [0, 1000] required")
+        x_val = x_raw if type(x_raw) is int else int(x_raw)
+        y_val = y_raw if type(y_raw) is int else int(y_raw)
+        if len(raw) == 3 and "kind" in raw:
+            return ReadPixelColorSpec(x_val, y_val)
+
+    target = ""
+    if "target" in raw:
+        v = raw["target"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                target = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
 
     if not target and (x_val is None or y_val is None):
-        raise ValueError(f"Validation failed at '{prefix}': provide either 'target' or ('x', 'y')")
+        raise ValueError(f"Validation failed at 'actions[{index}]': provide either 'target' or ('x', 'y')")
 
-    mm = raw.get("match_mode", "contains")
-    if not isinstance(mm, str) or mm not in VALID_MATCH_MODES:
-        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}")
+    mm = "contains"
+    if "match_mode" in raw:
+        mm = raw["match_mode"]
+        if (type(mm) is not str and not isinstance(mm, str)) or mm not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
 
-    idx_v = raw.get("index", 0)
-    if not isinstance(idx_v, int) or isinstance(idx_v, bool) or idx_v < 0 or idx_v > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
+    idx_v = 0
+    if "index" in raw:
+        v = raw["index"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_v = v if type(v) is int else int(v)
 
-    rad = raw.get("radius_px", 0)
-    if not isinstance(rad, int) or isinstance(rad, bool) or rad < 0 or rad > 25:
-        raise ValueError(f"Validation failed at '{prefix}.radius_px': integer in [0, 25] required")
+    rad = 0
+    if "radius_px" in raw:
+        v = raw["radius_px"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 25:
+            raise ValueError(f"Validation failed at 'actions[{index}].radius_px': integer in [0, 25] required")
+        rad = v if type(v) is int else int(v)
 
-    exp_hex_raw = raw.get("expect_hex", "")
-    if exp_hex_raw is None:
-        exp_hex_raw = ""
-    if not isinstance(exp_hex_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_hex': string required")
     exp_hex = ""
-    if exp_hex_raw.strip():
-        m = _HEX_COLOR_RX.match(exp_hex_raw.strip())
-        if not m:
-            raise ValueError(f"Validation failed at '{prefix}.expect_hex': expected '#RRGGBB' hex color")
-        exp_hex = "#" + m.group(1).upper()
+    if "expect_hex" in raw:
+        v = raw["expect_hex"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_hex': string required")
+            vs = v.strip()
+            if vs:
+                m = _HEX_COLOR_RX.match(vs)
+                if not m:
+                    raise ValueError(f"Validation failed at 'actions[{index}].expect_hex': expected '#RRGGBB' hex color")
+                exp_hex = "#" + m.group(1).upper()
 
-    exp_cname_raw = raw.get("expect_color_name", "")
-    if exp_cname_raw is None:
-        exp_cname_raw = ""
-    if not isinstance(exp_cname_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_color_name': string required")
-    exp_cname = exp_cname_raw.strip().lower()
-    if exp_cname and exp_cname not in _VALID_COLOR_NAMES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.expect_color_name': must be one of {sorted(_VALID_COLOR_NAMES)}"
-        )
+    exp_cname = ""
+    if "expect_color_name" in raw:
+        v = raw["expect_color_name"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_color_name': string required")
+            exp_cname = v.strip().lower()
+            if exp_cname and exp_cname not in _VALID_COLOR_NAMES:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_color_name': must be one of {sorted(_VALID_COLOR_NAMES)}"
+                )
 
-    tol = raw.get("tolerance", 16)
-    if not isinstance(tol, int) or isinstance(tol, bool) or tol < 0 or tol > 255:
-        raise ValueError(f"Validation failed at '{prefix}.tolerance': integer in [0, 255] required")
+    tol = 16
+    if "tolerance" in raw:
+        v = raw["tolerance"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 255:
+            raise ValueError(f"Validation failed at 'actions[{index}].tolerance': integer in [0, 255] required")
+        tol = v if type(v) is int else int(v)
 
-    return ReadPixelColorSpec(
-        x=x_val,
-        y=y_val,
-        target=target,
-        match_mode=mm,
-        index=int(idx_v),
-        radius_px=int(rad),
-        expect_hex=exp_hex,
-        expect_color_name=exp_cname,
-        tolerance=int(tol),
-    )
+    return ReadPixelColorSpec(x_val, y_val, target, mm, idx_v, rad, exp_hex, exp_cname, tol)
 
 
 def _default_native_sample_pixel(px_x: int, px_y: int, radius_px: int) -> tuple[int, int, int, int] | None:
@@ -2894,7 +3027,7 @@ async def execute_read_pixel_color(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadProgressBarSpec:
     target: str = ""
     match_mode: str = "contains"
@@ -2937,74 +3070,104 @@ class ReadProgressBarOutcome:
         }
 
 
+_READ_PROGRESS_BAR_ALLOWED = frozenset(
+    ("kind", "target", "match_mode", "max_items", "require_found", "expect_min_percent", "expect_max_percent")
+)
+
+
 def parse_read_progress_bar_spec(raw: dict[str, Any], *, index: int = 0) -> ReadProgressBarSpec:
     """Strictly validates a `read_progress_bar` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {
-        "kind",
-        "target",
-        "match_mode",
-        "max_items",
-        "require_found",
-        "expect_min_percent",
-        "expect_max_percent",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _READ_PROGRESS_BAR_ALLOWED):
+        extra = sorted(raw.keys() - _READ_PROGRESS_BAR_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    tgt_raw = raw.get("target", "")
-    if tgt_raw is None:
-        tgt_raw = ""
-    if not isinstance(tgt_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.target': string required")
-    target = tgt_raw.strip()
+    if len(raw) <= 1:
+        return ReadProgressBarSpec()
 
-    mm = raw.get("match_mode", "contains")
-    if not isinstance(mm, str) or mm not in VALID_MATCH_MODES:
-        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}")
-    if mm == "regex" and target:
-        try:
-            re.compile(target, re.IGNORECASE)
-        except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex: {exc}") from exc
+    target = ""
+    if "target" in raw:
+        v = raw["target"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                target = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
+        if len(raw) == 2 and "kind" in raw:
+            return ReadProgressBarSpec(target)
 
-    max_it = raw.get("max_items", 16)
-    if not isinstance(max_it, int) or isinstance(max_it, bool) or max_it < 1 or max_it > 40:
-        raise ValueError(f"Validation failed at '{prefix}.max_items': integer in [1, 40] required")
+    mm = "contains"
+    if "match_mode" in raw:
+        mm = raw["match_mode"]
+        if (type(mm) is not str and not isinstance(mm, str)) or mm not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if mm == "regex" and target:
+            try:
+                re.compile(target, re.IGNORECASE)
+            except re.error as exc:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': invalid regex: {exc}") from exc
 
-    req_f = raw.get("require_found", False)
-    if not isinstance(req_f, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_found': boolean required")
+    max_it = 16
+    if "max_items" in raw:
+        v = raw["max_items"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 40:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_items': integer in [1, 40] required")
+        max_it = v if type(v) is int else int(v)
 
-    min_p_raw = raw.get("expect_min_percent")
+    req_f = False
+    if "require_found" in raw:
+        req_f = raw["require_found"]
+        if type(req_f) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_found': boolean required")
+
     min_p: float | None = None
-    if min_p_raw is not None:
-        if isinstance(min_p_raw, bool) or not isinstance(min_p_raw, (int, float)) or not (0.0 <= float(min_p_raw) <= 100.0):
-            raise ValueError(f"Validation failed at '{prefix}.expect_min_percent': number in [0, 100] required")
-        min_p = float(min_p_raw)
+    if "expect_min_percent" in raw:
+        v = raw["expect_min_percent"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                fv = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_percent': number in [0, 100] required"
+                )
+            else:
+                fv = float(v)
+            if fv < 0.0 or fv > 100.0:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_percent': number in [0, 100] required"
+                )
+            min_p = fv
 
-    max_p_raw = raw.get("expect_max_percent")
     max_p: float | None = None
-    if max_p_raw is not None:
-        if isinstance(max_p_raw, bool) or not isinstance(max_p_raw, (int, float)) or not (0.0 <= float(max_p_raw) <= 100.0):
-            raise ValueError(f"Validation failed at '{prefix}.expect_max_percent': number in [0, 100] required")
-        max_p = float(max_p_raw)
+    if "expect_max_percent" in raw:
+        v = raw["expect_max_percent"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                fv = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_percent': number in [0, 100] required"
+                )
+            else:
+                fv = float(v)
+            if fv < 0.0 or fv > 100.0:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_percent': number in [0, 100] required"
+                )
+            max_p = fv
 
     if min_p is not None and max_p is not None and min_p > max_p:
-        raise ValueError(f"Validation failed at '{prefix}': expect_min_percent must be <= expect_max_percent")
+        raise ValueError(
+            f"Validation failed at 'actions[{index}]': expect_min_percent must be <= expect_max_percent"
+        )
 
-    return ReadProgressBarSpec(
-        target=target,
-        match_mode=mm,
-        max_items=int(max_it),
-        require_found=req_f,
-        expect_min_percent=min_p,
-        expect_max_percent=max_p,
-    )
+    return ReadProgressBarSpec(target, mm, max_it, req_f, min_p, max_p)
 
 
 def _default_native_progress_bars(fg_hwnd: int, monitor: Any, spec: ReadProgressBarSpec) -> dict[str, Any] | None:
@@ -3230,7 +3393,7 @@ async def execute_read_progress_bar(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadTooltipSpec:
     max_items: int = 12
     require_found: bool = False
@@ -3270,36 +3433,44 @@ class ReadTooltipOutcome:
         }
 
 
+_READ_TOOLTIP_ALLOWED = frozenset(("kind", "max_items", "require_found", "expect_contains"))
+
+
 def parse_read_tooltip_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTooltipSpec:
     """Strictly validates a `read_tooltip` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "max_items", "require_found", "expect_contains"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _READ_TOOLTIP_ALLOWED):
+        extra = sorted(raw.keys() - _READ_TOOLTIP_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    max_it = raw.get("max_items", 12)
-    if not isinstance(max_it, int) or isinstance(max_it, bool) or max_it < 1 or max_it > 30:
-        raise ValueError(f"Validation failed at '{prefix}.max_items': integer in [1, 30] required")
+    if len(raw) <= 1:
+        return ReadTooltipSpec()
 
-    req_f = raw.get("require_found", False)
-    if not isinstance(req_f, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_found': boolean required")
+    max_it = 12
+    if "max_items" in raw:
+        v = raw["max_items"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 30:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_items': integer in [1, 30] required")
+        max_it = v if type(v) is int else int(v)
 
-    exp_c = raw.get("expect_contains", "")
-    if exp_c is None:
-        exp_c = ""
-    if not isinstance(exp_c, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_contains': string required")
+    req_f = False
+    if "require_found" in raw:
+        req_f = raw["require_found"]
+        if type(req_f) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_found': boolean required")
 
-    return ReadTooltipSpec(
-        max_items=int(max_it),
-        require_found=req_f,
-        expect_contains=exp_c.strip(),
-    )
+    exp_c = ""
+    if "expect_contains" in raw:
+        v = raw["expect_contains"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                exp_c = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_contains': string required")
+
+    return ReadTooltipSpec(max_it, req_f, exp_c)
 
 
 def _default_native_tooltips(fg_hwnd: int, monitor: Any, spec: ReadTooltipSpec) -> dict[str, Any] | None:
@@ -14392,6 +14563,336 @@ async def execute_read_font_and_cleartype_settings(
             f"read_font_and_cleartype_settings: smoothing={s_type} (cleartype={ct_on}, "
             f"contrast={ct_con}, subpixel={sub_ori}), dpi={dpi_pct}% ({dpi_x}x{dpi_y}), "
             f"ui_font={msg_pt}pt ({ocr_q}) in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 74th Zero-Coordinate Primitive: read_taskbar_and_shell_settings
+# ---------------------------------------------------------------------------
+
+_READ_TASKBAR_SHELL_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    (
+        "kind",
+        "expect_taskbar_edge",
+        "expect_auto_hide",
+        "expect_alignment",
+        "expect_show_file_extensions",
+        "expect_show_hidden_files",
+    )
+)
+_VALID_TASKBAR_EDGES: frozenset[str] = frozenset(("", "bottom", "top", "left", "right"))
+_VALID_TASKBAR_ALIGNS: frozenset[str] = frozenset(("", "center", "left"))
+
+
+@dataclass(frozen=True, slots=True)
+class ReadTaskbarAndShellSettingsSpec:
+    expect_taskbar_edge: str = ""
+    expect_auto_hide: bool | None = None
+    expect_alignment: str = ""
+    expect_show_file_extensions: bool | None = None
+    expect_show_hidden_files: bool | None = None
+
+
+@dataclass
+class ReadTaskbarAndShellSettingsOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    taskbar_edge: str = "unknown"
+    taskbar_rect_px: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    taskbar_rect_norm: list[int] = field(default_factory=lambda: [0, 0, 0, 0])
+    taskbar_width_px: int = 0
+    taskbar_height_px: int = 0
+    taskbar_auto_hide: bool = False
+    taskbar_alignment: str = "center"
+    taskbar_size_mode: str = "medium"
+    multi_monitor_taskbar_enabled: bool = True
+    search_box_mode: str = "search_box"
+    task_view_button_visible: bool = True
+    widgets_button_visible: bool = True
+    show_file_extensions: bool = False
+    show_hidden_files: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    blocked_by_emergency_stop: bool = False
+    elapsed_ms: float = 0.0
+    last_uia: UiaSnapshotMessage | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "taskbar_edge": self.taskbar_edge,
+            "taskbar_rect_px": self.taskbar_rect_px,
+            "taskbar_rect_norm": self.taskbar_rect_norm,
+            "taskbar_width_px": self.taskbar_width_px,
+            "taskbar_height_px": self.taskbar_height_px,
+            "taskbar_auto_hide": self.taskbar_auto_hide,
+            "taskbar_alignment": self.taskbar_alignment,
+            "taskbar_size_mode": self.taskbar_size_mode,
+            "multi_monitor_taskbar_enabled": self.multi_monitor_taskbar_enabled,
+            "search_box_mode": self.search_box_mode,
+            "task_view_button_visible": self.task_view_button_visible,
+            "widgets_button_visible": self.widgets_button_visible,
+            "show_file_extensions": self.show_file_extensions,
+            "show_hidden_files": self.show_hidden_files,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_taskbar_and_shell_settings_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadTaskbarAndShellSettingsSpec:
+    """Validates a `kind: 'read_taskbar_and_shell_settings'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_taskbar_and_shell_settings action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_taskbar_and_shell_settings"
+        and kind_v.strip().lower() != "read_taskbar_and_shell_settings"
+    ):
+        raise ValueError("action kind must be 'read_taskbar_and_shell_settings'")
+    if not (raw.keys() <= _READ_TASKBAR_SHELL_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_TASKBAR_SHELL_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_taskbar_and_shell_settings has unsupported fields: {', '.join(unknown)}"
+        )
+
+    if len(raw) == 1:
+        return ReadTaskbarAndShellSettingsSpec()
+
+    exp_edge = ""
+    if "expect_taskbar_edge" in raw:
+        v = raw["expect_taskbar_edge"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_taskbar_and_shell_settings.expect_taskbar_edge must be a string")
+            exp_edge = v.strip().lower()
+            if exp_edge not in _VALID_TASKBAR_EDGES:
+                raise ValueError(
+                    "read_taskbar_and_shell_settings.expect_taskbar_edge must be one of bottom, left, right, top"
+                )
+
+    exp_ah: bool | None = None
+    if "expect_auto_hide" in raw:
+        v = raw["expect_auto_hide"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_taskbar_and_shell_settings.expect_auto_hide must be a boolean")
+            exp_ah = v
+
+    exp_align = ""
+    if "expect_alignment" in raw:
+        v = raw["expect_alignment"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_taskbar_and_shell_settings.expect_alignment must be a string")
+            exp_align = v.strip().lower()
+            if exp_align not in _VALID_TASKBAR_ALIGNS:
+                raise ValueError("read_taskbar_and_shell_settings.expect_alignment must be 'center' or 'left'")
+
+    exp_ext: bool | None = None
+    if "expect_show_file_extensions" in raw:
+        v = raw["expect_show_file_extensions"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_taskbar_and_shell_settings.expect_show_file_extensions must be a boolean")
+            exp_ext = v
+
+    exp_hid: bool | None = None
+    if "expect_show_hidden_files" in raw:
+        v = raw["expect_show_hidden_files"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_taskbar_and_shell_settings.expect_show_hidden_files must be a boolean")
+            exp_hid = v
+
+    return ReadTaskbarAndShellSettingsSpec(exp_edge, exp_ah, exp_align, exp_ext, exp_hid)
+
+
+def _default_native_taskbar_and_shell_settings() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_taskbar_and_shell_settings
+
+        return read_win32_taskbar_and_shell_settings()
+    except Exception:
+        return None
+
+
+async def execute_read_taskbar_and_shell_settings(
+    spec: ReadTaskbarAndShellSettingsSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_taskbar_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadTaskbarAndShellSettingsOutcome:
+    """Executes `kind: 'read_taskbar_and_shell_settings'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadTaskbarAndShellSettingsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_taskbar_and_shell_settings",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadTaskbarAndShellSettingsOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_taskbar_and_shell_settings blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_taskbar_fn if native_taskbar_fn is not None else _default_native_taskbar_and_shell_settings
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadTaskbarAndShellSettingsOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="taskbar_shell_unavailable",
+            reason=f"read_taskbar_and_shell_settings: Win32 Taskbar/Shell API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    edge = str(raw.get("taskbar_edge") or "unknown").lower()
+    rc_px = list(raw.get("taskbar_rect_px") or [0, 0, 0, 0])
+    rc_norm = list(raw.get("taskbar_rect_norm") or [0, 0, 0, 0])
+    tb_w = max(0, int(raw.get("taskbar_width_px") or 0))
+    tb_h = max(0, int(raw.get("taskbar_height_px") or 0))
+    auto_hide = bool(raw.get("taskbar_auto_hide", False))
+    align = str(raw.get("taskbar_alignment") or "center").lower()
+    sz_mode = str(raw.get("taskbar_size_mode") or "medium").lower()
+    mm_tb = bool(raw.get("multi_monitor_taskbar_enabled", True))
+    sb_mode = str(raw.get("search_box_mode") or "search_box").lower()
+    tv_vis = bool(raw.get("task_view_button_visible", True))
+    wd_vis = bool(raw.get("widgets_button_visible", True))
+    show_ext = bool(raw.get("show_file_extensions", False))
+    show_hid = bool(raw.get("show_hidden_files", False))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "taskbar_edge": edge,
+        "taskbar_rect_px": rc_px,
+        "taskbar_rect_norm": rc_norm,
+        "taskbar_width_px": tb_w,
+        "taskbar_height_px": tb_h,
+        "taskbar_auto_hide": auto_hide,
+        "taskbar_alignment": align,
+        "taskbar_size_mode": sz_mode,
+        "multi_monitor_taskbar_enabled": mm_tb,
+        "search_box_mode": sb_mode,
+        "task_view_button_visible": tv_vis,
+        "widgets_button_visible": wd_vis,
+        "show_file_extensions": show_ext,
+        "show_hidden_files": show_hid,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_taskbar_edge and edge != spec.expect_taskbar_edge:
+        return ReadTaskbarAndShellSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="taskbar_edge_mismatch",
+            reason=(
+                f"read_taskbar_and_shell_settings expected taskbar_edge={spec.expect_taskbar_edge!r}, "
+                f"got {edge!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_auto_hide is not None and auto_hide != spec.expect_auto_hide:
+        return ReadTaskbarAndShellSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="taskbar_auto_hide_mismatch",
+            reason=(
+                f"read_taskbar_and_shell_settings expected taskbar_auto_hide={spec.expect_auto_hide}, "
+                f"got {auto_hide} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_alignment and align != spec.expect_alignment:
+        return ReadTaskbarAndShellSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="taskbar_alignment_mismatch",
+            reason=(
+                f"read_taskbar_and_shell_settings expected taskbar_alignment={spec.expect_alignment!r}, "
+                f"got {align!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_show_file_extensions is not None and show_ext != spec.expect_show_file_extensions:
+        return ReadTaskbarAndShellSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="show_file_extensions_mismatch",
+            reason=(
+                f"read_taskbar_and_shell_settings expected show_file_extensions={spec.expect_show_file_extensions}, "
+                f"got {show_ext} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+    if spec.expect_show_hidden_files is not None and show_hid != spec.expect_show_hidden_files:
+        return ReadTaskbarAndShellSettingsOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="show_hidden_files_mismatch",
+            reason=(
+                f"read_taskbar_and_shell_settings expected show_hidden_files={spec.expect_show_hidden_files}, "
+                f"got {show_hid} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadTaskbarAndShellSettingsOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_taskbar_and_shell_settings: edge={edge} ({tb_w}x{tb_h}px, auto_hide={auto_hide}, "
+            f"align={align}, search={sb_mode}, show_ext={show_ext}) in {elapsed:.2f} ms"
         ),
         **common,
     )

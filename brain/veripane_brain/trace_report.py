@@ -77,6 +77,7 @@ _STEP_DURATION_KEYS = (
     "windows_session_info_result",
     "wireless_radios_result",
     "font_cleartype_result",
+    "taskbar_shell_result",
     "form_result",
     "window_list_result",
     "monitors_result",

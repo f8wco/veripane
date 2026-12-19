@@ -79,6 +79,7 @@ from veripane_brain.control_state import (
     parse_read_windows_session_info_spec,
     parse_read_wireless_and_bluetooth_radios_spec,
     parse_read_font_and_cleartype_settings_spec,
+    parse_read_taskbar_and_shell_settings_spec,
 )
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -182,6 +183,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_windows_session_info": parse_read_windows_session_info_spec,
     "read_wireless_and_bluetooth_radios": parse_read_wireless_and_bluetooth_radios_spec,
     "read_font_and_cleartype_settings": parse_read_font_and_cleartype_settings_spec,
+    "read_taskbar_and_shell_settings": parse_read_taskbar_and_shell_settings_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
