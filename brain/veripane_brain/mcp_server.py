@@ -154,6 +154,7 @@ from veripane_brain.control_state import (
     ReadWindowsNetworkFirewallAndDnsPostureSpec,
     ReadWindowsCertificateStoreAndTrustPostureSpec,
     ReadWindowsRemoteAccessAndSmbPostureSpec,
+    ReadWindowsSmartScreenAndExploitProtectionPostureSpec,
     execute_read_accessibility_settings,
     execute_read_active_dialog,
     execute_read_active_menu,
@@ -216,6 +217,7 @@ from veripane_brain.control_state import (
     execute_read_windows_network_firewall_and_dns_posture,
     execute_read_windows_certificate_store_and_trust_posture,
     execute_read_windows_remote_access_and_smb_posture,
+    execute_read_windows_smartscreen_and_exploit_protection_posture,
     parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
@@ -278,6 +280,7 @@ from veripane_brain.control_state import (
     parse_read_windows_network_firewall_and_dns_posture_spec,
     parse_read_windows_certificate_store_and_trust_posture_spec,
     parse_read_windows_remote_access_and_smb_posture_spec,
+    parse_read_windows_smartscreen_and_exploit_protection_posture_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -451,6 +454,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_windows_network_firewall_and_dns_posture": parse_read_windows_network_firewall_and_dns_posture_spec,
     "read_windows_certificate_store_and_trust_posture": parse_read_windows_certificate_store_and_trust_posture_spec,
     "read_windows_remote_access_and_smb_posture": parse_read_windows_remote_access_and_smb_posture_spec,
+    "read_windows_smartscreen_and_exploit_protection_posture": parse_read_windows_smartscreen_and_exploit_protection_posture_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -538,6 +542,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowsNetworkFirewallAndDnsPostureSpec,
     ReadWindowsCertificateStoreAndTrustPostureSpec,
     ReadWindowsRemoteAccessAndSmbPostureSpec,
+    ReadWindowsSmartScreenAndExploitProtectionPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -611,6 +616,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowsNetworkFirewallAndDnsPostureSpec,
     ReadWindowsCertificateStoreAndTrustPostureSpec,
     ReadWindowsRemoteAccessAndSmbPostureSpec,
+    ReadWindowsSmartScreenAndExploitProtectionPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -726,6 +732,7 @@ _UNIFORM_READ_DISPATCH: dict[type, tuple[Callable[..., Any], str, str, bool]] = 
     ReadWindowsNetworkFirewallAndDnsPostureSpec: (execute_read_windows_network_firewall_and_dns_posture, "dns_firewall_posture_result", "read_windows_network_firewall_and_dns_posture", False),
     ReadWindowsCertificateStoreAndTrustPostureSpec: (execute_read_windows_certificate_store_and_trust_posture, "certificate_trust_posture_result", "read_windows_certificate_store_and_trust_posture", False),
     ReadWindowsRemoteAccessAndSmbPostureSpec: (execute_read_windows_remote_access_and_smb_posture, "remote_access_smb_posture_result", "read_windows_remote_access_and_smb_posture", False),
+    ReadWindowsSmartScreenAndExploitProtectionPostureSpec: (execute_read_windows_smartscreen_and_exploit_protection_posture, "smartscreen_exploit_posture_result", "read_windows_smartscreen_and_exploit_protection_posture", False),
 }
 
 # O(1) dispatch table for all 11 uniform interactive UIA/control semantic primitives:
@@ -2289,6 +2296,22 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_no_remote_shell_running": {"type": "boolean", "description": "Optional assertion that neither WinRM nor OpenSSH Server (sshd) is currently running."},
                 "expect_remote_assistance_disabled": {"type": "boolean", "description": "Optional assertion that Windows Remote Assistance is disabled."},
                 "expect_remote_access_hardened": {"type": "boolean", "description": "Optional assertion that RDP/NLA, SMBv1, insecure SMB guest, and Remote Assistance all meet hardened posture."},
+            },
+        },
+        {
+            "title": "ReadWindowsSmartScreenAndExploitProtectionPostureAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_windows_smartscreen_and_exploit_protection_posture"},
+                "expect_dep_enabled": {"type": "boolean", "description": "Optional assertion that system Data Execution Prevention (DEP) is enabled (OptIn/OptOut/AlwaysOn)."},
+                "expect_smart_app_control_mode": {"type": "string", "enum": ["off", "enforced", "evaluation", "unknown"], "description": "Optional assertion on Windows 11 Smart App Control mode."},
+                "expect_smartscreen_shell_enabled": {"type": "boolean", "description": "Optional assertion that Windows Explorer SmartScreen protection is enabled."},
+                "expect_smartscreen_edge_enabled": {"type": "boolean", "description": "Optional assertion that Microsoft Edge SmartScreen is not disabled by policy."},
+                "expect_controlled_folder_access_enabled": {"type": "boolean", "description": "Optional assertion that Exploit Guard Controlled Folder Access is actively enforced."},
+                "expect_network_protection_enabled": {"type": "boolean", "description": "Optional assertion that Exploit Guard Network Protection is actively enforced."},
+                "expect_lsa_ppl_enabled": {"type": "boolean", "description": "Optional assertion that LSA Protection (RunAsPPL) is enabled."},
+                "expect_baseline_ok": {"type": "boolean", "description": "Optional assertion that both system DEP and Windows Shell SmartScreen are enabled."},
             },
         },
     ]
@@ -6615,8 +6638,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/read_windows_filesystem_and_codepage_posture/read_windows_graphics_capture_and_dwm_composition/read_windows_tls_and_proxy_posture/read_windows_device_encryption_and_tpm_posture/read_windows_event_log_and_reliability_posture/read_windows_speech_and_dictation_posture/read_windows_network_firewall_and_dns_posture/read_windows_certificate_store_and_trust_posture/read_windows_remote_access_and_smb_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 92 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `read_windows_filesystem_and_codepage_posture`, `read_windows_graphics_capture_and_dwm_composition`, `read_windows_tls_and_proxy_posture`, `read_windows_device_encryption_and_tpm_posture`, `read_windows_event_log_and_reliability_posture`, `read_windows_speech_and_dictation_posture`, `read_windows_network_firewall_and_dns_posture`, `read_windows_certificate_store_and_trust_posture`, `read_windows_remote_access_and_smb_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/read_windows_filesystem_and_codepage_posture/read_windows_graphics_capture_and_dwm_composition/read_windows_tls_and_proxy_posture/read_windows_device_encryption_and_tpm_posture/read_windows_event_log_and_reliability_posture/read_windows_speech_and_dictation_posture/read_windows_network_firewall_and_dns_posture/read_windows_certificate_store_and_trust_posture/read_windows_remote_access_and_smb_posture/read_windows_smartscreen_and_exploit_protection_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 93 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `read_windows_filesystem_and_codepage_posture`, `read_windows_graphics_capture_and_dwm_composition`, `read_windows_tls_and_proxy_posture`, `read_windows_device_encryption_and_tpm_posture`, `read_windows_event_log_and_reliability_posture`, `read_windows_speech_and_dictation_posture`, `read_windows_network_firewall_and_dns_posture`, `read_windows_certificate_store_and_trust_posture`, `read_windows_remote_access_and_smb_posture`, `read_windows_smartscreen_and_exploit_protection_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

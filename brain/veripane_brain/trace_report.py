@@ -96,6 +96,7 @@ _STEP_DURATION_KEYS = (
     "dns_firewall_posture_result",
     "certificate_trust_posture_result",
     "remote_access_smb_posture_result",
+    "smartscreen_exploit_posture_result",
     "form_result",
     "window_list_result",
     "monitors_result",

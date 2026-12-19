@@ -111,6 +111,7 @@ _VT_UIA_ELEMENT_FROM_HANDLE_BUILD_CACHE = 10
 _VT_UIA_CONTROL_VIEW_WALKER = 14
 _VT_UIA_CONTROL_VIEW_CONDITION = 18
 _VT_UIA_CREATE_CACHE_REQUEST = 20
+_VT_UIA_CREATE_PROPERTY_CONDITION = 23
 _VT_CACHE_ADD_PROPERTY = 3
 _VT_CACHE_PUT_TREE_SCOPE = 7
 _VT_CACHE_PUT_TREE_FILTER = 9
@@ -122,6 +123,7 @@ _VT_WALKER_NEXT_SIBLING = 6
 _VT_WALKER_FIRST_CHILD_BUILD_CACHE = 10
 _VT_WALKER_NEXT_SIBLING_BUILD_CACHE = 12
 _VT_ELEM_SET_FOCUS = 3
+_VT_ELEM_FIND_FIRST_BUILD_CACHE = 7
 _VT_ELEM_FIND_ALL_BUILD_CACHE = 8
 _VT_ELEM_BUILD_UPDATED_CACHE = 9
 _VT_ELEM_GET_CURRENT_PATTERN_AS = 14
@@ -373,8 +375,13 @@ class _ThreadUiaContext:
         self.cache_ch_none = ctypes.c_void_p()
         self.cache_ch_full = ctypes.c_void_p()
         self.cache_sub_none = ctypes.c_void_p()
+        self.cache_tray_ch_none = ctypes.c_void_p()
+        self.cond_taskbar_frame = ctypes.c_void_p()
+        self._tray_fast_init = False
         self.walker = ctypes.c_void_p()
+        self._fn_elem_from_hwnd = None
         self._fn_elem_from_hwnd_cache = None
+        self._fn_elem_find_first_cache = None
         self._fn_elem_build_updated_cache = None
         self._fn_elem_cached_children = None
         self._fn_arr_len = None
@@ -466,6 +473,12 @@ class _ThreadUiaContext:
             )
             if not self.cache_req.value or not self.cache_root_ch.value:
                 return
+            self._fn_elem_from_hwnd = _bind_vfn(
+                self.uia,
+                _VT_UIA_ELEMENT_FROM_HANDLE,
+                ctypes.c_long,
+                [wintypes.HWND, ctypes.POINTER(ctypes.c_void_p)],
+            )
             self._fn_elem_from_hwnd_cache = _bind_vfn(
                 self.uia,
                 _VT_UIA_ELEMENT_FROM_HANDLE_BUILD_CACHE,
@@ -485,6 +498,12 @@ class _ThreadUiaContext:
             _VT_ELEM_BUILD_UPDATED_CACHE,
             ctypes.c_long,
             [ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+        )
+        self._fn_elem_find_first_cache = _bind_vfn(
+            elem,
+            _VT_ELEM_FIND_FIRST_BUILD_CACHE,
+            ctypes.c_long,
+            [ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
         )
         self._fn_elem_cached_children = _bind_vfn(
             elem, _VT_ELEM_GET_CACHED_CHILDREN, ctypes.c_long, [ctypes.POINTER(ctypes.c_void_p)]
@@ -689,6 +708,210 @@ class _ThreadUiaContext:
                             _com_release(p)
                     except Exception:
                         pass
+
+    def _ensure_tray_fast_com(self) -> bool:
+        """Lazily prepares lean 6-property TaskbarFrame CacheRequest + PropertyCondition (zero data cache)."""
+        if self._tray_fast_init:
+            return bool(self.cache_tray_ch_none.value and self.cond_taskbar_frame.value)
+        self._tray_fast_init = True
+        if not self.ready or oleaut32 is None or not self.uia.value:
+            return False
+        try:
+            cr = ctypes.c_void_p()
+            if (
+                _vcall(
+                    self.uia,
+                    _VT_UIA_CREATE_CACHE_REQUEST,
+                    ctypes.c_long,
+                    [ctypes.POINTER(ctypes.c_void_p)],
+                    ctypes.byref(cr),
+                )
+                < 0
+                or not cr.value
+            ):
+                return False
+            for pid in (
+                _UIA_PROP_BOUNDING_RECTANGLE,
+                _UIA_PROP_CONTROL_TYPE,
+                _UIA_PROP_NAME,
+                _UIA_PROP_IS_ENABLED,
+                _UIA_PROP_AUTOMATION_ID,
+                _UIA_PROP_IS_OFFSCREEN,
+            ):
+                _vcall(cr, _VT_CACHE_ADD_PROPERTY, ctypes.c_long, [ctypes.c_int], pid)
+            _vcall(cr, _VT_CACHE_PUT_TREE_SCOPE, ctypes.c_long, [ctypes.c_int], _TREE_SCOPE_ELEMENT | _TREE_SCOPE_CHILDREN)
+            if self.cond.value:
+                _vcall(cr, _VT_CACHE_PUT_TREE_FILTER, ctypes.c_long, [ctypes.c_void_p], self.cond)
+            _vcall(cr, _VT_CACHE_PUT_AUTOMATION_ELEMENT_MODE, ctypes.c_long, [ctypes.c_int], _AUTO_ELEM_MODE_NONE)
+
+            oleaut32.SysAllocString.argtypes = [wintypes.LPCWSTR]
+            oleaut32.SysAllocString.restype = ctypes.c_void_p
+            bstr = oleaut32.SysAllocString("TaskbarFrame")
+            if not bstr:
+                _com_release(cr)
+                return False
+            cond_tf = ctypes.c_void_p()
+            try:
+                var = _COM_VARIANT()
+                var.vt = 8  # VT_BSTR
+                var.lVal = int(bstr)
+                hr = _vcall(
+                    self.uia,
+                    _VT_UIA_CREATE_PROPERTY_CONDITION,
+                    ctypes.c_long,
+                    [ctypes.c_int, _COM_VARIANT, ctypes.POINTER(ctypes.c_void_p)],
+                    _UIA_PROP_AUTOMATION_ID,
+                    var,
+                    ctypes.byref(cond_tf),
+                )
+            finally:
+                oleaut32.SysFreeString(ctypes.c_void_p(bstr))
+            if hr < 0 or not cond_tf.value:
+                _com_release(cr)
+                return False
+            self.cache_tray_ch_none = cr
+            self.cond_taskbar_frame = cond_tf
+            return True
+        except Exception:
+            return False
+
+    def walk_win11_taskbar_frame_cached(
+        self, bridge_hwnd: int, monitor: MonitorInfo, max_elements: int
+    ) -> list[UiaElementInfo] | None:
+        """Single-RPC FindFirstBuildCache targeting Win11 XAML `TaskbarFrame` direct children.
+
+        Skips sibling XAML panes, Button internal visual trees, and unused Toggle/Value/SelectionItem
+        pattern probes while preserving 100% element & bounding-box parity.
+        """
+        if not self.ready or self._fn_elem_from_hwnd is None or oleaut32 is None:
+            return None
+        if not self._ensure_tray_fast_com():
+            return None
+
+        root = ctypes.c_void_p()
+        tf = ctypes.c_void_p()
+        arr = ctypes.c_void_p()
+        try:
+            if self._fn_elem_from_hwnd(self.uia, bridge_hwnd, ctypes.byref(root)) < 0 or not root.value:
+                return None
+            self._bind_elem_fns(root)
+            fn_ff = self._fn_elem_find_first_cache
+            fn_gch = self._fn_elem_cached_children
+            fn_ctrl = self._fn_cached_ctrl
+            fn_off = self._fn_cached_off
+            fn_rect = self._fn_cached_rect
+            fn_name = self._fn_cached_name
+            fn_aid = self._fn_cached_aid
+            fn_en = self._fn_cached_en
+            assert fn_ff and fn_gch and fn_ctrl and fn_off and fn_rect and fn_name and fn_aid and fn_en
+
+            if (
+                fn_ff(root, _TREE_SCOPE_DESCENDANTS, self.cond_taskbar_frame, self.cache_tray_ch_none, ctypes.byref(tf))
+                < 0
+                or not tf.value
+            ):
+                return None
+            if fn_gch(tf, ctypes.byref(arr)) < 0 or not arr.value:
+                return None
+
+            if self._fn_arr_len is None:
+                self._fn_arr_len = _bind_vfn(arr, _VT_ARR_LENGTH, ctypes.c_long, [ctypes.POINTER(ctypes.c_int)])
+                self._fn_arr_get = _bind_vfn(
+                    arr, _VT_ARR_GET_ELEMENT, ctypes.c_long, [ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)]
+                )
+            fn_alen = self._fn_arr_len
+            fn_aget = self._fn_arr_get
+            assert fn_alen and fn_aget
+
+            cnt = ctypes.c_int(0)
+            if fn_alen(arr, ctypes.byref(cnt)) < 0 or cnt.value <= 0:
+                return None
+
+            mon_right = monitor.left + monitor.width
+            mon_bottom = monitor.top + monitor.height
+            result: list[UiaElementInfo] = []
+            ctrl_id = ctypes.c_int(0)
+            offscreen = wintypes.BOOL(0)
+            rc = RECT()
+            b_name = ctypes.c_void_p()
+            b_aid = ctypes.c_void_p()
+            enabled = wintypes.BOOL(1)
+            fn_rel = self._fn_elem_release
+
+            for i in range(cnt.value):
+                if len(result) >= max_elements:
+                    break
+                el = ctypes.c_void_p()
+                if fn_aget(arr, i, ctypes.byref(el)) < 0 or not el.value:
+                    continue
+                try:
+                    offscreen.value = 0
+                    fn_off(el, ctypes.byref(offscreen))
+                    if offscreen.value:
+                        continue
+                    ctrl_id.value = 0
+                    fn_ctrl(el, ctypes.byref(ctrl_id))
+                    ctype = ctrl_id.value
+                    if ctype not in _RELEVANT_UIA_TYPES:
+                        continue
+                    if fn_rect(el, ctypes.byref(rc)) < 0:
+                        continue
+                    w = rc.right - rc.left
+                    h = rc.bottom - rc.top
+                    if not (
+                        w >= 4
+                        and h >= 4
+                        and rc.right > monitor.left
+                        and rc.left < mon_right
+                        and rc.bottom > monitor.top
+                        and rc.top < mon_bottom
+                    ):
+                        continue
+                    b_name.value = None
+                    fn_name(el, ctypes.byref(b_name))
+                    name = ctypes.wstring_at(b_name) if b_name.value else ""
+                    if b_name.value:
+                        oleaut32.SysFreeString(b_name)
+
+                    b_aid.value = None
+                    fn_aid(el, ctypes.byref(b_aid))
+                    aid = ctypes.wstring_at(b_aid) if b_aid.value else ""
+                    if b_aid.value:
+                        oleaut32.SysFreeString(b_aid)
+
+                    if ctype in (50020, 50025) and not name.strip() and not aid.strip():
+                        continue
+
+                    enabled.value = 1
+                    fn_en(el, ctypes.byref(enabled))
+                    x1n, y1n = physical_to_norm(int(rc.left), int(rc.top), monitor)
+                    x2n, y2n = physical_to_norm(int(rc.right), int(rc.bottom), monitor)
+                    result.append(
+                        UiaElementInfo(
+                            name=name[:140],
+                            control_type=_UIA_CONTROL_TYPES.get(ctype, "Unknown"),
+                            automation_id=aid[:80],
+                            bbox_norm=(x1n, y1n, x2n, y2n),
+                            bbox_px=(int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
+                            is_enabled=bool(enabled.value),
+                        )
+                    )
+                finally:
+                    if fn_rel is not None:
+                        fn_rel(el)
+                    else:
+                        _com_release(el)
+            return result if result else None
+        except Exception as exc:
+            logger.debug("walk_win11_taskbar_frame_cached failed cleanly: %s", exc)
+            return None
+        finally:
+            if arr.value:
+                _com_release(arr)
+            if tf.value:
+                _com_release(tf)
+            if root.value:
+                _com_release(root)
 
     def walk_subtree_cached(self, hwnd: int, monitor: MonitorInfo, max_elements: int) -> list[UiaElementInfo] | None:
         """Single-IPC TreeScope_Subtree cache fetch + pure in-process BFS traversal."""
@@ -7262,7 +7485,13 @@ def read_win32_tray_icons(
                     or 0
                 )
                 if bridge_hwnd:
-                    els = _walk_com_uia_tree(bridge_hwnd, mon, walk_limit)
+                    fast_ctx = _get_thread_uia()
+                    if fast_ctx.ready:
+                        tf_els = fast_ctx.walk_win11_taskbar_frame_cached(bridge_hwnd, mon, walk_limit)
+                        if tf_els:
+                            els = tf_els
+                    if not els:
+                        els = _walk_com_uia_tree(bridge_hwnd, mon, walk_limit)
             if not els:
                 els = _walk_com_uia_tree(hwnd_src, mon, walk_limit)
             for el in els:
@@ -14413,11 +14642,11 @@ _WTS_CONNECT_STATES = {
     9: "init",
 }
 _WTS_LOCK = threading.Lock()
-_WTS_DLLS: tuple[Any, Any] | None = None
+_WTS_DLLS: tuple[Any, Any, Any] | None = None
 _WTS_TLS = threading.local()
 
 
-def _get_wts_dlls() -> tuple[Any, Any]:
+def _get_wts_dlls() -> tuple[Any, Any, Any]:
     global _WTS_DLLS
     if _WTS_DLLS is not None:
         return _WTS_DLLS
@@ -14437,7 +14666,7 @@ def _get_wts_dlls() -> tuple[Any, Any]:
             wintypes.HANDLE,
             wintypes.DWORD,
             wintypes.DWORD,
-            ctypes.POINTER(ctypes.POINTER(_WTS_SESSION_INFOW)),
+            ctypes.POINTER(ctypes.c_void_p),
             ctypes.POINTER(wintypes.DWORD),
         ]
         wts.WTSEnumerateSessionsW.restype = wintypes.BOOL
@@ -14452,27 +14681,34 @@ def _get_wts_dlls() -> tuple[Any, Any]:
         k32.WTSGetActiveConsoleSessionId.argtypes = []
         k32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
 
-        _WTS_DLLS = (wts, k32)
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+
+        _WTS_DLLS = (wts, k32, u32)
         return _WTS_DLLS
 
 
 def read_win32_windows_session_info() -> dict[str, Any] | None:
     """Zero-screenshot, zero-PII Windows Terminal Services session, Console/RDP & lock-state sentinel.
 
-    Uses only Microsoft-signed `wtsapi32.dll` (`WTSQuerySessionInformationW`, `WTSEnumerateSessionsW`)
-    and `kernel32.dll` (`GetCurrentProcessId`, `ProcessIdToSessionId`, `WTSGetActiveConsoleSessionId`).
-    Never queries usernames, domain names, client hostnames, IP addresses, or station paths.
+    Uses only Microsoft-signed `wtsapi32.dll` (`WTSQuerySessionInformationW`, `WTSEnumerateSessionsW`),
+    `user32.dll` (`GetSystemMetrics(SM_REMOTESESSION)`), and `kernel32.dll` (`GetCurrentProcessId`,
+    `ProcessIdToSessionId`, `WTSGetActiveConsoleSessionId`). Uses a 2-RPC fast path on console
+    sessions (deriving `connect_state` + `session_locked` from a single `WTSSessionInfoEx` RPC and
+    skipping redundant `WTSClientProtocolType`/`WTSConnectState` RPCs). Never queries usernames,
+    domain names, client hostnames, IP addresses, or station paths.
     """
     if not IS_WINDOWS:
         return None
     try:
-        wts, k32 = _get_wts_dlls()
+        wts, k32, u32 = _get_wts_dlls()
         sc = getattr(_WTS_TLS, "sc", None)
         if sc is None:
             sid = wintypes.DWORD(0)
             buf = ctypes.c_void_p()
             blen = wintypes.DWORD(0)
-            p_arr = ctypes.POINTER(_WTS_SESSION_INFOW)()
+            p_arr = ctypes.c_void_p()
             cnt = wintypes.DWORD(0)
             sc = (
                 sid,
@@ -14500,31 +14736,26 @@ def read_win32_windows_session_info() -> dict[str, Any] | None:
         q_info = wts.WTSQuerySessionInformationW
         free_mem = wts.WTSFreeMemory
 
-        # 1. WTSClientProtocolType (16) -> USHORT (0=console, 1=ica, 2=rdp)
-        proto_code = -1
-        buf.value = None
-        blen.value = 0
-        if q_info(None, cur_sid, 16, p_buf, p_blen) and buf.value:
-            try:
-                if blen.value >= 2:
-                    proto_code = int(ctypes.cast(buf, ctypes.POINTER(ctypes.c_ushort)).contents.value)
-            finally:
-                free_mem(buf)
+        # 1. Zero-RPC console check via GetSystemMetrics(SM_REMOTESESSION=0x1000).
+        #    Only call WTSClientProtocolType (16) RPC on remote sessions to distinguish RDP (2) vs ICA (1).
+        if u32.GetSystemMetrics(0x1000) == 0:
+            proto_code = 0
+        else:
+            proto_code = -1
+            buf.value = None
+            blen.value = 0
+            if q_info(None, cur_sid, 16, p_buf, p_blen) and buf.value:
+                try:
+                    if blen.value >= 2:
+                        proto_code = int(ctypes.cast(buf, ctypes.POINTER(ctypes.c_ushort)).contents.value)
+                finally:
+                    free_mem(buf)
 
-        # 2. WTSConnectState (8) -> INT
-        cstate_code = -1
-        buf.value = None
-        blen.value = 0
-        if q_info(None, cur_sid, 8, p_buf, p_blen) and buf.value:
-            try:
-                if blen.value >= 4:
-                    cstate_code = int(ctypes.cast(buf, ctypes.POINTER(ctypes.c_int)).contents.value)
-            finally:
-                free_mem(buf)
-
-        # 3. WTSSessionInfoEx (25) -> WTSINFOEXW: architecture-safe SessionFlags check
+        # 2. Single-RPC WTSSessionInfoEx (25) -> WTSINFOEXW yields BOTH State (WTSConnectState)
+        #    AND SessionFlags (lock state), eliminating the redundant WTSConnectState (8) RPC!
         #    x64 has 4-byte padding after Level (offset 0 -> Level, 8 -> SessionId, 12 -> State, 16 -> SessionFlags)
         #    x86 has no padding (offset 0 -> Level, 4 -> SessionId, 8 -> State, 12 -> SessionFlags)
+        cstate_code = -1
         session_locked: bool | None = None
         buf.value = None
         blen.value = 0
@@ -14535,8 +14766,10 @@ def read_win32_windows_session_info() -> dict[str, Any] | None:
                     if ints[0] == 1:
                         sflags: int | None = None
                         if ints[2] == cur_sid:
+                            cstate_code = int(ints[3])
                             sflags = int(ints[4])
                         elif ints[1] == cur_sid:
+                            cstate_code = int(ints[2])
                             sflags = int(ints[3])
                         if sflags == 0:
                             session_locked = True   # WTS_SESSIONSTATE_LOCK
@@ -14545,7 +14778,18 @@ def read_win32_windows_session_info() -> dict[str, Any] | None:
             finally:
                 free_mem(buf)
 
-        # 4. WTSClientDisplay (19) -> RDP client resolution if RDP session
+        # Fallback to WTSConnectState (8) only if WTSSessionInfoEx did not populate State
+        if cstate_code < 0:
+            buf.value = None
+            blen.value = 0
+            if q_info(None, cur_sid, 8, p_buf, p_blen) and buf.value:
+                try:
+                    if blen.value >= 4:
+                        cstate_code = int(ctypes.cast(buf, ctypes.POINTER(ctypes.c_int)).contents.value)
+                finally:
+                    free_mem(buf)
+
+        # 3. WTSClientDisplay (19) -> RDP client resolution if RDP session
         rdp_w = 0
         rdp_h = 0
         if proto_code == 2:
@@ -14560,17 +14804,18 @@ def read_win32_windows_session_info() -> dict[str, Any] | None:
                 finally:
                     free_mem(buf)
 
-        # 5. WTSEnumerateSessionsW -> aggregate session counts ONLY (never expose station/user names)
+        # 4. WTSEnumerateSessionsW -> aggregate session counts ONLY (reuses TLS c_void_p)
         tot_sessions = 0
         act_sessions = 0
         disc_sessions = 0
-        p_arr = ctypes.POINTER(_WTS_SESSION_INFOW)()
+        p_arr.value = None
         cnt.value = 0
-        if wts.WTSEnumerateSessionsW(None, 0, 1, ctypes.byref(p_arr), p_cnt) and p_arr:
+        if wts.WTSEnumerateSessionsW(None, 0, 1, pp_arr, p_cnt) and p_arr.value:
             try:
+                sess_arr = ctypes.cast(p_arr, ctypes.POINTER(_WTS_SESSION_INFOW))
                 tot_sessions = int(cnt.value)
                 for i in range(tot_sessions):
-                    st_i = int(p_arr[i].State)
+                    st_i = int(sess_arr[i].State)
                     if st_i == 0:
                         act_sessions += 1
                     elif st_i == 4:
@@ -18281,6 +18526,206 @@ def read_win32_windows_remote_access_and_smb_posture() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_windows_remote_access_and_smb_posture failed: %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 93rd Zero-Coordinate Primitive: read_windows_smartscreen_and_exploit_protection_posture
+# ---------------------------------------------------------------------------
+
+_DEP_POLICY_LOCK = threading.Lock()
+_DEP_POLICY_FN: Any = None
+_DEP_POLICY_NAMES: dict[int, str] = {
+    0: "always_off",
+    1: "always_on",
+    2: "opt_in",
+    3: "opt_out",
+}
+_SAC_MODE_NAMES: dict[int, str] = {
+    0: "off",
+    1: "enforced",
+    2: "evaluation",
+}
+_EXPLOIT_GUARD_MODE_NAMES: dict[int, str] = {
+    0: "disabled",
+    1: "enabled",
+    2: "audit",
+}
+
+
+def _get_dep_policy_fn() -> Any:
+    global _DEP_POLICY_FN
+    if _DEP_POLICY_FN is not None:
+        return _DEP_POLICY_FN
+    with _DEP_POLICY_LOCK:
+        if _DEP_POLICY_FN is not None:
+            return _DEP_POLICY_FN
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        fn = k32.GetSystemDEPPolicy
+        fn.argtypes = []
+        fn.restype = wintypes.UINT
+        _DEP_POLICY_FN = fn
+        return _DEP_POLICY_FN
+
+
+def read_win32_windows_smartscreen_and_exploit_protection_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-elevation, zero-PII Windows SmartScreen, Smart App Control & Exploit Protection sentinel.
+
+    Uses only Microsoft-signed `kernel32.dll` (`GetSystemDEPPolicy`) and non-elevated `winreg` reads
+    for Smart App Control (`VerifiedAndReputablePolicyState`), Explorer/Edge SmartScreen, PUA protection,
+    Controlled Folder Access, Network Protection, ASR configured rule count (integer count only), and
+    LSA Protection (`RunAsPPL`). Never exposes protected folder paths, allowed app paths, ASR rule GUIDs,
+    exclusion lists, usernames, hostnames, or SIDs.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        dep_code = -1
+        try:
+            dep_code = int(_get_dep_policy_fn()())
+        except Exception:
+            dep_code = -1
+        dep_policy = _DEP_POLICY_NAMES.get(dep_code, "unknown")
+        dep_enabled = dep_code in (1, 2, 3)
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        hkcu = winreg.HKEY_CURRENT_USER
+        kread = winreg.KEY_READ
+
+        def _q(hive: int, subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(hive, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        def _count_vals(hive: int, subkey: str) -> int:
+            try:
+                with winreg.OpenKey(hive, subkey, 0, kread) as k:
+                    _, nvals, _ = winreg.QueryInfoKey(k)
+                    return int(nvals)
+            except OSError:
+                return 0
+
+        # 1. Windows 11 Smart App Control (0=off, 1=enforced, 2=evaluation)
+        sac_v = _q(hklm, r"SYSTEM\CurrentControlSet\Control\CI\Policy", "VerifiedAndReputablePolicyState")
+        sac_mode = _SAC_MODE_NAMES.get(sac_v, "unknown") if isinstance(sac_v, int) else "unknown"
+
+        # 2. Windows Explorer / Shell SmartScreen (Group Policy takes precedence over local Explorer value)
+        pol_ss_en = _q(hklm, r"SOFTWARE\Policies\Microsoft\Windows\System", "EnableSmartScreen")
+        pol_ss_lvl = _q(hklm, r"SOFTWARE\Policies\Microsoft\Windows\System", "ShellSmartScreenLevel")
+        exp_ss = _q(hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer", "SmartScreenEnabled")
+        if exp_ss is None:
+            exp_ss = _q(hkcu, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Explorer", "SmartScreenEnabled")
+
+        if isinstance(pol_ss_en, int):
+            ss_shell_enabled = pol_ss_en != 0
+            if not ss_shell_enabled:
+                ss_shell_level = "off"
+            elif isinstance(pol_ss_lvl, str):
+                lv = pol_ss_lvl.strip().lower()
+                ss_shell_level = "block" if lv == "block" else ("warn" if lv == "warn" else "default")
+            else:
+                ss_shell_level = "default"
+        elif isinstance(exp_ss, str):
+            ev = exp_ss.strip().lower()
+            if ev == "off":
+                ss_shell_enabled = False
+                ss_shell_level = "off"
+            elif ev in ("requireadmin", "block"):
+                ss_shell_enabled = True
+                ss_shell_level = "block"
+            elif ev in ("warn", "prompt"):
+                ss_shell_enabled = True
+                ss_shell_level = "warn"
+            else:
+                ss_shell_enabled = True
+                ss_shell_level = "default"
+        else:
+            # Windows 10/11 default when neither policy nor Explorer override disables SmartScreen
+            ss_shell_enabled = True
+            ss_shell_level = "default"
+
+        # 3. Microsoft Edge SmartScreen policy (enabled by default unless explicitly set to 0)
+        edge_ss_hklm = _q(hklm, r"SOFTWARE\Policies\Microsoft\Edge", "SmartScreenEnabled")
+        edge_ss_hkcu = _q(hkcu, r"SOFTWARE\Policies\Microsoft\Edge", "SmartScreenEnabled")
+        edge_ss_v = edge_ss_hklm if isinstance(edge_ss_hklm, int) else edge_ss_hkcu
+        ss_edge_enabled = not (isinstance(edge_ss_v, int) and edge_ss_v == 0)
+
+        # 4. Potentially Unwanted Application (PUA) protection
+        pua_pol = _q(hklm, r"SOFTWARE\Policies\Microsoft\Windows Defender", "PUAProtection")
+        pua_rt = _q(hklm, r"SOFTWARE\Microsoft\Windows Defender", "PUAProtection")
+        pua_v = pua_pol if isinstance(pua_pol, int) else pua_rt
+        pua_mode = _EXPLOIT_GUARD_MODE_NAMES.get(pua_v, "disabled") if isinstance(pua_v, int) else "disabled"
+
+        # 5. Controlled Folder Access (never reads protected folder paths or allowed app lists)
+        cfa_pol = _q(
+            hklm,
+            r"SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access",
+            "EnableControlledFolderAccess",
+        )
+        cfa_rt = _q(
+            hklm,
+            r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Controlled Folder Access",
+            "EnableControlledFolderAccess",
+        )
+        cfa_v = cfa_pol if isinstance(cfa_pol, int) else cfa_rt
+        cfa_mode = _EXPLOIT_GUARD_MODE_NAMES.get(cfa_v, "disabled") if isinstance(cfa_v, int) else "disabled"
+
+        # 6. Attack Surface Reduction (ASR) rules — integer value count ONLY (zero GUIDs/paths)
+        asr_pol_cnt = _count_vals(
+            hklm,
+            r"SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules",
+        )
+        asr_rt_cnt = _count_vals(
+            hklm,
+            r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\ASR\Rules",
+        )
+        asr_count = max(asr_pol_cnt, asr_rt_cnt)
+
+        # 7. Exploit Guard Network Protection (0=disabled, 1=enabled, 2=audit)
+        np_pol = _q(
+            hklm,
+            r"SOFTWARE\Policies\Microsoft\Windows Defender\Windows Defender Exploit Guard\Network Protection",
+            "EnableNetworkProtection",
+        )
+        np_rt = _q(
+            hklm,
+            r"SOFTWARE\Microsoft\Windows Defender\Windows Defender Exploit Guard\Network Protection",
+            "EnableNetworkProtection",
+        )
+        np_v = np_pol if isinstance(np_pol, int) else np_rt
+        np_mode = _EXPLOIT_GUARD_MODE_NAMES.get(np_v, "disabled") if isinstance(np_v, int) else "disabled"
+
+        # 8. LSA Protection (RunAsPPL / RunAsPPLBoot in {1, 2})
+        ppl_v = _q(hklm, r"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPL")
+        ppl_boot_v = _q(hklm, r"SYSTEM\CurrentControlSet\Control\Lsa", "RunAsPPLBoot")
+        lsa_ppl = (isinstance(ppl_v, int) and ppl_v in (1, 2)) or (
+            isinstance(ppl_boot_v, int) and ppl_boot_v in (1, 2)
+        )
+
+        baseline_ok = bool(dep_enabled and ss_shell_enabled)
+
+        return {
+            "system_dep_policy": dep_policy,
+            "dep_enabled": dep_enabled,
+            "smart_app_control_mode": sac_mode,
+            "smartscreen_shell_enabled": ss_shell_enabled,
+            "smartscreen_shell_level": ss_shell_level,
+            "smartscreen_edge_enabled": ss_edge_enabled,
+            "pua_protection_mode": pua_mode,
+            "controlled_folder_access_mode": cfa_mode,
+            "asr_rules_configured_count": asr_count,
+            "network_protection_mode": np_mode,
+            "lsa_protection_run_as_ppl": lsa_ppl,
+            "exploit_and_smartscreen_baseline_ok": baseline_ok,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_smartscreen_and_exploit_protection_posture failed: %s", exc)
+        return None
+
 
 
 

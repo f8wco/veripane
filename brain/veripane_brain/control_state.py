@@ -23984,6 +23984,372 @@ async def execute_read_windows_remote_access_and_smb_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 93rd Zero-Coordinate Semantic Primitive: `read_windows_smartscreen_and_exploit_protection_posture`
+# ---------------------------------------------------------------------------
+
+_READ_SMARTSCREEN_EXPLOIT_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_dep_enabled",
+        "expect_smart_app_control_mode",
+        "expect_smartscreen_shell_enabled",
+        "expect_smartscreen_edge_enabled",
+        "expect_controlled_folder_access_enabled",
+        "expect_network_protection_enabled",
+        "expect_lsa_ppl_enabled",
+        "expect_baseline_ok",
+    )
+)
+
+_VALID_SAC_MODES = frozenset(("off", "enforced", "evaluation", "unknown"))
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsSmartScreenAndExploitProtectionPostureSpec:
+    expect_dep_enabled: bool | None = None
+    expect_smart_app_control_mode: str | None = None
+    expect_smartscreen_shell_enabled: bool | None = None
+    expect_smartscreen_edge_enabled: bool | None = None
+    expect_controlled_folder_access_enabled: bool | None = None
+    expect_network_protection_enabled: bool | None = None
+    expect_lsa_ppl_enabled: bool | None = None
+    expect_baseline_ok: bool | None = None
+
+
+_RSE_NEW = object.__new__
+_RSE_S0 = ReadWindowsSmartScreenAndExploitProtectionPostureSpec.expect_dep_enabled.__set__
+_RSE_S1 = ReadWindowsSmartScreenAndExploitProtectionPostureSpec.expect_smart_app_control_mode.__set__
+_RSE_S2 = ReadWindowsSmartScreenAndExploitProtectionPostureSpec.expect_smartscreen_shell_enabled.__set__
+_RSE_S3 = ReadWindowsSmartScreenAndExploitProtectionPostureSpec.expect_smartscreen_edge_enabled.__set__
+_RSE_S4 = ReadWindowsSmartScreenAndExploitProtectionPostureSpec.expect_controlled_folder_access_enabled.__set__
+_RSE_S5 = ReadWindowsSmartScreenAndExploitProtectionPostureSpec.expect_network_protection_enabled.__set__
+_RSE_S6 = ReadWindowsSmartScreenAndExploitProtectionPostureSpec.expect_lsa_ppl_enabled.__set__
+_RSE_S7 = ReadWindowsSmartScreenAndExploitProtectionPostureSpec.expect_baseline_ok.__set__
+
+
+def _new_read_windows_smartscreen_and_exploit_protection_posture_spec(
+    expect_dep_enabled: bool | None = None,
+    expect_smart_app_control_mode: str | None = None,
+    expect_smartscreen_shell_enabled: bool | None = None,
+    expect_smartscreen_edge_enabled: bool | None = None,
+    expect_controlled_folder_access_enabled: bool | None = None,
+    expect_network_protection_enabled: bool | None = None,
+    expect_lsa_ppl_enabled: bool | None = None,
+    expect_baseline_ok: bool | None = None,
+    _new: Any = _RSE_NEW,
+    _cls: Any = ReadWindowsSmartScreenAndExploitProtectionPostureSpec,
+    _s0: Any = _RSE_S0,
+    _s1: Any = _RSE_S1,
+    _s2: Any = _RSE_S2,
+    _s3: Any = _RSE_S3,
+    _s4: Any = _RSE_S4,
+    _s5: Any = _RSE_S5,
+    _s6: Any = _RSE_S6,
+    _s7: Any = _RSE_S7,
+) -> ReadWindowsSmartScreenAndExploitProtectionPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_dep_enabled)
+    _s1(obj, expect_smart_app_control_mode)
+    _s2(obj, expect_smartscreen_shell_enabled)
+    _s3(obj, expect_smartscreen_edge_enabled)
+    _s4(obj, expect_controlled_folder_access_enabled)
+    _s5(obj, expect_network_protection_enabled)
+    _s6(obj, expect_lsa_ppl_enabled)
+    _s7(obj, expect_baseline_ok)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsSmartScreenAndExploitProtectionPostureOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | denied | unavailable | blocked_by_emergency_stop
+    system_dep_policy: str = "unknown"
+    dep_enabled: bool = False
+    smart_app_control_mode: str = "unknown"
+    smartscreen_shell_enabled: bool = False
+    smartscreen_shell_level: str = "unknown"
+    smartscreen_edge_enabled: bool = False
+    pua_protection_mode: str = "disabled"
+    controlled_folder_access_mode: str = "disabled"
+    asr_rules_configured_count: int = 0
+    network_protection_mode: str = "disabled"
+    lsa_protection_run_as_ppl: bool = False
+    exploit_and_smartscreen_baseline_ok: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: int | None = None
+    rule_id: str | None = None
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: UiaTreeSnapshot | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "system_dep_policy": self.system_dep_policy,
+            "dep_enabled": self.dep_enabled,
+            "smart_app_control_mode": self.smart_app_control_mode,
+            "smartscreen_shell_enabled": self.smartscreen_shell_enabled,
+            "smartscreen_shell_level": self.smartscreen_shell_level,
+            "smartscreen_edge_enabled": self.smartscreen_edge_enabled,
+            "pua_protection_mode": self.pua_protection_mode,
+            "controlled_folder_access_mode": self.controlled_folder_access_mode,
+            "asr_rules_configured_count": self.asr_rules_configured_count,
+            "network_protection_mode": self.network_protection_mode,
+            "lsa_protection_run_as_ppl": self.lsa_protection_run_as_ppl,
+            "exploit_and_smartscreen_baseline_ok": self.exploit_and_smartscreen_baseline_ok,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_smartscreen_and_exploit_protection_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsSmartScreenAndExploitProtectionPostureSpec:
+    """Validates a `kind: 'read_windows_smartscreen_and_exploit_protection_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_smartscreen_and_exploit_protection_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_smartscreen_and_exploit_protection_posture"
+        and kind_v.strip().lower() != "read_windows_smartscreen_and_exploit_protection_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_smartscreen_and_exploit_protection_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_smartscreen_and_exploit_protection_posture_spec()
+    if not (raw.keys() <= _READ_SMARTSCREEN_EXPLOIT_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_SMARTSCREEN_EXPLOIT_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_smartscreen_and_exploit_protection_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_dep = raw.get("expect_dep_enabled")
+    if exp_dep is not None and type(exp_dep) is not bool:
+        raise ValueError("read_windows_smartscreen_and_exploit_protection_posture.expect_dep_enabled must be a boolean")
+
+    exp_sac_raw = raw.get("expect_smart_app_control_mode")
+    exp_sac: str | None = None
+    if exp_sac_raw is not None:
+        if type(exp_sac_raw) is not str and not isinstance(exp_sac_raw, str):
+            raise ValueError(
+                "read_windows_smartscreen_and_exploit_protection_posture.expect_smart_app_control_mode must be a string"
+            )
+        exp_sac = exp_sac_raw.strip().lower()
+        if exp_sac not in _VALID_SAC_MODES:
+            raise ValueError(
+                "read_windows_smartscreen_and_exploit_protection_posture.expect_smart_app_control_mode "
+                "must be one of: off, enforced, evaluation, unknown"
+            )
+
+    bool_vals: list[bool | None] = []
+    for fname in (
+        "expect_smartscreen_shell_enabled",
+        "expect_smartscreen_edge_enabled",
+        "expect_controlled_folder_access_enabled",
+        "expect_network_protection_enabled",
+        "expect_lsa_ppl_enabled",
+        "expect_baseline_ok",
+    ):
+        v = raw.get(fname)
+        if v is not None and type(v) is not bool:
+            raise ValueError(f"read_windows_smartscreen_and_exploit_protection_posture.{fname} must be a boolean")
+        bool_vals.append(v)
+
+    return _new_read_windows_smartscreen_and_exploit_protection_posture_spec(exp_dep, exp_sac, *bool_vals)
+
+
+def _default_native_windows_smartscreen_and_exploit_protection_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_smartscreen_and_exploit_protection_posture
+
+        return read_win32_windows_smartscreen_and_exploit_protection_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_smartscreen_and_exploit_protection_posture(
+    spec: ReadWindowsSmartScreenAndExploitProtectionPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_smartscreen_exploit_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsSmartScreenAndExploitProtectionPostureOutcome:
+    """Zero-screenshot, zero-elevation, zero-PII Windows SmartScreen, Smart App Control & Exploit Protection sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsSmartScreenAndExploitProtectionPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_smartscreen_and_exploit_protection_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsSmartScreenAndExploitProtectionPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_smartscreen_and_exploit_protection_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_smartscreen_exploit_fn
+        if native_smartscreen_exploit_fn is not None
+        else _default_native_windows_smartscreen_and_exploit_protection_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsSmartScreenAndExploitProtectionPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="smartscreen_exploit_posture_unavailable",
+            reason=(
+                f"read_windows_smartscreen_and_exploit_protection_posture: Windows SmartScreen/Exploit posture "
+                f"unavailable ({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    dep_pol = str(raw.get("system_dep_policy") or "unknown").strip().lower()
+    dep_en = bool(raw.get("dep_enabled", dep_pol in ("always_on", "opt_in", "opt_out")))
+    sac_mode = str(raw.get("smart_app_control_mode") or "unknown").strip().lower()
+    ss_shell_en = bool(raw.get("smartscreen_shell_enabled", False))
+    ss_shell_lvl = str(raw.get("smartscreen_shell_level") or "unknown").strip().lower()
+    ss_edge_en = bool(raw.get("smartscreen_edge_enabled", False))
+    pua_mode = str(raw.get("pua_protection_mode") or "disabled").strip().lower()
+    cfa_mode = str(raw.get("controlled_folder_access_mode") or "disabled").strip().lower()
+    asr_cnt = max(0, int(raw.get("asr_rules_configured_count") or 0))
+    np_mode = str(raw.get("network_protection_mode") or "disabled").strip().lower()
+    lsa_ppl = bool(raw.get("lsa_protection_run_as_ppl", False))
+    baseline_ok = bool(raw.get("exploit_and_smartscreen_baseline_ok", dep_en and ss_shell_en))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "system_dep_policy": dep_pol,
+        "dep_enabled": dep_en,
+        "smart_app_control_mode": sac_mode,
+        "smartscreen_shell_enabled": ss_shell_en,
+        "smartscreen_shell_level": ss_shell_lvl,
+        "smartscreen_edge_enabled": ss_edge_en,
+        "pua_protection_mode": pua_mode,
+        "controlled_folder_access_mode": cfa_mode,
+        "asr_rules_configured_count": asr_cnt,
+        "network_protection_mode": np_mode,
+        "lsa_protection_run_as_ppl": lsa_ppl,
+        "exploit_and_smartscreen_baseline_ok": baseline_ok,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_smart_app_control_mode is not None and sac_mode != spec.expect_smart_app_control_mode:
+        return ReadWindowsSmartScreenAndExploitProtectionPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="smart_app_control_mode_mismatch",
+            reason=(
+                f"read_windows_smartscreen_and_exploit_protection_posture expected "
+                f"smart_app_control_mode={spec.expect_smart_app_control_mode!r}, got {sac_mode!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_dep_enabled, dep_en, "dep_enabled", "dep_disabled_unexpected"),
+        (
+            spec.expect_smartscreen_shell_enabled,
+            ss_shell_en,
+            "smartscreen_shell_enabled",
+            "smartscreen_shell_mismatch",
+        ),
+        (
+            spec.expect_smartscreen_edge_enabled,
+            ss_edge_en,
+            "smartscreen_edge_enabled",
+            "smartscreen_edge_mismatch",
+        ),
+        (
+            spec.expect_controlled_folder_access_enabled,
+            cfa_mode == "enabled",
+            "controlled_folder_access_enabled",
+            "controlled_folder_access_mismatch",
+        ),
+        (
+            spec.expect_network_protection_enabled,
+            np_mode == "enabled",
+            "network_protection_enabled",
+            "network_protection_mismatch",
+        ),
+        (spec.expect_lsa_ppl_enabled, lsa_ppl, "lsa_protection_run_as_ppl", "lsa_ppl_mismatch"),
+        (
+            spec.expect_baseline_ok,
+            baseline_ok,
+            "exploit_and_smartscreen_baseline_ok",
+            "smartscreen_exploit_baseline_failed",
+        ),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsSmartScreenAndExploitProtectionPostureOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=(
+                    f"read_windows_smartscreen_and_exploit_protection_posture expected {fname}={exp_v}, "
+                    f"got {got_v} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadWindowsSmartScreenAndExploitProtectionPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_smartscreen_and_exploit_protection_posture: dep={dep_pol}, sac={sac_mode}, "
+            f"shell_ss={ss_shell_en}({ss_shell_lvl}), pua={pua_mode}, cfa={cfa_mode}, "
+            f"asr_rules={asr_cnt}, net_prot={np_mode}, lsa_ppl={lsa_ppl} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+
 
 
 
