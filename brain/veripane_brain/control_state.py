@@ -12224,3 +12224,255 @@ async def execute_read_default_apps(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 67th Zero-Coordinate Semantic Primitive: `kind: "read_media_and_camera_privacy"`
+# ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReadMediaAndCameraPrivacySpec:
+    """Zero-screenshot, zero-PII Windows camera/mic/location privacy & live active-use sentinel."""
+
+    expect_webcam_in_use: bool | None = None
+    expect_microphone_in_use: bool | None = None
+    expect_in_active_call_or_recording: bool | None = None
+    expect_webcam_allowed: bool | None = None
+    expect_microphone_allowed: bool | None = None
+    expect_location_allowed: bool | None = None
+
+
+@dataclass
+class ReadMediaAndCameraPrivacyOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    webcam_policy: str = "unknown"
+    webcam_allowed: bool = False
+    webcam_in_use: bool = False
+    webcam_active_count: int = 0
+    microphone_policy: str = "unknown"
+    microphone_allowed: bool = False
+    microphone_in_use: bool = False
+    microphone_active_count: int = 0
+    location_policy: str = "unknown"
+    location_allowed: bool = False
+    location_in_use: bool = False
+    location_active_count: int = 0
+    in_active_call_or_recording: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "webcam_policy": self.webcam_policy,
+            "webcam_allowed": self.webcam_allowed,
+            "webcam_in_use": self.webcam_in_use,
+            "webcam_active_count": self.webcam_active_count,
+            "microphone_policy": self.microphone_policy,
+            "microphone_allowed": self.microphone_allowed,
+            "microphone_in_use": self.microphone_in_use,
+            "microphone_active_count": self.microphone_active_count,
+            "location_policy": self.location_policy,
+            "location_allowed": self.location_allowed,
+            "location_in_use": self.location_in_use,
+            "location_active_count": self.location_active_count,
+            "in_active_call_or_recording": self.in_active_call_or_recording,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_MEDIA_PRIVACY_ALLOWED = frozenset(
+    {
+        "kind",
+        "expect_webcam_in_use",
+        "expect_microphone_in_use",
+        "expect_in_active_call_or_recording",
+        "expect_webcam_allowed",
+        "expect_microphone_allowed",
+        "expect_location_allowed",
+    }
+)
+
+
+def parse_read_media_and_camera_privacy_spec(
+    raw: dict[str, Any], *, index: int = 0
+) -> ReadMediaAndCameraPrivacySpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if raw.get("kind") != "read_media_and_camera_privacy":
+        raise ValueError(
+            f"Validation failed at '{prefix}.kind': expected 'read_media_and_camera_privacy'"
+        )
+    extra = sorted(set(raw.keys()) - _READ_MEDIA_PRIVACY_ALLOWED)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    opt_bools: dict[str, bool | None] = {}
+    for bk in (
+        "expect_webcam_in_use",
+        "expect_microphone_in_use",
+        "expect_in_active_call_or_recording",
+        "expect_webcam_allowed",
+        "expect_microphone_allowed",
+        "expect_location_allowed",
+    ):
+        bv = raw.get(bk)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
+        opt_bools[bk] = bv
+
+    return ReadMediaAndCameraPrivacySpec(
+        expect_webcam_in_use=opt_bools["expect_webcam_in_use"],
+        expect_microphone_in_use=opt_bools["expect_microphone_in_use"],
+        expect_in_active_call_or_recording=opt_bools["expect_in_active_call_or_recording"],
+        expect_webcam_allowed=opt_bools["expect_webcam_allowed"],
+        expect_microphone_allowed=opt_bools["expect_microphone_allowed"],
+        expect_location_allowed=opt_bools["expect_location_allowed"],
+    )
+
+
+def _default_native_media_and_camera_privacy() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_media_and_camera_privacy
+
+        return read_win32_media_and_camera_privacy()
+    except Exception:
+        return None
+
+
+async def execute_read_media_and_camera_privacy(
+    spec: ReadMediaAndCameraPrivacySpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_privacy_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadMediaAndCameraPrivacyOutcome:
+    """Zero-screenshot, zero-PII Windows camera/mic/location privacy & live active-use sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadMediaAndCameraPrivacyOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_media_and_camera_privacy: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadMediaAndCameraPrivacyOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_media_and_camera_privacy blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_privacy_fn if native_privacy_fn is not None else _default_native_media_and_camera_privacy
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadMediaAndCameraPrivacyOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="media_camera_privacy_unavailable",
+            reason=f"read_media_and_camera_privacy: Windows ConsentStore unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    cam_pol = str(raw.get("webcam_policy") or "unknown")
+    cam_ok = bool(raw.get("webcam_allowed", False))
+    cam_use = bool(raw.get("webcam_in_use", False))
+    cam_cnt = max(0, int(raw.get("webcam_active_count") or 0))
+    mic_pol = str(raw.get("microphone_policy") or "unknown")
+    mic_ok = bool(raw.get("microphone_allowed", False))
+    mic_use = bool(raw.get("microphone_in_use", False))
+    mic_cnt = max(0, int(raw.get("microphone_active_count") or 0))
+    loc_pol = str(raw.get("location_policy") or "unknown")
+    loc_ok = bool(raw.get("location_allowed", False))
+    loc_use = bool(raw.get("location_in_use", False))
+    loc_cnt = max(0, int(raw.get("location_active_count") or 0))
+    in_call = bool(raw.get("in_active_call_or_recording", cam_use or mic_use))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "webcam_policy": cam_pol,
+        "webcam_allowed": cam_ok,
+        "webcam_in_use": cam_use,
+        "webcam_active_count": cam_cnt,
+        "microphone_policy": mic_pol,
+        "microphone_allowed": mic_ok,
+        "microphone_in_use": mic_use,
+        "microphone_active_count": mic_cnt,
+        "location_policy": loc_pol,
+        "location_allowed": loc_ok,
+        "location_in_use": loc_use,
+        "location_active_count": loc_cnt,
+        "in_active_call_or_recording": in_call,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_webcam_in_use, cam_use, "webcam_in_use", "webcam_in_use_mismatch"),
+        (spec.expect_microphone_in_use, mic_use, "microphone_in_use", "microphone_in_use_mismatch"),
+        (spec.expect_in_active_call_or_recording, in_call, "in_active_call_or_recording", "active_call_or_recording_mismatch"),
+        (spec.expect_webcam_allowed, cam_ok, "webcam_allowed", "webcam_policy_mismatch"),
+        (spec.expect_microphone_allowed, mic_ok, "microphone_allowed", "microphone_policy_mismatch"),
+        (spec.expect_location_allowed, loc_ok, "location_allowed", "location_policy_mismatch"),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadMediaAndCameraPrivacyOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=f"read_media_and_camera_privacy expected {fname}={exp_v}, got {got_v} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    return ReadMediaAndCameraPrivacyOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_media_and_camera_privacy: webcam={cam_pol}(in_use={cam_use}), "
+            f"mic={mic_pol}(in_use={mic_use}), location={loc_pol}(in_use={loc_use}), "
+            f"in_call_or_rec={in_call} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

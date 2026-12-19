@@ -70,6 +70,7 @@ _STEP_DURATION_KEYS = (
     "windows_services_result",
     "os_hardware_profile_result",
     "default_apps_result",
+    "media_camera_privacy_result",
     "form_result",
     "window_list_result",
     "monitors_result",

@@ -5540,34 +5540,22 @@ def _clean_menu_label_and_shortcut(raw_text: str, accel: str = "") -> tuple[str,
     return (txt, shortcut)
 
 
-def read_win32_active_menu(
-    monitor: MonitorInfo | None = None,
-    *,
-    fg_hwnd: int = 0,
-    include_separators: bool = False,
-    max_items: int = 80,
-) -> dict[str, Any] | None:
-    """Dual-engine active popup/context menu reader (zero screenshots, zero cursor movement, zero dismissal).
+_MENU_U32_LOCK = threading.Lock()
+_MENU_U32: Any = None
+_MENU_TLS = threading.local()
+if IS_WINDOWS:
+    _MENU_ENUM_PROC_T = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+else:
+    _MENU_ENUM_PROC_T = None
 
-    1. Classic Win32 `#32768` menus: retrieves live `HMENU` via `MN_GETHMENU (0x01E1)` +
-       `GetMenuItemInfoW` + `GetMenuItemRect` to report exact labels, shortcuts, enabled/disabled,
-       checked, separator, submenu flags, and bounding boxes.
-    2. Modern WinUI 3 / XAML / WinForms `ContextMenuStrip` / Chromium menus: inspects visible popup
-       windows and COM UIA `Menu (50009)` / `MenuItem (50011)` with `TogglePattern`,
-       `ExpandCollapsePattern`, and `AcceleratorKey` properties.
-    """
-    if not IS_WINDOWS or user32 is None:
-        return None
-    try:
-        if monitor is None:
-            from veripane_core_py.dpi import query_monitors
 
-            mons = query_monitors()
-            if not mons:
-                return None
-            monitor = mons[0]
-
-        cap = max(1, min(200, int(max_items)))
+def _get_menu_u32() -> Any:
+    global _MENU_U32
+    if _MENU_U32 is not None:
+        return _MENU_U32
+    with _MENU_U32_LOCK:
+        if _MENU_U32 is not None:
+            return _MENU_U32
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         u32.IsWindowVisible.argtypes = [wintypes.HWND]
         u32.IsWindowVisible.restype = wintypes.BOOL
@@ -5597,11 +5585,49 @@ def read_win32_active_menu(
         u32.GetMenuItemInfoW.restype = wintypes.BOOL
         u32.GetMenuItemRect.argtypes = [wintypes.HWND, wintypes.HMENU, wintypes.UINT, ctypes.POINTER(RECT)]
         u32.GetMenuItemRect.restype = wintypes.BOOL
+        _MENU_U32 = u32
+        return u32
+
+
+def read_win32_active_menu(
+    monitor: MonitorInfo | None = None,
+    *,
+    fg_hwnd: int = 0,
+    include_separators: bool = False,
+    max_items: int = 80,
+) -> dict[str, Any] | None:
+    """Dual-engine active popup/context menu reader (zero screenshots, zero cursor movement, zero dismissal).
+
+    Uses pre-bound `user32.dll` and TLS scratch buffers across both classic Win32 `#32768` menus
+    and modern WinUI 3 / XAML / WinForms / Chromium popup menus.
+    """
+    if not IS_WINDOWS or user32 is None or _MENU_ENUM_PROC_T is None:
+        return None
+    try:
+        if monitor is None:
+            from veripane_core_py.dpi import query_monitors
+
+            mons = query_monitors()
+            if not mons:
+                return None
+            monitor = mons[0]
+
+        cap = max(1, min(200, int(max_items)))
+        u32 = _get_menu_u32()
+        st = getattr(_MENU_TLS, "buf", None)
+        if st is None:
+            cbuf = ctypes.create_unicode_buffer(128)
+            rc = RECT()
+            p_dw = wintypes.DWORD(0)
+            wpid = wintypes.DWORD(0)
+            st = (cbuf, rc, ctypes.byref(rc), p_dw, ctypes.byref(p_dw), wpid, ctypes.byref(wpid))
+            _MENU_TLS.buf = st
+        cbuf, rc, p_rc, p_dw, p_pdw, wpid, p_wpid = st
 
         fg_pid = 0
         if fg_hwnd:
-            p_dw = wintypes.DWORD(0)
-            u32.GetWindowThreadProcessId(wintypes.HWND(int(fg_hwnd)), ctypes.byref(p_dw))
+            p_dw.value = 0
+            u32.GetWindowThreadProcessId(wintypes.HWND(int(fg_hwnd)), p_pdw)
             fg_pid = int(p_dw.value)
 
         GW_OWNER = 4
@@ -5609,9 +5635,14 @@ def read_win32_active_menu(
         WS_POPUP = 0x80000000
         classic_hwnds: list[int] = []
         popup_hwnds: list[tuple[int, str, list[int]]] = []
-        cbuf = ctypes.create_unicode_buffer(128)
-        rc = RECT()
-        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
+        is_vis = u32.IsWindowVisible
+        get_cls = u32.GetClassNameW
+        get_rc = u32.GetWindowRect
+        get_win = u32.GetWindow
+        get_pid = u32.GetWindowThreadProcessId
+        get_wl = u32.GetWindowLongW
+        popup_classes = _POPUP_MENU_CLASSES
+        fg_h_i = int(fg_hwnd) if fg_hwnd else 0
 
         def _rect_to_norm(r: RECT) -> list[int]:
             x1n, y1n = physical_to_norm(int(r.left), int(r.top), monitor)
@@ -5619,40 +5650,40 @@ def read_win32_active_menu(
             return [x1n, y1n, x2n, y2n]
 
         def _enum_cb(hwnd: int, _lparam: int) -> bool:
-            if not u32.IsWindowVisible(hwnd):
+            if not is_vis(hwnd):
                 return True
-            ln = u32.GetClassNameW(hwnd, cbuf, 128)
+            ln = get_cls(hwnd, cbuf, 128)
             cls_raw = cbuf.value[:ln] if ln > 0 else ""
             cls = cls_raw.lower()
             if cls == "tooltips_class32":
                 return True
             if cls == "#32768":
                 classic_hwnds.append(int(hwnd))
-                if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                if get_rc(hwnd, p_rc):
                     popup_hwnds.append((int(hwnd), cls_raw, _rect_to_norm(rc)))
                 return True
-            is_popup_cls = cls in _POPUP_MENU_CLASSES or ("popup" in cls and "host" in cls)
+            is_popup_cls = cls in popup_classes or ("popup" in cls and "host" in cls)
             is_owned_popup = False
-            if not is_popup_cls and fg_hwnd:
-                owner = int(u32.GetWindow(hwnd, GW_OWNER) or 0)
-                same_owner = owner == int(fg_hwnd)
+            if not is_popup_cls and fg_h_i:
+                owner = int(get_win(hwnd, GW_OWNER) or 0)
+                same_owner = owner == fg_h_i
                 if not same_owner and fg_pid and cls.startswith("windowsforms10.window"):
-                    wpid = wintypes.DWORD(0)
-                    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(wpid))
-                    style = int(u32.GetWindowLongW(hwnd, GWL_STYLE)) & 0xFFFFFFFF
-                    if int(wpid.value) == fg_pid and int(hwnd) != int(fg_hwnd) and (style & WS_POPUP):
+                    wpid.value = 0
+                    get_pid(hwnd, p_wpid)
+                    style = int(get_wl(hwnd, GWL_STYLE)) & 0xFFFFFFFF
+                    if int(wpid.value) == fg_pid and int(hwnd) != fg_h_i and (style & WS_POPUP):
                         same_owner = True
-                if same_owner and u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                if same_owner and get_rc(hwnd, p_rc):
                     w = int(rc.right - rc.left)
                     h = int(rc.bottom - rc.top)
                     if 40 <= w <= 800 and 18 <= h <= 1100:
                         is_owned_popup = True
             if is_popup_cls or is_owned_popup:
-                if u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+                if get_rc(hwnd, p_rc):
                     popup_hwnds.append((int(hwnd), cls_raw, _rect_to_norm(rc)))
             return True
 
-        u32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+        u32.EnumWindows(_MENU_ENUM_PROC_T(_enum_cb), 0)
 
         items: list[dict[str, Any]] = []
         source_used = "none"
@@ -9716,6 +9747,9 @@ def is_window_alive(hwnd: int) -> bool:
     return bool(user32.IsWindow(hwnd))
 
 
+_FIND_WIN_TLS = threading.local()
+
+
 def find_visible_windows(
     *, title_substr: str = "", process_name: str = "", pid: int | None = None
 ) -> list[int]:
@@ -9725,45 +9759,65 @@ def find_visible_windows(
     want_proc = process_name.lower() if process_name else ""
     want_title = title_substr.lower() if title_substr else ""
     pid_cache: dict[int, str] = {}
-    rc = RECT()
-    pid_out = wintypes.DWORD(0)
+    st = getattr(_FIND_WIN_TLS, "buf", None)
+    if st is None:
+        rc = RECT()
+        pid_out = wintypes.DWORD(0)
+        pbuf = ctypes.create_unicode_buffer(512)
+        psz = wintypes.DWORD(512)
+        tbuf = ctypes.create_unicode_buffer(256)
+        st = (rc, ctypes.byref(rc), pid_out, ctypes.byref(pid_out), pbuf, psz, ctypes.byref(psz), tbuf)
+        _FIND_WIN_TLS.buf = st
+    rc, p_rc, pid_out, p_pid, pbuf, psz, p_psz, tbuf = st
+
+    is_vis = user32.IsWindowVisible
+    get_rc = user32.GetWindowRect
+    get_txt = user32.GetWindowTextW
+    get_tid = user32.GetWindowThreadProcessId
+    k32 = kernel32
+    open_p = k32.OpenProcess if k32 is not None else None
+    qry_p = k32.QueryFullProcessImageNameW if k32 is not None else None
+    cls_h = k32.CloseHandle if k32 is not None else None
 
     def _query_proc(pid_val: int) -> str:
         cached = pid_cache.get(pid_val)
         if cached is not None:
             return cached
         pname = ""
-        if pid_val and kernel32 is not None:
-            handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_val)
+        if pid_val and open_p is not None and qry_p is not None and cls_h is not None:
+            handle = open_p(PROCESS_QUERY_LIMITED_INFORMATION, False, pid_val)
             if handle:
                 try:
-                    buf = ctypes.create_unicode_buffer(512)
-                    size = wintypes.DWORD(512)
-                    if kernel32.QueryFullProcessImageNameW(handle, 0, buf, ctypes.byref(size)):
-                        full = buf.value[: size.value]
+                    psz.value = 512
+                    if qry_p(handle, 0, pbuf, p_psz):
+                        full = pbuf.value[: psz.value]
                         pname = full.replace("/", "\\").rsplit("\\", 1)[-1].lower()
                 finally:
-                    kernel32.CloseHandle(handle)
+                    cls_h(handle)
         pid_cache[pid_val] = pname
         return pname
 
     @WNDENUMPROC
     def _cb(hwnd, _lp):
-        if not user32.IsWindowVisible(hwnd):
+        if not is_vis(hwnd):
             return True
-        # Fast-reject tiny/zero-area windows BEFORE calling OpenProcess or GetWindowTextW!
-        if not user32.GetWindowRect(hwnd, ctypes.byref(rc)):
+        if not get_rc(hwnd, p_rc):
             return True
         if (rc.right - rc.left) < 80 or (rc.bottom - rc.top) < 60:
             return True
         if want_title:
-            if user32.GetWindowTextLengthW(hwnd) <= 0:
+            copied = get_txt(hwnd, tbuf, 256)
+            if copied <= 0:
                 return True
-            if want_title not in _get_window_text(int(hwnd)).lower():
+            if copied < 255:
+                title = tbuf.value
+            else:
+                title = _get_window_text(int(hwnd))
+            if want_title not in title.lower():
                 return True
         if pid is not None or want_proc:
             pid_out.value = 0
-            user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid_out))
+            get_tid(hwnd, p_pid)
             pid_i = int(pid_out.value)
             if pid is not None and pid_i != pid:
                 return True
@@ -13177,4 +13231,105 @@ def read_win32_default_apps(*, targets: tuple[str, ...] | None = None) -> dict[s
         }
     except Exception as exc:
         logger.debug("read_win32_default_apps failed: %s", exc)
+        return None
+
+
+_CONSENT_STORE_BASE = r"SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore"
+
+
+def _scan_consent_capability(cap_name: str) -> tuple[str, bool, int]:
+    """Scans HKCU & HKLM CapabilityAccessManager\\ConsentStore\\<cap_name> without exposing any app names/paths.
+
+    Returns `(policy_str, is_allowed, active_consumer_count)`.
+    Never activates or opens any camera, microphone, or location sensor!
+    """
+    import winreg
+
+    policy_raw = ""
+    active_cnt = 0
+    sub_path = _CONSENT_STORE_BASE + "\\" + cap_name
+
+    def _check_app_key(parent_key: Any, sub_name: str) -> int:
+        try:
+            with winreg.OpenKey(parent_key, sub_name) as ak:
+                st = int(winreg.QueryValueEx(ak, "LastUsedTimeStart")[0])
+                sp = int(winreg.QueryValueEx(ak, "LastUsedTimeStop")[0])
+                return 1 if (st > 0 and sp == 0) else 0
+        except OSError:
+            return 0
+
+    for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+        try:
+            with winreg.OpenKey(hive, sub_path) as k:
+                if not policy_raw:
+                    try:
+                        val = str(winreg.QueryValueEx(k, "Value")[0]).strip()
+                        if val:
+                            policy_raw = val
+                    except OSError:
+                        pass
+                n_sub = winreg.QueryInfoKey(k)[0]
+                for i in range(n_sub):
+                    sub = winreg.EnumKey(k, i)
+                    if sub.lower() == "nonpackaged":
+                        try:
+                            with winreg.OpenKey(k, sub) as nk:
+                                n_np = winreg.QueryInfoKey(nk)[0]
+                                for j in range(n_np):
+                                    sub2 = winreg.EnumKey(nk, j)
+                                    active_cnt += _check_app_key(nk, sub2)
+                        except OSError:
+                            pass
+                    else:
+                        active_cnt += _check_app_key(k, sub)
+        except OSError:
+            continue
+
+    low = policy_raw.lower()
+    if low == "allow":
+        policy = "allow"
+        allowed = True
+    elif low == "deny":
+        policy = "deny"
+        allowed = False
+    else:
+        policy = "unknown"
+        allowed = False
+    return (policy, allowed, active_cnt)
+
+
+def read_win32_media_and_camera_privacy() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-hardware-activation, zero-PII Windows camera/mic/location privacy & live-use sentinel.
+
+    Reads only `CapabilityAccessManager\\ConsentStore\\{webcam,microphone,location}` via Python
+    stdlib `winreg`. Never activates camera/microphone drivers (camera LED stays off) and never
+    exposes any consumer application names, paths, or historical usage timestamps.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        cam_pol, cam_ok, cam_act = _scan_consent_capability("webcam")
+        mic_pol, mic_ok, mic_act = _scan_consent_capability("microphone")
+        loc_pol, loc_ok, loc_act = _scan_consent_capability("location")
+
+        cam_in_use = cam_act > 0
+        mic_in_use = mic_act > 0
+        loc_in_use = loc_act > 0
+        return {
+            "webcam_policy": cam_pol,
+            "webcam_allowed": cam_ok,
+            "webcam_in_use": cam_in_use,
+            "webcam_active_count": cam_act,
+            "microphone_policy": mic_pol,
+            "microphone_allowed": mic_ok,
+            "microphone_in_use": mic_in_use,
+            "microphone_active_count": mic_act,
+            "location_policy": loc_pol,
+            "location_allowed": loc_ok,
+            "location_in_use": loc_in_use,
+            "location_active_count": loc_act,
+            "in_active_call_or_recording": bool(cam_in_use or mic_in_use),
+        }
+    except Exception as exc:
+        logger.debug("read_win32_media_and_camera_privacy failed: %s", exc)
         return None
