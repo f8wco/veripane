@@ -16942,3 +16942,351 @@ async def execute_read_display_dpi_and_scaling_profile(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 79th Zero-Coordinate Semantic Primitive: `read_scheduled_maintenance_and_update_state`
+# ---------------------------------------------------------------------------
+
+_READ_MAINT_UPDATE_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_reboot_pending",
+        "expect_in_active_hours",
+        "expect_updates_paused",
+        "expect_safe_from_imminent_update_reboot",
+        "expect_auto_reboot_blocked",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadScheduledMaintenanceAndUpdateStateSpec:
+    expect_reboot_pending: bool | None = None
+    expect_in_active_hours: bool | None = None
+    expect_updates_paused: bool | None = None
+    expect_safe_from_imminent_update_reboot: bool | None = None
+    expect_auto_reboot_blocked: bool | None = None
+
+
+_RSMU_NEW = object.__new__
+_RSMU_S0 = ReadScheduledMaintenanceAndUpdateStateSpec.expect_reboot_pending.__set__
+_RSMU_S1 = ReadScheduledMaintenanceAndUpdateStateSpec.expect_in_active_hours.__set__
+_RSMU_S2 = ReadScheduledMaintenanceAndUpdateStateSpec.expect_updates_paused.__set__
+_RSMU_S3 = ReadScheduledMaintenanceAndUpdateStateSpec.expect_safe_from_imminent_update_reboot.__set__
+_RSMU_S4 = ReadScheduledMaintenanceAndUpdateStateSpec.expect_auto_reboot_blocked.__set__
+
+
+def _new_read_scheduled_maintenance_and_update_state_spec(
+    expect_reboot_pending: bool | None,
+    expect_in_active_hours: bool | None,
+    expect_updates_paused: bool | None,
+    expect_safe_from_imminent_update_reboot: bool | None,
+    expect_auto_reboot_blocked: bool | None,
+    _new: Any = _RSMU_NEW,
+    _cls: Any = ReadScheduledMaintenanceAndUpdateStateSpec,
+    _s0: Any = _RSMU_S0,
+    _s1: Any = _RSMU_S1,
+    _s2: Any = _RSMU_S2,
+    _s3: Any = _RSMU_S3,
+    _s4: Any = _RSMU_S4,
+) -> ReadScheduledMaintenanceAndUpdateStateSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_reboot_pending)
+    _s1(obj, expect_in_active_hours)
+    _s2(obj, expect_updates_paused)
+    _s3(obj, expect_safe_from_imminent_update_reboot)
+    _s4(obj, expect_auto_reboot_blocked)
+    return obj
+
+
+@dataclass
+class ReadScheduledMaintenanceAndUpdateStateOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    active_hours_start_hour: int = 8
+    active_hours_end_hour: int = 17
+    smart_active_hours_enabled: bool = False
+    current_local_hour: int = 0
+    in_active_hours: bool = False
+    hours_until_active_hours_end: int = 0
+    updates_paused: bool = False
+    reboot_pending: bool = False
+    windows_update_reboot_required: bool = False
+    cbs_reboot_pending: bool = False
+    cbs_reboot_in_progress: bool = False
+    cbs_packages_pending: bool = False
+    pending_file_rename_ops_present: bool = False
+    auto_reboot_blocked_when_logged_on: bool = False
+    au_policy_mode: str = "default"
+    safe_from_imminent_update_reboot: bool = True
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "active_hours_start_hour": self.active_hours_start_hour,
+            "active_hours_end_hour": self.active_hours_end_hour,
+            "smart_active_hours_enabled": self.smart_active_hours_enabled,
+            "current_local_hour": self.current_local_hour,
+            "in_active_hours": self.in_active_hours,
+            "hours_until_active_hours_end": self.hours_until_active_hours_end,
+            "updates_paused": self.updates_paused,
+            "reboot_pending": self.reboot_pending,
+            "windows_update_reboot_required": self.windows_update_reboot_required,
+            "cbs_reboot_pending": self.cbs_reboot_pending,
+            "cbs_reboot_in_progress": self.cbs_reboot_in_progress,
+            "cbs_packages_pending": self.cbs_packages_pending,
+            "pending_file_rename_ops_present": self.pending_file_rename_ops_present,
+            "auto_reboot_blocked_when_logged_on": self.auto_reboot_blocked_when_logged_on,
+            "au_policy_mode": self.au_policy_mode,
+            "safe_from_imminent_update_reboot": self.safe_from_imminent_update_reboot,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_scheduled_maintenance_and_update_state_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadScheduledMaintenanceAndUpdateStateSpec:
+    """Validates a `kind: 'read_scheduled_maintenance_and_update_state'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_scheduled_maintenance_and_update_state action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_scheduled_maintenance_and_update_state"
+        and kind_v.strip().lower() != "read_scheduled_maintenance_and_update_state"
+    ):
+        raise ValueError("action kind must be 'read_scheduled_maintenance_and_update_state'")
+    if not (raw.keys() <= _READ_MAINT_UPDATE_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_MAINT_UPDATE_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_scheduled_maintenance_and_update_state has unsupported fields: {', '.join(unknown)}"
+        )
+
+    if len(raw) == 1:
+        return _new_read_scheduled_maintenance_and_update_state_spec(None, None, None, None, None)
+
+    exp_reb: bool | None = None
+    if "expect_reboot_pending" in raw:
+        exp_reb = raw["expect_reboot_pending"]
+        if exp_reb is not None and type(exp_reb) is not bool:
+            raise ValueError("read_scheduled_maintenance_and_update_state.expect_reboot_pending must be a boolean")
+
+    exp_ah: bool | None = None
+    if "expect_in_active_hours" in raw:
+        exp_ah = raw["expect_in_active_hours"]
+        if exp_ah is not None and type(exp_ah) is not bool:
+            raise ValueError("read_scheduled_maintenance_and_update_state.expect_in_active_hours must be a boolean")
+
+    exp_pau: bool | None = None
+    if "expect_updates_paused" in raw:
+        exp_pau = raw["expect_updates_paused"]
+        if exp_pau is not None and type(exp_pau) is not bool:
+            raise ValueError("read_scheduled_maintenance_and_update_state.expect_updates_paused must be a boolean")
+
+    exp_safe: bool | None = None
+    if "expect_safe_from_imminent_update_reboot" in raw:
+        exp_safe = raw["expect_safe_from_imminent_update_reboot"]
+        if exp_safe is not None and type(exp_safe) is not bool:
+            raise ValueError(
+                "read_scheduled_maintenance_and_update_state.expect_safe_from_imminent_update_reboot must be a boolean"
+            )
+
+    exp_blk: bool | None = None
+    if "expect_auto_reboot_blocked" in raw:
+        exp_blk = raw["expect_auto_reboot_blocked"]
+        if exp_blk is not None and type(exp_blk) is not bool:
+            raise ValueError(
+                "read_scheduled_maintenance_and_update_state.expect_auto_reboot_blocked must be a boolean"
+            )
+
+    return _new_read_scheduled_maintenance_and_update_state_spec(exp_reb, exp_ah, exp_pau, exp_safe, exp_blk)
+
+
+def _default_native_scheduled_maintenance_and_update_state() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_scheduled_maintenance_and_update_state
+
+        return read_win32_scheduled_maintenance_and_update_state()
+    except Exception:
+        return None
+
+
+async def execute_read_scheduled_maintenance_and_update_state(
+    spec: ReadScheduledMaintenanceAndUpdateStateSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_maint_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadScheduledMaintenanceAndUpdateStateOutcome:
+    """Executes `kind: 'read_scheduled_maintenance_and_update_state'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadScheduledMaintenanceAndUpdateStateOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_scheduled_maintenance_and_update_state",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadScheduledMaintenanceAndUpdateStateOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_scheduled_maintenance_and_update_state blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_maint_fn
+        if native_maint_fn is not None
+        else _default_native_scheduled_maintenance_and_update_state
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadScheduledMaintenanceAndUpdateStateOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="maintenance_update_unavailable",
+            reason=f"read_scheduled_maintenance_and_update_state: Win32 Windows Update state unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    ah_start = max(0, min(23, int(raw.get("active_hours_start_hour", 8))))
+    ah_end = max(0, min(23, int(raw.get("active_hours_end_hour", 17))))
+    smart_ah = bool(raw.get("smart_active_hours_enabled", False))
+    cur_hr = max(0, min(23, int(raw.get("current_local_hour", 0))))
+    in_ah = bool(raw.get("in_active_hours", False))
+    hrs_left = max(0, min(24, int(raw.get("hours_until_active_hours_end", 0))))
+    paused = bool(raw.get("updates_paused", False))
+    wu_reb = bool(raw.get("windows_update_reboot_required", False))
+    cbs_reb = bool(raw.get("cbs_reboot_pending", False))
+    cbs_ip = bool(raw.get("cbs_reboot_in_progress", False))
+    cbs_pk = bool(raw.get("cbs_packages_pending", False))
+    pfro = bool(raw.get("pending_file_rename_ops_present", False))
+    reb_pend = bool(raw.get("reboot_pending", wu_reb or cbs_reb or cbs_ip))
+    blk_logon = bool(raw.get("auto_reboot_blocked_when_logged_on", False))
+    au_mode = str(raw.get("au_policy_mode") or "default").lower()[:48]
+    safe_reb = bool(raw.get("safe_from_imminent_update_reboot", (not reb_pend) or in_ah or blk_logon or paused))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "active_hours_start_hour": ah_start,
+        "active_hours_end_hour": ah_end,
+        "smart_active_hours_enabled": smart_ah,
+        "current_local_hour": cur_hr,
+        "in_active_hours": in_ah,
+        "hours_until_active_hours_end": hrs_left,
+        "updates_paused": paused,
+        "reboot_pending": reb_pend,
+        "windows_update_reboot_required": wu_reb,
+        "cbs_reboot_pending": cbs_reb,
+        "cbs_reboot_in_progress": cbs_ip,
+        "cbs_packages_pending": cbs_pk,
+        "pending_file_rename_ops_present": pfro,
+        "auto_reboot_blocked_when_logged_on": blk_logon,
+        "au_policy_mode": au_mode,
+        "safe_from_imminent_update_reboot": safe_reb,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_reboot_pending is not None and reb_pend != spec.expect_reboot_pending:
+        return ReadScheduledMaintenanceAndUpdateStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="reboot_pending_mismatch",
+            reason=f"read_scheduled_maintenance_and_update_state expected reboot_pending={spec.expect_reboot_pending}, got {reb_pend} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_in_active_hours is not None and in_ah != spec.expect_in_active_hours:
+        return ReadScheduledMaintenanceAndUpdateStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="active_hours_mismatch",
+            reason=f"read_scheduled_maintenance_and_update_state expected in_active_hours={spec.expect_in_active_hours}, got {in_ah} ({ah_start:02d}:00-{ah_end:02d}:00, now={cur_hr:02d}h) ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_updates_paused is not None and paused != spec.expect_updates_paused:
+        return ReadScheduledMaintenanceAndUpdateStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="updates_paused_mismatch",
+            reason=f"read_scheduled_maintenance_and_update_state expected updates_paused={spec.expect_updates_paused}, got {paused} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if (
+        spec.expect_safe_from_imminent_update_reboot is not None
+        and safe_reb != spec.expect_safe_from_imminent_update_reboot
+    ):
+        return ReadScheduledMaintenanceAndUpdateStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="imminent_update_reboot_safety_mismatch",
+            reason=f"read_scheduled_maintenance_and_update_state expected safe_from_imminent_update_reboot={spec.expect_safe_from_imminent_update_reboot}, got {safe_reb} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_auto_reboot_blocked is not None and blk_logon != spec.expect_auto_reboot_blocked:
+        return ReadScheduledMaintenanceAndUpdateStateOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="auto_reboot_blocked_mismatch",
+            reason=f"read_scheduled_maintenance_and_update_state expected auto_reboot_blocked_when_logged_on={spec.expect_auto_reboot_blocked}, got {blk_logon} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadScheduledMaintenanceAndUpdateStateOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_scheduled_maintenance_and_update_state: active_hours={ah_start:02d}:00-{ah_end:02d}:00 "
+            f"(in_active={in_ah}, hrs_left={hrs_left}), reboot_pending={reb_pend}, paused={paused}, "
+            f"safe_from_reboot={safe_reb} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

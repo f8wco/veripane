@@ -16122,3 +16122,165 @@ def read_win32_display_dpi_and_scaling_profile() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_display_dpi_and_scaling_profile failed: %s", exc)
         return None
+
+
+_AU_POLICY_MODES: dict[int, str] = {
+    2: "notify_before_download",
+    3: "auto_download_notify_install",
+    4: "auto_download_scheduled_install",
+    5: "local_admin_choice",
+    7: "auto_download_notify_restart",
+}
+
+
+def read_win32_scheduled_maintenance_and_update_state() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Update Active Hours, pending reboot & auto-restart policy reader.
+
+    Reads only non-elevated HKLM Windows Update UX / CBS / Session Manager / AU policy keys.
+    Strictly zero PII: never reads or returns WSUS URLs, KB lists, file paths, usernames, or hostnames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import datetime
+        import winreg
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        kread = winreg.KEY_READ
+
+        def _key_exists(subkey: str) -> bool:
+            try:
+                with winreg.OpenKey(hklm, subkey, 0, kread):
+                    return True
+            except OSError:
+                return False
+
+        def _parse_iso_future(val: Any, now_utc: datetime.datetime) -> bool:
+            if not isinstance(val, str):
+                return False
+            s = val.strip()
+            if not s:
+                return False
+            try:
+                if s.endswith("Z") or s.endswith("z"):
+                    s = s[:-1] + "+00:00"
+                dt = datetime.datetime.fromisoformat(s)
+                if dt.tzinfo is None:
+                    dt = dt.replace(tzinfo=datetime.timezone.utc)
+                return dt > now_utc
+            except Exception:
+                return False
+
+        ah_start = 8
+        ah_end = 17
+        smart_ah = False
+        updates_paused = False
+        now_local = datetime.datetime.now()
+        now_utc = datetime.datetime.now(datetime.timezone.utc)
+        local_hour = int(now_local.hour)
+
+        try:
+            with winreg.OpenKey(hklm, r"SOFTWARE\Microsoft\WindowsUpdate\UX\Settings", 0, kread) as k:
+                for name, default in (("ActiveHoursStart", 8), ("ActiveHoursEnd", 17)):
+                    try:
+                        v, _ = winreg.QueryValueEx(k, name)
+                        if isinstance(v, int) and 0 <= v <= 23:
+                            if name == "ActiveHoursStart":
+                                ah_start = int(v)
+                            else:
+                                ah_end = int(v)
+                    except OSError:
+                        pass
+                try:
+                    v, _ = winreg.QueryValueEx(k, "SmartActiveHoursState")
+                    smart_ah = bool(isinstance(v, int) and v == 1)
+                except OSError:
+                    pass
+                for pname in ("PauseUpdatesExpiryTime", "PauseFeatureUpdatesEndTime", "PauseQualityUpdatesEndTime"):
+                    try:
+                        pv, _ = winreg.QueryValueEx(k, pname)
+                        if _parse_iso_future(pv, now_utc):
+                            updates_paused = True
+                            break
+                    except OSError:
+                        pass
+        except OSError:
+            pass
+
+        if ah_start == ah_end:
+            in_ah = False
+            hrs_left = 0
+        elif ah_start < ah_end:
+            in_ah = ah_start <= local_hour < ah_end
+            hrs_left = (ah_end - local_hour) if in_ah else 0
+        else:
+            in_ah = (local_hour >= ah_start) or (local_hour < ah_end)
+            hrs_left = ((ah_end - local_hour) % 24) if in_ah else 0
+
+        wu_reboot = _key_exists(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired"
+        )
+        cbs_reboot = _key_exists(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending"
+        )
+        cbs_in_prog = _key_exists(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootInProgress"
+        )
+        cbs_pkgs = _key_exists(
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\PackagesPending"
+        )
+
+        # Boolean presence only — NEVER read or expose renamed file paths!
+        pfro_present = False
+        try:
+            with winreg.OpenKey(hklm, r"SYSTEM\CurrentControlSet\Control\Session Manager", 0, kread) as k:
+                pv, _ = winreg.QueryValueEx(k, "PendingFileRenameOperations")
+                if isinstance(pv, (list, tuple)):
+                    pfro_present = any(bool(x) for x in pv)
+                elif isinstance(pv, str):
+                    pfro_present = bool(pv.strip())
+        except OSError:
+            pass
+
+        auto_reboot_blocked = False
+        au_mode = "default"
+        try:
+            with winreg.OpenKey(hklm, r"SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU", 0, kread) as k:
+                try:
+                    v, _ = winreg.QueryValueEx(k, "NoAutoRebootWithLoggedOnUsers")
+                    auto_reboot_blocked = bool(isinstance(v, int) and v == 1)
+                except OSError:
+                    pass
+                try:
+                    v, _ = winreg.QueryValueEx(k, "AUOptions")
+                    if isinstance(v, int):
+                        au_mode = _AU_POLICY_MODES.get(int(v), "default")
+                except OSError:
+                    pass
+        except OSError:
+            pass
+
+        reboot_pending = wu_reboot or cbs_reboot or cbs_in_prog
+        safe_from_reboot = (not reboot_pending) or in_ah or auto_reboot_blocked or updates_paused
+
+        return {
+            "active_hours_start_hour": ah_start,
+            "active_hours_end_hour": ah_end,
+            "smart_active_hours_enabled": smart_ah,
+            "current_local_hour": local_hour,
+            "in_active_hours": in_ah,
+            "hours_until_active_hours_end": hrs_left,
+            "updates_paused": updates_paused,
+            "reboot_pending": reboot_pending,
+            "windows_update_reboot_required": wu_reboot,
+            "cbs_reboot_pending": cbs_reboot,
+            "cbs_reboot_in_progress": cbs_in_prog,
+            "cbs_packages_pending": cbs_pkgs,
+            "pending_file_rename_ops_present": pfro_present,
+            "auto_reboot_blocked_when_logged_on": auto_reboot_blocked,
+            "au_policy_mode": au_mode,
+            "safe_from_imminent_update_reboot": safe_from_reboot,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_scheduled_maintenance_and_update_state failed: %s", exc)
+        return None

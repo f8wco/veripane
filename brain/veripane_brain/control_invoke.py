@@ -38,6 +38,9 @@ from veripane_brain.protocol import ClickAction, ScrollAction, TypeTextAction, U
 from veripane_brain.text_grounding import VALID_MATCH_MODES
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class InvokeControlSpec:
     target: str = ""
@@ -49,6 +52,52 @@ class InvokeControlSpec:
     fallback_click: bool = False
     post_delay_ms: int = 0
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_IC_S0 = InvokeControlSpec.target.__set__
+_IC_S1 = InvokeControlSpec.control_type.__set__
+_IC_S2 = InvokeControlSpec.automation_id.__set__
+_IC_S3 = InvokeControlSpec.match_mode.__set__
+_IC_S4 = InvokeControlSpec.index.__set__
+_IC_S5 = InvokeControlSpec.allow_pattern_fallback.__set__
+_IC_S6 = InvokeControlSpec.fallback_click.__set__
+_IC_S7 = InvokeControlSpec.post_delay_ms.__set__
+_IC_S8 = InvokeControlSpec.compiled_regex.__set__
+
+
+def _new_invoke_control_spec(
+    target: str,
+    control_type: str,
+    automation_id: str,
+    match_mode: str,
+    index: int,
+    allow_pattern_fallback: bool,
+    fallback_click: bool,
+    post_delay_ms: int,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = InvokeControlSpec,
+    _s0: Any = _IC_S0,
+    _s1: Any = _IC_S1,
+    _s2: Any = _IC_S2,
+    _s3: Any = _IC_S3,
+    _s4: Any = _IC_S4,
+    _s5: Any = _IC_S5,
+    _s6: Any = _IC_S6,
+    _s7: Any = _IC_S7,
+    _s8: Any = _IC_S8,
+) -> InvokeControlSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, control_type)
+    _s2(obj, automation_id)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, allow_pattern_fallback)
+    _s6(obj, fallback_click)
+    _s7(obj, post_delay_ms)
+    _s8(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -141,6 +190,9 @@ def parse_invoke_control_spec(raw: dict[str, Any], *, index: int = 0) -> InvokeC
             f"Validation failed at 'actions[{index}]': specify at least one of 'target', 'control_type', or 'automation_id'"
         )
 
+    if len(raw) <= (2 if "kind" in raw else 1):
+        return _new_invoke_control_spec(target, control_type, automation_id, "contains", 0, True, False, 0, None)
+
     match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
     if "match_mode" in raw:
@@ -183,7 +235,7 @@ def parse_invoke_control_spec(raw: dict[str, Any], *, index: int = 0) -> InvokeC
             raise ValueError(f"Validation failed at 'actions[{index}].post_delay_ms': integer in [0, 5000] required")
         post_delay = pd if type(pd) is int else int(pd)
 
-    return InvokeControlSpec(
+    return _new_invoke_control_spec(
         target,
         control_type,
         automation_id,
@@ -508,6 +560,52 @@ class FocusControlSpec:
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
 
 
+_FC_S0 = FocusControlSpec.target.__set__
+_FC_S1 = FocusControlSpec.control_type.__set__
+_FC_S2 = FocusControlSpec.automation_id.__set__
+_FC_S3 = FocusControlSpec.match_mode.__set__
+_FC_S4 = FocusControlSpec.index.__set__
+_FC_S5 = FocusControlSpec.verify_focus.__set__
+_FC_S6 = FocusControlSpec.fallback_click.__set__
+_FC_S7 = FocusControlSpec.post_delay_ms.__set__
+_FC_S8 = FocusControlSpec.compiled_regex.__set__
+
+
+def _new_focus_control_spec(
+    target: str,
+    control_type: str,
+    automation_id: str,
+    match_mode: str,
+    index: int,
+    verify_focus: bool,
+    fallback_click: bool,
+    post_delay_ms: int,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = FocusControlSpec,
+    _s0: Any = _FC_S0,
+    _s1: Any = _FC_S1,
+    _s2: Any = _FC_S2,
+    _s3: Any = _FC_S3,
+    _s4: Any = _FC_S4,
+    _s5: Any = _FC_S5,
+    _s6: Any = _FC_S6,
+    _s7: Any = _FC_S7,
+    _s8: Any = _FC_S8,
+) -> FocusControlSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, control_type)
+    _s2(obj, automation_id)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, verify_focus)
+    _s6(obj, fallback_click)
+    _s7(obj, post_delay_ms)
+    _s8(obj, compiled_regex)
+    return obj
+
+
 @dataclass
 class FocusControlOutcome:
     ok: bool
@@ -602,6 +700,9 @@ def parse_focus_control_spec(raw: dict[str, Any], *, index: int = 0) -> FocusCon
             f"Validation failed at 'actions[{index}]': specify at least one of 'target', 'control_type', or 'automation_id'"
         )
 
+    if len(raw) <= (2 if "kind" in raw else 1):
+        return _new_focus_control_spec(target, control_type, automation_id, "contains", 0, True, False, 0, None)
+
     match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
     if "match_mode" in raw:
@@ -644,7 +745,7 @@ def parse_focus_control_spec(raw: dict[str, Any], *, index: int = 0) -> FocusCon
             raise ValueError(f"Validation failed at 'actions[{index}].post_delay_ms': integer in [0, 5000] required")
         post_delay = pd if type(pd) is int else int(pd)
 
-    return FocusControlSpec(
+    return _new_focus_control_spec(
         target,
         control_type,
         automation_id,
@@ -1013,6 +1114,56 @@ class SetValueSpec:
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
 
 
+_SV_S0 = SetValueSpec.value.__set__
+_SV_S1 = SetValueSpec.target.__set__
+_SV_S2 = SetValueSpec.control_type.__set__
+_SV_S3 = SetValueSpec.automation_id.__set__
+_SV_S4 = SetValueSpec.match_mode.__set__
+_SV_S5 = SetValueSpec.index.__set__
+_SV_S6 = SetValueSpec.verify_value.__set__
+_SV_S7 = SetValueSpec.skip_if_unchanged.__set__
+_SV_S8 = SetValueSpec.post_delay_ms.__set__
+_SV_S9 = SetValueSpec.compiled_regex.__set__
+
+
+def _new_set_value_spec(
+    value: str,
+    target: str,
+    control_type: str,
+    automation_id: str,
+    match_mode: str,
+    index: int,
+    verify_value: bool,
+    skip_if_unchanged: bool,
+    post_delay_ms: int,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = SetValueSpec,
+    _s0: Any = _SV_S0,
+    _s1: Any = _SV_S1,
+    _s2: Any = _SV_S2,
+    _s3: Any = _SV_S3,
+    _s4: Any = _SV_S4,
+    _s5: Any = _SV_S5,
+    _s6: Any = _SV_S6,
+    _s7: Any = _SV_S7,
+    _s8: Any = _SV_S8,
+    _s9: Any = _SV_S9,
+) -> SetValueSpec:
+    obj = _new(_cls)
+    _s0(obj, value)
+    _s1(obj, target)
+    _s2(obj, control_type)
+    _s3(obj, automation_id)
+    _s4(obj, match_mode)
+    _s5(obj, index)
+    _s6(obj, verify_value)
+    _s7(obj, skip_if_unchanged)
+    _s8(obj, post_delay_ms)
+    _s9(obj, compiled_regex)
+    return obj
+
+
 @dataclass
 class SetValueOutcome:
     ok: bool
@@ -1121,6 +1272,9 @@ def parse_set_value_spec(raw: dict[str, Any], *, index: int = 0) -> SetValueSpec
             f"Validation failed at 'actions[{index}]': specify at least one of 'target', 'control_type', or 'automation_id'"
         )
 
+    if len(raw) <= (3 if "kind" in raw else 2):
+        return _new_set_value_spec(val, target, control_type, automation_id, "contains", 0, True, True, 0, None)
+
     match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
     if "match_mode" in raw:
@@ -1163,7 +1317,7 @@ def parse_set_value_spec(raw: dict[str, Any], *, index: int = 0) -> SetValueSpec
             raise ValueError(f"Validation failed at 'actions[{index}].post_delay_ms': integer in [0, 5000] required")
         post_delay = pd if type(pd) is int else int(pd)
 
-    return SetValueSpec(
+    return _new_set_value_spec(
         val,
         target,
         control_type,
@@ -1455,6 +1609,72 @@ class ScrollControlSpec:
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
 
 
+_SC_S0 = ScrollControlSpec.target.__set__
+_SC_S1 = ScrollControlSpec.control_type.__set__
+_SC_S2 = ScrollControlSpec.automation_id.__set__
+_SC_S3 = ScrollControlSpec.match_mode.__set__
+_SC_S4 = ScrollControlSpec.index.__set__
+_SC_S5 = ScrollControlSpec.scroll_into_view.__set__
+_SC_S6 = ScrollControlSpec.vertical_percent.__set__
+_SC_S7 = ScrollControlSpec.horizontal_percent.__set__
+_SC_S8 = ScrollControlSpec.direction.__set__
+_SC_S9 = ScrollControlSpec.amount.__set__
+_SC_S10 = ScrollControlSpec.count.__set__
+_SC_S11 = ScrollControlSpec.skip_if_unchanged.__set__
+_SC_S12 = ScrollControlSpec.post_delay_ms.__set__
+_SC_S13 = ScrollControlSpec.compiled_regex.__set__
+
+
+def _new_scroll_control_spec(
+    target: str,
+    control_type: str,
+    automation_id: str,
+    match_mode: str,
+    index: int,
+    scroll_into_view: bool,
+    vertical_percent: float | None,
+    horizontal_percent: float | None,
+    direction: str,
+    amount: str,
+    count: int,
+    skip_if_unchanged: bool,
+    post_delay_ms: int,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ScrollControlSpec,
+    _s0: Any = _SC_S0,
+    _s1: Any = _SC_S1,
+    _s2: Any = _SC_S2,
+    _s3: Any = _SC_S3,
+    _s4: Any = _SC_S4,
+    _s5: Any = _SC_S5,
+    _s6: Any = _SC_S6,
+    _s7: Any = _SC_S7,
+    _s8: Any = _SC_S8,
+    _s9: Any = _SC_S9,
+    _s10: Any = _SC_S10,
+    _s11: Any = _SC_S11,
+    _s12: Any = _SC_S12,
+    _s13: Any = _SC_S13,
+) -> ScrollControlSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, control_type)
+    _s2(obj, automation_id)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, scroll_into_view)
+    _s6(obj, vertical_percent)
+    _s7(obj, horizontal_percent)
+    _s8(obj, direction)
+    _s9(obj, amount)
+    _s10(obj, count)
+    _s11(obj, skip_if_unchanged)
+    _s12(obj, post_delay_ms)
+    _s13(obj, compiled_regex)
+    return obj
+
+
 @dataclass
 class ScrollControlOutcome:
     ok: bool
@@ -1549,6 +1769,16 @@ def parse_scroll_control_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollC
     if not (raw.keys() <= _SCROLL_CONTROL_ALLOWED):
         extra = sorted(raw.keys() - _SCROLL_CONTROL_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    if len(raw) == 3 and "kind" in raw and "target" in raw and "direction" in raw:
+        t_raw = raw["target"]
+        d_raw = raw["direction"]
+        if type(t_raw) is str and type(d_raw) is str:
+            d_val = d_raw if d_raw in VALID_SCROLL_CONTROL_DIRECTIONS else d_raw.strip().lower()
+            if d_val in VALID_SCROLL_CONTROL_DIRECTIONS:
+                return _new_scroll_control_spec(
+                    t_raw.strip(), "", "", "contains", 0, False, None, None, d_val, "large", 1, True, 0, None
+                )
 
     target = ""
     if "target" in raw:
@@ -1679,7 +1909,7 @@ def parse_scroll_control_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollC
                 f"Validation failed at 'actions[{index}]': specify 'scroll_into_view=true', 'vertical_percent'/'horizontal_percent', or 'direction'"
             )
 
-    return ScrollControlSpec(
+    return _new_scroll_control_spec(
         target,
         control_type,
         automation_id,
@@ -1926,6 +2156,60 @@ class SelectListItemSpec:
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
 
 
+_SLI_S0 = SelectListItemSpec.target.__set__
+_SLI_S1 = SelectListItemSpec.control_type.__set__
+_SLI_S2 = SelectListItemSpec.automation_id.__set__
+_SLI_S3 = SelectListItemSpec.match_mode.__set__
+_SLI_S4 = SelectListItemSpec.index.__set__
+_SLI_S5 = SelectListItemSpec.mode.__set__
+_SLI_S6 = SelectListItemSpec.scroll_into_view.__set__
+_SLI_S7 = SelectListItemSpec.verify_selected.__set__
+_SLI_S8 = SelectListItemSpec.skip_if_unchanged.__set__
+_SLI_S9 = SelectListItemSpec.post_delay_ms.__set__
+_SLI_S10 = SelectListItemSpec.compiled_regex.__set__
+
+
+def _new_select_list_item_spec(
+    target: str,
+    control_type: str,
+    automation_id: str,
+    match_mode: str,
+    index: int,
+    mode: str,
+    scroll_into_view: bool,
+    verify_selected: bool,
+    skip_if_unchanged: bool,
+    post_delay_ms: int,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = SelectListItemSpec,
+    _s0: Any = _SLI_S0,
+    _s1: Any = _SLI_S1,
+    _s2: Any = _SLI_S2,
+    _s3: Any = _SLI_S3,
+    _s4: Any = _SLI_S4,
+    _s5: Any = _SLI_S5,
+    _s6: Any = _SLI_S6,
+    _s7: Any = _SLI_S7,
+    _s8: Any = _SLI_S8,
+    _s9: Any = _SLI_S9,
+    _s10: Any = _SLI_S10,
+) -> SelectListItemSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, control_type)
+    _s2(obj, automation_id)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, mode)
+    _s6(obj, scroll_into_view)
+    _s7(obj, verify_selected)
+    _s8(obj, skip_if_unchanged)
+    _s9(obj, post_delay_ms)
+    _s10(obj, compiled_regex)
+    return obj
+
+
 @dataclass
 class SelectListItemOutcome:
     ok: bool
@@ -2028,6 +2312,11 @@ def parse_select_list_item_spec(raw: dict[str, Any], *, index: int = 0) -> Selec
             f"Validation failed at 'actions[{index}]': specify at least one of 'target', 'control_type', or 'automation_id'"
         )
 
+    if len(raw) <= (2 if "kind" in raw else 1):
+        return _new_select_list_item_spec(
+            target, control_type, automation_id, "contains", 0, "select", True, True, True, 0, None
+        )
+
     match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
     if "match_mode" in raw:
@@ -2088,7 +2377,7 @@ def parse_select_list_item_spec(raw: dict[str, Any], *, index: int = 0) -> Selec
             raise ValueError(f"Validation failed at 'actions[{index}].post_delay_ms': integer in [0, 5000] required")
         post_delay = pd if type(pd) is int else int(pd)
 
-    return SelectListItemSpec(
+    return _new_select_list_item_spec(
         target,
         control_type,
         automation_id,

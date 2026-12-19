@@ -137,6 +137,9 @@ _LAUNCH_APP_ALIASES: dict[str, tuple[str, str, str]] = {
 }
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class LaunchAppSpec:
     app: str
@@ -144,6 +147,36 @@ class LaunchAppSpec:
     reuse_existing: bool = True
     wait_ms: int = 5000
     focus: bool = True
+
+
+_LA_S0 = LaunchAppSpec.app.__set__
+_LA_S1 = LaunchAppSpec.args.__set__
+_LA_S2 = LaunchAppSpec.reuse_existing.__set__
+_LA_S3 = LaunchAppSpec.wait_ms.__set__
+_LA_S4 = LaunchAppSpec.focus.__set__
+
+
+def _new_launch_app_spec(
+    app: str,
+    args: tuple[str, ...],
+    reuse_existing: bool,
+    wait_ms: int,
+    focus: bool,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = LaunchAppSpec,
+    _s0: Any = _LA_S0,
+    _s1: Any = _LA_S1,
+    _s2: Any = _LA_S2,
+    _s3: Any = _LA_S3,
+    _s4: Any = _LA_S4,
+) -> LaunchAppSpec:
+    obj = _new(_cls)
+    _s0(obj, app)
+    _s1(obj, args)
+    _s2(obj, reuse_existing)
+    _s3(obj, wait_ms)
+    _s4(obj, focus)
+    return obj
 
 
 @dataclass
@@ -210,6 +243,36 @@ class FocusWindowSpec:
     timeout_ms: int = 1500
 
 
+_FW_S0 = FocusWindowSpec.hwnd.__set__
+_FW_S1 = FocusWindowSpec.process_name.__set__
+_FW_S2 = FocusWindowSpec.title_contains.__set__
+_FW_S3 = FocusWindowSpec.restore_minimized.__set__
+_FW_S4 = FocusWindowSpec.timeout_ms.__set__
+
+
+def _new_focus_window_spec(
+    hwnd: int | None,
+    process_name: str,
+    title_contains: str,
+    restore_minimized: bool,
+    timeout_ms: int,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = FocusWindowSpec,
+    _s0: Any = _FW_S0,
+    _s1: Any = _FW_S1,
+    _s2: Any = _FW_S2,
+    _s3: Any = _FW_S3,
+    _s4: Any = _FW_S4,
+) -> FocusWindowSpec:
+    obj = _new(_cls)
+    _s0(obj, hwnd)
+    _s1(obj, process_name)
+    _s2(obj, title_contains)
+    _s3(obj, restore_minimized)
+    _s4(obj, timeout_ms)
+    return obj
+
+
 @dataclass
 class FocusWindowOutcome:
     ok: bool
@@ -269,6 +332,9 @@ def parse_focus_window_spec(raw: dict[str, Any], *, index: int = 0) -> FocusWind
             f"Validation failed at 'actions[{index}]': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
         )
 
+    if len(raw) <= (2 if "kind" in raw else 1):
+        return _new_focus_window_spec(hwnd, proc_name, title_contains, True, 1500)
+
     restore = True
     if "restore_minimized" in raw:
         restore = raw["restore_minimized"]
@@ -288,7 +354,7 @@ def parse_focus_window_spec(raw: dict[str, Any], *, index: int = 0) -> FocusWind
             )
         timeout_ms = t_raw if type(t_raw) is int else int(t_raw)
 
-    return FocusWindowSpec(hwnd, proc_name, title_contains, restore, timeout_ms)
+    return _new_focus_window_spec(hwnd, proc_name, title_contains, restore, timeout_ms)
 
 
 _DUMMY_CLICK_WM = ClickAction(x=500, y=500)
@@ -842,8 +908,8 @@ def parse_launch_app_spec(raw: dict[str, Any], *, index: int = 0) -> LaunchAppSp
     if (type(app) is not str and not isinstance(app, str)) or not (app_stripped := app.strip()):
         raise ValueError(f"Validation failed at 'actions[{index}].app': non-empty string required")
 
-    if len(raw) == 2 and "kind" in raw:
-        return LaunchAppSpec(app_stripped)
+    if len(raw) <= (2 if "kind" in raw else 1):
+        return _new_launch_app_spec(app_stripped, (), True, 5000, True)
 
     args_tuple: tuple[str, ...] = ()
     if "args" in raw:
@@ -885,7 +951,7 @@ def parse_launch_app_spec(raw: dict[str, Any], *, index: int = 0) -> LaunchAppSp
             )
         wait_ms = w_raw if type(w_raw) is int else int(w_raw)
 
-    return LaunchAppSpec(app_stripped, args_tuple, reuse, wait_ms, focus)
+    return _new_launch_app_spec(app_stripped, args_tuple, reuse, wait_ms, focus)
 
 
 def resolve_launch_target(app: str) -> tuple[str, str, str]:
@@ -1182,6 +1248,36 @@ class CloseWindowSpec:
     allow_missing: bool = False
 
 
+_CW_S0 = CloseWindowSpec.hwnd.__set__
+_CW_S1 = CloseWindowSpec.process_name.__set__
+_CW_S2 = CloseWindowSpec.title_contains.__set__
+_CW_S3 = CloseWindowSpec.wait_ms.__set__
+_CW_S4 = CloseWindowSpec.allow_missing.__set__
+
+
+def _new_close_window_spec(
+    hwnd: int | None,
+    process_name: str,
+    title_contains: str,
+    wait_ms: int,
+    allow_missing: bool,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = CloseWindowSpec,
+    _s0: Any = _CW_S0,
+    _s1: Any = _CW_S1,
+    _s2: Any = _CW_S2,
+    _s3: Any = _CW_S3,
+    _s4: Any = _CW_S4,
+) -> CloseWindowSpec:
+    obj = _new(_cls)
+    _s0(obj, hwnd)
+    _s1(obj, process_name)
+    _s2(obj, title_contains)
+    _s3(obj, wait_ms)
+    _s4(obj, allow_missing)
+    return obj
+
+
 @dataclass
 class CloseWindowOutcome:
     ok: bool
@@ -1250,6 +1346,9 @@ def parse_close_window_spec(raw: dict[str, Any], *, index: int = 0) -> CloseWind
             f"Validation failed at 'actions[{index}]': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
         )
 
+    if len(raw) <= (2 if "kind" in raw else 1):
+        return _new_close_window_spec(hwnd, proc_name, title_contains, 2000, False)
+
     wait_ms = 2000
     if "wait_ms" in raw:
         w_raw = raw["wait_ms"]
@@ -1269,7 +1368,7 @@ def parse_close_window_spec(raw: dict[str, Any], *, index: int = 0) -> CloseWind
         if type(allow_missing) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].allow_missing': must be boolean")
 
-    return CloseWindowSpec(hwnd, proc_name, title_contains, wait_ms, allow_missing)
+    return _new_close_window_spec(hwnd, proc_name, title_contains, wait_ms, allow_missing)
 
 
 def _default_win32_close(hwnd: int) -> bool:
@@ -1497,6 +1596,40 @@ class WindowArrangeSpec:
     rect_norm: tuple[int, int, int, int] | None = None
 
 
+_WA_S0 = WindowArrangeSpec.layout.__set__
+_WA_S1 = WindowArrangeSpec.hwnd.__set__
+_WA_S2 = WindowArrangeSpec.process_name.__set__
+_WA_S3 = WindowArrangeSpec.title_contains.__set__
+_WA_S4 = WindowArrangeSpec.monitor_index.__set__
+_WA_S5 = WindowArrangeSpec.rect_norm.__set__
+
+
+def _new_window_arrange_spec(
+    layout: str,
+    hwnd: int | None,
+    process_name: str,
+    title_contains: str,
+    monitor_index: int | None,
+    rect_norm: tuple[int, int, int, int] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = WindowArrangeSpec,
+    _s0: Any = _WA_S0,
+    _s1: Any = _WA_S1,
+    _s2: Any = _WA_S2,
+    _s3: Any = _WA_S3,
+    _s4: Any = _WA_S4,
+    _s5: Any = _WA_S5,
+) -> WindowArrangeSpec:
+    obj = _new(_cls)
+    _s0(obj, layout)
+    _s1(obj, hwnd)
+    _s2(obj, process_name)
+    _s3(obj, title_contains)
+    _s4(obj, monitor_index)
+    _s5(obj, rect_norm)
+    return obj
+
+
 @dataclass
 class WindowArrangeOutcome:
     ok: bool
@@ -1569,6 +1702,9 @@ def parse_window_arrange_spec(raw: dict[str, Any], *, index: int = 0) -> WindowA
             f"Validation failed at 'actions[{index}]': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
         )
 
+    if layout != "move_resize" and len(raw) <= (3 if "kind" in raw else 2):
+        return _new_window_arrange_spec(layout, hwnd, proc_name, title_contains, None, None)
+
     mon_idx: int | None = None
     if "monitor_index" in raw:
         mon_raw = raw["monitor_index"]
@@ -1604,7 +1740,7 @@ def parse_window_arrange_spec(raw: dict[str, Any], *, index: int = 0) -> WindowA
     elif "rect_norm" in raw and raw["rect_norm"] is not None:
         raise ValueError(f"Validation failed at 'actions[{index}].rect_norm': only valid when layout='move_resize'")
 
-    return WindowArrangeSpec(layout, hwnd, proc_name, title_contains, mon_idx, rect_norm)
+    return _new_window_arrange_spec(layout, hwnd, proc_name, title_contains, mon_idx, rect_norm)
 
 
 def _default_win32_arrange(
@@ -1748,6 +1884,40 @@ class ReadWindowListSpec:
     require_match: bool = False
 
 
+_RWL_S0 = ReadWindowListSpec.process_name.__set__
+_RWL_S1 = ReadWindowListSpec.title_contains.__set__
+_RWL_S2 = ReadWindowListSpec.include_minimized.__set__
+_RWL_S3 = ReadWindowListSpec.monitor_index.__set__
+_RWL_S4 = ReadWindowListSpec.max_windows.__set__
+_RWL_S5 = ReadWindowListSpec.require_match.__set__
+
+
+def _new_read_window_list_spec(
+    process_name: str,
+    title_contains: str,
+    include_minimized: bool,
+    monitor_index: int | None,
+    max_windows: int,
+    require_match: bool,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowListSpec,
+    _s0: Any = _RWL_S0,
+    _s1: Any = _RWL_S1,
+    _s2: Any = _RWL_S2,
+    _s3: Any = _RWL_S3,
+    _s4: Any = _RWL_S4,
+    _s5: Any = _RWL_S5,
+) -> ReadWindowListSpec:
+    obj = _new(_cls)
+    _s0(obj, process_name)
+    _s1(obj, title_contains)
+    _s2(obj, include_minimized)
+    _s3(obj, monitor_index)
+    _s4(obj, max_windows)
+    _s5(obj, require_match)
+    return obj
+
+
 @dataclass
 class ReadWindowListOutcome:
     ok: bool
@@ -1795,8 +1965,20 @@ def parse_read_window_list_spec(raw: dict[str, Any], *, index: int = 0) -> ReadW
         extra = sorted(raw.keys() - _READ_WINDOW_LIST_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    if len(raw) <= 1:
-        return ReadWindowListSpec()
+    if len(raw) <= (1 if "kind" in raw else 0):
+        return _new_read_window_list_spec("", "", True, None, 40, False)
+
+    if len(raw) == 2 and "kind" in raw and "max_windows" in raw:
+        mw_raw = raw["max_windows"]
+        if (
+            (type(mw_raw) is not int and (isinstance(mw_raw, bool) or not isinstance(mw_raw, int)))
+            or mw_raw < 1
+            or mw_raw > 100
+        ):
+            raise ValueError(f"Validation failed at 'actions[{index}].max_windows': integer in [1, 100] required")
+        return _new_read_window_list_spec(
+            "", "", True, None, mw_raw if type(mw_raw) is int else int(mw_raw), False
+        )
 
     proc_name = ""
     if "process_name" in raw:
@@ -1851,7 +2033,7 @@ def parse_read_window_list_spec(raw: dict[str, Any], *, index: int = 0) -> ReadW
         if type(req_m) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].require_match': boolean required")
 
-    return ReadWindowListSpec(proc_name, title_contains, inc_min, mon_idx, max_w, req_m)
+    return _new_read_window_list_spec(proc_name, title_contains, inc_min, mon_idx, max_w, req_m)
 
 
 def filter_window_entries(
@@ -1964,6 +2146,24 @@ class ReadMonitorsSpec:
     primary_only: bool = False
 
 
+_RM_S0 = ReadMonitorsSpec.include_cursor.__set__
+_RM_S1 = ReadMonitorsSpec.primary_only.__set__
+
+
+def _new_read_monitors_spec(
+    include_cursor: bool,
+    primary_only: bool,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadMonitorsSpec,
+    _s0: Any = _RM_S0,
+    _s1: Any = _RM_S1,
+) -> ReadMonitorsSpec:
+    obj = _new(_cls)
+    _s0(obj, include_cursor)
+    _s1(obj, primary_only)
+    return obj
+
+
 @dataclass
 class ReadMonitorsOutcome:
     ok: bool
@@ -2005,6 +2205,9 @@ def parse_read_monitors_spec(raw: dict[str, Any], *, index: int = 0) -> ReadMoni
         extra = sorted(raw.keys() - _READ_MONITORS_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
+    if len(raw) <= (1 if "kind" in raw else 0):
+        return _new_read_monitors_spec(True, False)
+
     inc_cur = True
     if "include_cursor" in raw:
         inc_cur = raw["include_cursor"]
@@ -2017,7 +2220,7 @@ def parse_read_monitors_spec(raw: dict[str, Any], *, index: int = 0) -> ReadMoni
         if type(prim_only) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].primary_only': boolean required")
 
-    return ReadMonitorsSpec(inc_cur, prim_only)
+    return _new_read_monitors_spec(inc_cur, prim_only)
 
 
 _WM_TLS = threading.local()
