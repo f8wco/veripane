@@ -15226,3 +15226,223 @@ def read_win32_taskbar_and_shell_settings() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_taskbar_and_shell_settings failed: %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 75th Zero-Coordinate Primitive Milestone: read_cpu_and_memory_load
+# ---------------------------------------------------------------------------
+
+_CPU_MEM_K32: Any = None
+_CPU_MEM_LOCK = threading.Lock()
+_CPU_MEM_TLS = threading.local()
+_CPU_MEM_PREV_LOCK = threading.Lock()
+_CPU_MEM_PREV_TIMES: tuple[int, int, int, float] | None = None
+_CPU_MEM_LAST_PCT: float = 0.0
+
+
+class _FILETIME_CM(ctypes.Structure):
+    _fields_ = [("dwLowDateTime", wintypes.DWORD), ("dwHighDateTime", wintypes.DWORD)]
+
+
+class _MEMORYSTATUSEX_CM(ctypes.Structure):
+    _fields_ = [
+        ("dwLength", wintypes.DWORD),
+        ("dwMemoryLoad", wintypes.DWORD),
+        ("ullTotalPhys", ctypes.c_uint64),
+        ("ullAvailPhys", ctypes.c_uint64),
+        ("ullTotalPageFile", ctypes.c_uint64),
+        ("ullAvailPageFile", ctypes.c_uint64),
+        ("ullTotalVirtual", ctypes.c_uint64),
+        ("ullAvailVirtual", ctypes.c_uint64),
+        ("ullAvailExtendedVirtual", ctypes.c_uint64),
+    ]
+
+
+class _PERFORMANCE_INFORMATION_CM(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("CommitTotal", ctypes.c_size_t),
+        ("CommitLimit", ctypes.c_size_t),
+        ("CommitPeak", ctypes.c_size_t),
+        ("PhysicalTotal", ctypes.c_size_t),
+        ("PhysicalAvailable", ctypes.c_size_t),
+        ("SystemCache", ctypes.c_size_t),
+        ("KernelTotal", ctypes.c_size_t),
+        ("KernelPaged", ctypes.c_size_t),
+        ("KernelNonpaged", ctypes.c_size_t),
+        ("PageSize", ctypes.c_size_t),
+        ("HandleCount", wintypes.DWORD),
+        ("ProcessCount", wintypes.DWORD),
+        ("ThreadCount", wintypes.DWORD),
+    ]
+
+
+def _get_cpu_mem_k32() -> Any:
+    global _CPU_MEM_K32
+    if _CPU_MEM_K32 is not None:
+        return _CPU_MEM_K32
+    with _CPU_MEM_LOCK:
+        if _CPU_MEM_K32 is not None:
+            return _CPU_MEM_K32
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetSystemTimes.argtypes = [
+            ctypes.POINTER(_FILETIME_CM),
+            ctypes.POINTER(_FILETIME_CM),
+            ctypes.POINTER(_FILETIME_CM),
+        ]
+        k32.GetSystemTimes.restype = wintypes.BOOL
+        k32.GlobalMemoryStatusEx.argtypes = [ctypes.POINTER(_MEMORYSTATUSEX_CM)]
+        k32.GlobalMemoryStatusEx.restype = wintypes.BOOL
+        k32.K32GetPerformanceInfo.argtypes = [
+            ctypes.POINTER(_PERFORMANCE_INFORMATION_CM),
+            wintypes.DWORD,
+        ]
+        k32.K32GetPerformanceInfo.restype = wintypes.BOOL
+        _CPU_MEM_K32 = k32
+        return _CPU_MEM_K32
+
+
+def read_win32_cpu_and_memory_load(*, sample_window_ms: int = 0) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows live CPU utilization, RAM/commit pressure & kernel pool telemetry.
+
+    Uses only Microsoft-signed `kernel32.dll` (`GetSystemTimes`, `GlobalMemoryStatusEx`,
+    `K32GetPerformanceInfo`). Never enumerates process names, command lines, paths, or usernames.
+    """
+    global _CPU_MEM_PREV_TIMES, _CPU_MEM_LAST_PCT
+    if not IS_WINDOWS:
+        return None
+    try:
+        k32 = _get_cpu_mem_k32()
+        sc = getattr(_CPU_MEM_TLS, "sc", None)
+        if sc is None:
+            ft_i = _FILETIME_CM()
+            ft_k = _FILETIME_CM()
+            ft_u = _FILETIME_CM()
+            ms = _MEMORYSTATUSEX_CM()
+            ms_sz = ctypes.sizeof(_MEMORYSTATUSEX_CM)
+            ms.dwLength = ms_sz
+            pi = _PERFORMANCE_INFORMATION_CM()
+            pi_sz = ctypes.sizeof(_PERFORMANCE_INFORMATION_CM)
+            pi.cb = pi_sz
+            sc = (
+                ft_i,
+                ctypes.byref(ft_i),
+                ft_k,
+                ctypes.byref(ft_k),
+                ft_u,
+                ctypes.byref(ft_u),
+                ms,
+                ctypes.byref(ms),
+                ms_sz,
+                pi,
+                ctypes.byref(pi),
+                pi_sz,
+            )
+            _CPU_MEM_TLS.sc = sc
+        ft_i, p_i, ft_k, p_k, ft_u, p_u, ms, p_ms, ms_sz, pi, p_pi, pi_sz = sc
+
+        win_ms = max(0, min(500, int(sample_window_ms)))
+        if win_ms > 0:
+            k32.GetSystemTimes(p_i, p_k, p_u)
+            i1 = (ft_i.dwHighDateTime << 32) | ft_i.dwLowDateTime
+            k1 = (ft_k.dwHighDateTime << 32) | ft_k.dwLowDateTime
+            u1 = (ft_u.dwHighDateTime << 32) | ft_u.dwLowDateTime
+            time.sleep(win_ms / 1000.0)
+            k32.GetSystemTimes(p_i, p_k, p_u)
+            i2 = (ft_i.dwHighDateTime << 32) | ft_i.dwLowDateTime
+            k2 = (ft_k.dwHighDateTime << 32) | ft_k.dwLowDateTime
+            u2 = (ft_u.dwHighDateTime << 32) | ft_u.dwLowDateTime
+            tot = (k2 - k1) + (u2 - u1)
+            cpu_pct = round(max(0.0, min(100.0, (tot - (i2 - i1)) * 100.0 / tot)), 1) if tot > 0 else 0.0
+            with _CPU_MEM_PREV_LOCK:
+                _CPU_MEM_PREV_TIMES = (i2, k2, u2, time.monotonic())
+                _CPU_MEM_LAST_PCT = cpu_pct
+        else:
+            prev = _CPU_MEM_PREV_TIMES
+            if prev is None:
+                k32.GetSystemTimes(p_i, p_k, p_u)
+                i1 = (ft_i.dwHighDateTime << 32) | ft_i.dwLowDateTime
+                k1 = (ft_k.dwHighDateTime << 32) | ft_k.dwLowDateTime
+                u1 = (ft_u.dwHighDateTime << 32) | ft_u.dwLowDateTime
+                time.sleep(0.025)
+                k32.GetSystemTimes(p_i, p_k, p_u)
+                i2 = (ft_i.dwHighDateTime << 32) | ft_i.dwLowDateTime
+                k2 = (ft_k.dwHighDateTime << 32) | ft_k.dwLowDateTime
+                u2 = (ft_u.dwHighDateTime << 32) | ft_u.dwLowDateTime
+                tot = (k2 - k1) + (u2 - u1)
+                cpu_pct = round(max(0.0, min(100.0, (tot - (i2 - i1)) * 100.0 / tot)), 1) if tot > 0 else 0.0
+                with _CPU_MEM_PREV_LOCK:
+                    _CPU_MEM_PREV_TIMES = (i2, k2, u2, time.monotonic())
+                    _CPU_MEM_LAST_PCT = cpu_pct
+            else:
+                k32.GetSystemTimes(p_i, p_k, p_u)
+                i2 = (ft_i.dwHighDateTime << 32) | ft_i.dwLowDateTime
+                k2 = (ft_k.dwHighDateTime << 32) | ft_k.dwLowDateTime
+                u2 = (ft_u.dwHighDateTime << 32) | ft_u.dwLowDateTime
+                i1, k1, u1, _ = prev
+                tot = (k2 - k1) + (u2 - u1)
+                if tot > 0:
+                    cpu_pct = round(max(0.0, min(100.0, (tot - (i2 - i1)) * 100.0 / tot)), 1)
+                    with _CPU_MEM_PREV_LOCK:
+                        _CPU_MEM_PREV_TIMES = (i2, k2, u2, time.monotonic())
+                        _CPU_MEM_LAST_PCT = cpu_pct
+                else:
+                    cpu_pct = _CPU_MEM_LAST_PCT
+
+        ms.dwLength = ms_sz
+        if not k32.GlobalMemoryStatusEx(p_ms):
+            return None
+        gib = float(1024 * 1024 * 1024)
+        tot_gib = round(ms.ullTotalPhys / gib, 2)
+        avail_gib = round(ms.ullAvailPhys / gib, 2)
+        used_gib = round(max(0.0, tot_gib - avail_gib), 2)
+        mem_load = int(ms.dwMemoryLoad)
+
+        commit_used_gib = 0.0
+        commit_limit_gib = 0.0
+        commit_pct = 0.0
+        k_paged_mb = 0.0
+        k_nonpaged_mb = 0.0
+        handles = 0
+        procs = 0
+        threads = 0
+
+        pi.cb = pi_sz
+        if k32.K32GetPerformanceInfo(p_pi, pi_sz):
+            pg = int(pi.PageSize) or 4096
+            mb = float(1024 * 1024)
+            commit_used_gib = round((int(pi.CommitTotal) * pg) / gib, 2)
+            commit_limit_gib = round((int(pi.CommitLimit) * pg) / gib, 2)
+            commit_pct = round((int(pi.CommitTotal) * 100.0) / max(1, int(pi.CommitLimit)), 1)
+            k_paged_mb = round((int(pi.KernelPaged) * pg) / mb, 1)
+            k_nonpaged_mb = round((int(pi.KernelNonpaged) * pg) / mb, 1)
+            handles = int(pi.HandleCount)
+            procs = int(pi.ProcessCount)
+            threads = int(pi.ThreadCount)
+
+        if cpu_pct >= 85.0 or mem_load >= 90 or commit_pct >= 92.0:
+            pressure = "high"
+        elif cpu_pct >= 60.0 or mem_load >= 75 or commit_pct >= 80.0:
+            pressure = "elevated"
+        else:
+            pressure = "normal"
+
+        return {
+            "cpu_usage_percent": cpu_pct,
+            "memory_load_percent": mem_load,
+            "total_ram_gib": tot_gib,
+            "available_ram_gib": avail_gib,
+            "used_ram_gib": used_gib,
+            "commit_used_gib": commit_used_gib,
+            "commit_limit_gib": commit_limit_gib,
+            "commit_load_percent": commit_pct,
+            "kernel_paged_mb": k_paged_mb,
+            "kernel_nonpaged_mb": k_nonpaged_mb,
+            "system_handle_count": handles,
+            "system_process_count": procs,
+            "system_thread_count": threads,
+            "pressure_level": pressure,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_cpu_and_memory_load failed: %s", exc)
+        return None
