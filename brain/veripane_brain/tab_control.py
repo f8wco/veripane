@@ -26,12 +26,41 @@ from veripane_brain.protocol import ClickAction, UiaElementInfo
 from veripane_brain.text_grounding import ClickTextSpec, VALID_MATCH_MODES, select_best_uia_match
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class SelectTabSpec:
     target: str = ""
     index: int = 0
     match_mode: str = "contains"  # "contains" | "exact" | "regex"
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_ST_S0 = SelectTabSpec.target.__set__
+_ST_S1 = SelectTabSpec.index.__set__
+_ST_S2 = SelectTabSpec.match_mode.__set__
+_ST_S3 = SelectTabSpec.compiled_regex.__set__
+
+
+def _new_select_tab_spec(
+    target: str,
+    index: int,
+    match_mode: str,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = SelectTabSpec,
+    _s0: Any = _ST_S0,
+    _s1: Any = _ST_S1,
+    _s2: Any = _ST_S2,
+    _s3: Any = _ST_S3,
+) -> SelectTabSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, index)
+    _s2(obj, match_mode)
+    _s3(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -103,6 +132,9 @@ def parse_select_tab_spec(raw: dict[str, Any], *, index: int = 0) -> SelectTabSp
     elif not target:
         raise ValueError(f"Validation failed at 'actions[{index}]': provide 'target' or explicit 'index'")
 
+    if "match_mode" not in raw:
+        return _new_select_tab_spec(target, idx_v, "contains", None)
+
     match_mode = "contains"
     compiled: re.Pattern[str] | None = None
     if "match_mode" in raw:
@@ -117,7 +149,7 @@ def parse_select_tab_spec(raw: dict[str, Any], *, index: int = 0) -> SelectTabSp
             except re.error as exc:
                 raise ValueError(f"Validation failed at 'actions[{index}].target': invalid regex ({exc})") from exc
 
-    return SelectTabSpec(target, idx_v, match_mode, compiled)
+    return _new_select_tab_spec(target, idx_v, match_mode, compiled)
 
 
 def _default_native_tab_fn(hwnd: int, spec: SelectTabSpec, *, dry_run: bool) -> dict[str, Any] | None:

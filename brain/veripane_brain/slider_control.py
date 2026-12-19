@@ -28,6 +28,9 @@ from veripane_brain.protocol import ClickAction, UiaElementInfo
 from veripane_brain.text_grounding import ClickTextSpec, VALID_MATCH_MODES, select_best_uia_match
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class SetSliderSpec:
     target: str = ""
@@ -38,6 +41,48 @@ class SetSliderSpec:
     tolerance: float = 0.01
     clamp: bool = True
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_SS_S0 = SetSliderSpec.target.__set__
+_SS_S1 = SetSliderSpec.value.__set__
+_SS_S2 = SetSliderSpec.percent.__set__
+_SS_S3 = SetSliderSpec.match_mode.__set__
+_SS_S4 = SetSliderSpec.index.__set__
+_SS_S5 = SetSliderSpec.tolerance.__set__
+_SS_S6 = SetSliderSpec.clamp.__set__
+_SS_S7 = SetSliderSpec.compiled_regex.__set__
+
+
+def _new_set_slider_spec(
+    target: str,
+    value: float | None,
+    percent: float | None,
+    match_mode: str,
+    index: int,
+    tolerance: float,
+    clamp: bool,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = SetSliderSpec,
+    _s0: Any = _SS_S0,
+    _s1: Any = _SS_S1,
+    _s2: Any = _SS_S2,
+    _s3: Any = _SS_S3,
+    _s4: Any = _SS_S4,
+    _s5: Any = _SS_S5,
+    _s6: Any = _SS_S6,
+    _s7: Any = _SS_S7,
+) -> SetSliderSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, value)
+    _s2(obj, percent)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, tolerance)
+    _s6(obj, clamp)
+    _s7(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -128,6 +173,9 @@ def parse_set_slider_spec(raw: dict[str, Any], *, index: int = 0) -> SetSliderSp
         else:
             value = float(val_raw)
 
+    if len(raw) == (1 + (1 if "kind" in raw else 0) + (1 if "target" in raw else 0)):
+        return _new_set_slider_spec(target, value, percent, "contains", 0, 0.01, True, None)
+
     match_mode = "contains"
     compiled: re.Pattern[str] | None = None
     if "match_mode" in raw:
@@ -168,7 +216,7 @@ def parse_set_slider_spec(raw: dict[str, Any], *, index: int = 0) -> SetSliderSp
         if type(clamp_v) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].clamp': boolean required")
 
-    return SetSliderSpec(target, value, percent, match_mode, idx_v, tol_f, clamp_v, compiled)
+    return _new_set_slider_spec(target, value, percent, match_mode, idx_v, tol_f, clamp_v, compiled)
 
 
 def _default_native_slider_fn(

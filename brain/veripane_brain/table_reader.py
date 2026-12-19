@@ -61,6 +61,9 @@ _CHROME_SKIP_LOW = frozenset(
 )
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class ReadTableSpec:
     source: str = "auto"  # "auto" | "uia" | "ocr"
@@ -71,6 +74,48 @@ class ReadTableSpec:
     include_headers: bool = True
     require_match: bool = False
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_RT_S0 = ReadTableSpec.source.__set__
+_RT_S1 = ReadTableSpec.max_rows.__set__
+_RT_S2 = ReadTableSpec.row_tolerance_norm.__set__
+_RT_S3 = ReadTableSpec.filter.__set__
+_RT_S4 = ReadTableSpec.match_mode.__set__
+_RT_S5 = ReadTableSpec.include_headers.__set__
+_RT_S6 = ReadTableSpec.require_match.__set__
+_RT_S7 = ReadTableSpec.compiled_regex.__set__
+
+
+def _new_read_table_spec(
+    source: str,
+    max_rows: int,
+    row_tolerance_norm: int,
+    filter_s: str,
+    match_mode: str,
+    include_headers: bool,
+    require_match: bool,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadTableSpec,
+    _s0: Any = _RT_S0,
+    _s1: Any = _RT_S1,
+    _s2: Any = _RT_S2,
+    _s3: Any = _RT_S3,
+    _s4: Any = _RT_S4,
+    _s5: Any = _RT_S5,
+    _s6: Any = _RT_S6,
+    _s7: Any = _RT_S7,
+) -> ReadTableSpec:
+    obj = _new(_cls)
+    _s0(obj, source)
+    _s1(obj, max_rows)
+    _s2(obj, row_tolerance_norm)
+    _s3(obj, filter_s)
+    _s4(obj, match_mode)
+    _s5(obj, include_headers)
+    _s6(obj, require_match)
+    _s7(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -131,8 +176,16 @@ def parse_read_table_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTableSp
         extra = sorted(raw.keys() - _READ_TABLE_ALLOWED)
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    if len(raw) <= 1:
-        return ReadTableSpec()
+    if len(raw) <= (1 if "kind" in raw else 0):
+        return _new_read_table_spec("auto", 50, 10, "", "contains", True, False, None)
+
+    if len(raw) == 2 and "kind" in raw and "max_rows" in raw:
+        mr = raw["max_rows"]
+        if (type(mr) is not int and (isinstance(mr, bool) or not isinstance(mr, int))) or mr < 1 or mr > 200:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_rows': integer in [1, 200] required")
+        return _new_read_table_spec(
+            "auto", mr if type(mr) is int else int(mr), 10, "", "contains", True, False, None
+        )
 
     source = "auto"
     if "source" in raw:
@@ -188,7 +241,7 @@ def parse_read_table_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTableSp
         if type(req_match) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].require_match': boolean required")
 
-    return ReadTableSpec(source, max_rows, tol, flt, mm, inc_hdr, req_match, compiled)
+    return _new_read_table_spec(source, max_rows, tol, flt, mm, inc_hdr, req_match, compiled)
 
 
 def _cell_text(el: UiaElementInfo) -> str:

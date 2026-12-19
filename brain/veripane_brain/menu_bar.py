@@ -100,6 +100,9 @@ def normalize_menu_label(label: str) -> str:
     return s
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class MenuBarSpec:
     menu_path: tuple[str, ...]
@@ -111,6 +114,52 @@ class MenuBarSpec:
     submenu_delay_ms: int = 220
     dismiss_on_miss: bool = True
     menu_regexes: tuple[re.Pattern[str] | None, ...] = field(default=(), repr=False, compare=False)
+
+
+_MB_S0 = MenuBarSpec.menu_path.__set__
+_MB_S1 = MenuBarSpec.source.__set__
+_MB_S2 = MenuBarSpec.match_mode.__set__
+_MB_S3 = MenuBarSpec.open_only.__set__
+_MB_S4 = MenuBarSpec.include_system_menu.__set__
+_MB_S5 = MenuBarSpec.timeout_ms.__set__
+_MB_S6 = MenuBarSpec.submenu_delay_ms.__set__
+_MB_S7 = MenuBarSpec.dismiss_on_miss.__set__
+_MB_S8 = MenuBarSpec.menu_regexes.__set__
+
+
+def _new_menu_bar_spec(
+    menu_path: tuple[str, ...],
+    source: str,
+    match_mode: str,
+    open_only: bool,
+    include_system_menu: bool,
+    timeout_ms: int,
+    submenu_delay_ms: int,
+    dismiss_on_miss: bool,
+    menu_regexes: tuple[re.Pattern[str] | None, ...],
+    _new: Any = _OBJ_NEW,
+    _cls: Any = MenuBarSpec,
+    _s0: Any = _MB_S0,
+    _s1: Any = _MB_S1,
+    _s2: Any = _MB_S2,
+    _s3: Any = _MB_S3,
+    _s4: Any = _MB_S4,
+    _s5: Any = _MB_S5,
+    _s6: Any = _MB_S6,
+    _s7: Any = _MB_S7,
+    _s8: Any = _MB_S8,
+) -> MenuBarSpec:
+    obj = _new(_cls)
+    _s0(obj, menu_path)
+    _s1(obj, source)
+    _s2(obj, match_mode)
+    _s3(obj, open_only)
+    _s4(obj, include_system_menu)
+    _s5(obj, timeout_ms)
+    _s6(obj, submenu_delay_ms)
+    _s7(obj, dismiss_on_miss)
+    _s8(obj, menu_regexes)
+    return obj
 
 
 @dataclass
@@ -192,8 +241,10 @@ def parse_menu_bar_spec(raw: dict[str, Any], *, index: int = 0) -> MenuBarSpec:
         menu_path.append(seg_s)
 
     n_seg = len(menu_path)
-    if len(raw) == 2 and "kind" in raw:
-        return MenuBarSpec(tuple(menu_path), "auto", "contains", False, False, 2000, 220, True, _MENU_NONE_TUPLES[n_seg])
+    if len(raw) <= (2 if "kind" in raw else 1):
+        return _new_menu_bar_spec(
+            tuple(menu_path), "auto", "contains", False, False, 2000, 220, True, _MENU_NONE_TUPLES[n_seg]
+        )
 
     source = "auto"
     if "source" in raw:
@@ -256,7 +307,7 @@ def parse_menu_bar_spec(raw: dict[str, Any], *, index: int = 0) -> MenuBarSpec:
         if type(dismiss) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].dismiss_on_miss': boolean required")
 
-    return MenuBarSpec(
+    return _new_menu_bar_spec(
         tuple(menu_path),
         source,
         match_mode,

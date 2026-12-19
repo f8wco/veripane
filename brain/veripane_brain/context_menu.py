@@ -36,6 +36,9 @@ from veripane_brain.text_grounding import (
 )
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class ContextMenuSpec:
     menu_path: tuple[str, ...]
@@ -48,6 +51,56 @@ class ContextMenuSpec:
     dismiss_on_miss: bool = True
     target_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
     menu_regexes: tuple[re.Pattern[str] | None, ...] = field(default=(), repr=False, compare=False)
+
+
+_CM_S0 = ContextMenuSpec.menu_path.__set__
+_CM_S1 = ContextMenuSpec.target.__set__
+_CM_S2 = ContextMenuSpec.source.__set__
+_CM_S3 = ContextMenuSpec.match_mode.__set__
+_CM_S4 = ContextMenuSpec.index.__set__
+_CM_S5 = ContextMenuSpec.timeout_ms.__set__
+_CM_S6 = ContextMenuSpec.submenu_delay_ms.__set__
+_CM_S7 = ContextMenuSpec.dismiss_on_miss.__set__
+_CM_S8 = ContextMenuSpec.target_regex.__set__
+_CM_S9 = ContextMenuSpec.menu_regexes.__set__
+
+
+def _new_context_menu_spec(
+    menu_path: tuple[str, ...],
+    target: str,
+    source: str,
+    match_mode: str,
+    index: int,
+    timeout_ms: int,
+    submenu_delay_ms: int,
+    dismiss_on_miss: bool,
+    target_regex: re.Pattern[str] | None,
+    menu_regexes: tuple[re.Pattern[str] | None, ...],
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ContextMenuSpec,
+    _s0: Any = _CM_S0,
+    _s1: Any = _CM_S1,
+    _s2: Any = _CM_S2,
+    _s3: Any = _CM_S3,
+    _s4: Any = _CM_S4,
+    _s5: Any = _CM_S5,
+    _s6: Any = _CM_S6,
+    _s7: Any = _CM_S7,
+    _s8: Any = _CM_S8,
+    _s9: Any = _CM_S9,
+) -> ContextMenuSpec:
+    obj = _new(_cls)
+    _s0(obj, menu_path)
+    _s1(obj, target)
+    _s2(obj, source)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, timeout_ms)
+    _s6(obj, submenu_delay_ms)
+    _s7(obj, dismiss_on_miss)
+    _s8(obj, target_regex)
+    _s9(obj, menu_regexes)
+    return obj
 
 
 @dataclass
@@ -145,7 +198,9 @@ def parse_context_menu_spec(raw: dict[str, Any], *, index: int = 0) -> ContextMe
 
     n_mp = len(menu_path_t)
     if (len(raw) == 2 and not target and "kind" in raw) or (len(raw) == 3 and "target" in raw and "kind" in raw):
-        return ContextMenuSpec(menu_path_t, target, "auto", "contains", 0, 2000, 220, True, None, _CTX_NONE_TUPLES[n_mp])
+        return _new_context_menu_spec(
+            menu_path_t, target, "auto", "contains", 0, 2000, 220, True, None, _CTX_NONE_TUPLES[n_mp]
+        )
 
     source = "auto"
     if "source" in raw:
@@ -211,7 +266,7 @@ def parse_context_menu_spec(raw: dict[str, Any], *, index: int = 0) -> ContextMe
         if type(dismiss_on_miss) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].dismiss_on_miss': boolean required")
 
-    return ContextMenuSpec(
+    return _new_context_menu_spec(
         menu_path_t,
         target,
         source,

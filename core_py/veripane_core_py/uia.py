@@ -16284,3 +16284,138 @@ def read_win32_scheduled_maintenance_and_update_state() -> dict[str, Any] | None
     except Exception as exc:
         logger.debug("read_win32_scheduled_maintenance_and_update_state failed: %s", exc)
         return None
+
+
+_VIRT_K32_LOCK = threading.Lock()
+_VIRT_K32: Any = None
+
+
+def _get_virt_k32() -> Any:
+    global _VIRT_K32
+    if _VIRT_K32 is not None:
+        return _VIRT_K32
+    with _VIRT_K32_LOCK:
+        if _VIRT_K32 is not None:
+            return _VIRT_K32
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.IsProcessorFeaturePresent.argtypes = [wintypes.DWORD]
+        k32.IsProcessorFeaturePresent.restype = wintypes.BOOL
+        _VIRT_K32 = k32
+    return _VIRT_K32
+
+
+_VM_SIGNATURE_MAP: tuple[tuple[str, str], ...] = (
+    ("vmware", "vmware"),
+    ("virtualbox", "virtualbox"),
+    ("innotek", "virtualbox"),
+    ("qemu", "kvm_qemu"),
+    ("kvm", "kvm_qemu"),
+    ("bochs", "kvm_qemu"),
+    ("xen", "xen"),
+    ("parallels", "parallels"),
+    ("virtual machine", "hyper_v"),
+)
+
+
+def read_win32_virtualization_and_sandbox_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows virtualization, VBS/HVCI, Hyper-V, Sandbox & WSL posture reader.
+
+    Uses only pre-bound Microsoft-signed `kernel32.dll` (`IsProcessorFeaturePresent`) and non-elevated
+    HKLM `winreg`. Strictly zero PII: never returns raw BIOS vendor/model/serial strings, VM UUIDs,
+    MAC addresses, WSL distro names/paths, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        k32 = _get_virt_k32()
+        virt_fw = bool(k32.IsProcessorFeaturePresent(21))  # PF_VIRT_FIRMWARE_ENABLED
+        slat = bool(k32.IsProcessorFeaturePresent(22))  # PF_SECOND_LEVEL_ADDRESS_TRANSLATION
+        nx_dep = bool(k32.IsProcessorFeaturePresent(12))  # PF_NX_ENABLED
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        kread = winreg.KEY_READ
+
+        def _q_val(subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(hklm, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        def _svc_start(svc: str) -> int | None:
+            v = _q_val(f"SYSTEM\\CurrentControlSet\\Services\\{svc}", "Start")
+            return int(v) if isinstance(v, int) else None
+
+        vbs_raw = _q_val(r"SYSTEM\CurrentControlSet\Control\DeviceGuard", "EnableVirtualizationBasedSecurity")
+        vbs_enabled = bool(isinstance(vbs_raw, int) and vbs_raw == 1)
+
+        hvci_raw = _q_val(
+            r"SYSTEM\CurrentControlSet\Control\DeviceGuard\Scenarios\HypervisorEnforcedCodeIntegrity",
+            "Enabled",
+        )
+        hvci_enabled = bool(isinstance(hvci_raw, int) and hvci_raw == 1)
+
+        cg_raw = _q_val(r"SYSTEM\CurrentControlSet\Control\Lsa", "LsaCfgFlags")
+        cred_guard = bool(isinstance(cg_raw, int) and cg_raw in (1, 2))
+
+        vmbus_st = _svc_start("vmbus")
+        hvboot_st = _svc_start("hvboot")
+        vmms_st = _svc_start("vmms")
+        vmcompute_st = _svc_start("vmcompute")
+        wsl_st = _svc_start("WSLService")
+        lxss_st = _svc_start("LxssManager")
+
+        hypervisor_active = bool(
+            (vmbus_st is not None and vmbus_st in (0, 1, 2))
+            or (hvboot_st is not None and hvboot_st in (0, 1, 2))
+            or vbs_enabled
+            or hvci_enabled
+        )
+        hyper_v_installed = bool(vmms_st is not None and vmms_st in (0, 1, 2, 3))
+        hcs_installed = bool(vmcompute_st is not None and vmcompute_st in (0, 1, 2, 3))
+        wsl_installed = bool(
+            (wsl_st is not None and wsl_st in (0, 1, 2, 3))
+            or (lxss_st is not None and lxss_st in (0, 1, 2, 3))
+        )
+        sandbox_capable = bool(hcs_installed or (slat and (virt_fw or hypervisor_active)))
+
+        # Broad sanitized category only — raw BIOS strings NEVER leave this function!
+        mfr = str(_q_val(r"HARDWARE\DESCRIPTION\System\BIOS", "SystemManufacturer") or "").lower()
+        prod = str(_q_val(r"HARDWARE\DESCRIPTION\System\BIOS", "SystemProductName") or "").lower()
+        comb = f"{mfr} {prod}"
+        env_cat = "physical_hardware"
+        for needle, cat in _VM_SIGNATURE_MAP:
+            if needle in comb:
+                env_cat = cat
+                break
+        if env_cat == "physical_hardware":
+            if _svc_start("VBoxGuest") is not None:
+                env_cat = "virtualbox"
+            elif _svc_start("vmtools") is not None or _svc_start("vmmouse") is not None:
+                env_cat = "vmware"
+            elif not mfr.strip() and not prod.strip():
+                env_cat = "unknown"
+
+        is_vm = env_cat not in ("physical_hardware", "unknown")
+
+        return {
+            "host_environment_category": env_cat,
+            "is_virtual_machine": is_vm,
+            "virt_firmware_exposed_to_os": virt_fw,
+            "slat_supported": slat,
+            "nx_dep_enabled": nx_dep,
+            "hypervisor_active": hypervisor_active,
+            "vbs_enabled": vbs_enabled,
+            "hvci_memory_integrity_enabled": hvci_enabled,
+            "credential_guard_configured": cred_guard,
+            "hyper_v_role_installed": hyper_v_installed,
+            "host_compute_service_installed": hcs_installed,
+            "wsl_installed": wsl_installed,
+            "sandbox_capable": sandbox_capable,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_virtualization_and_sandbox_posture failed: %s", exc)
+        return None

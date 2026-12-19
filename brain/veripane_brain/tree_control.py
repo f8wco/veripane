@@ -26,6 +26,9 @@ from veripane_brain.text_grounding import VALID_MATCH_MODES
 _VALID_TREE_STATES = frozenset({"expand", "collapse", "select"})
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class ExpandTreeSpec:
     path: tuple[str, ...]
@@ -35,6 +38,44 @@ class ExpandTreeSpec:
     index: int = 0
     step_delay_ms: int = 80
     compiled_regexes: tuple[re.Pattern[str] | None, ...] = field(default=(), repr=False, compare=False)
+
+
+_ET_S0 = ExpandTreeSpec.path.__set__
+_ET_S1 = ExpandTreeSpec.state.__set__
+_ET_S2 = ExpandTreeSpec.select_target.__set__
+_ET_S3 = ExpandTreeSpec.match_mode.__set__
+_ET_S4 = ExpandTreeSpec.index.__set__
+_ET_S5 = ExpandTreeSpec.step_delay_ms.__set__
+_ET_S6 = ExpandTreeSpec.compiled_regexes.__set__
+
+
+def _new_expand_tree_spec(
+    path: tuple[str, ...],
+    state: str,
+    select_target: bool,
+    match_mode: str,
+    index: int,
+    step_delay_ms: int,
+    compiled_regexes: tuple[re.Pattern[str] | None, ...],
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ExpandTreeSpec,
+    _s0: Any = _ET_S0,
+    _s1: Any = _ET_S1,
+    _s2: Any = _ET_S2,
+    _s3: Any = _ET_S3,
+    _s4: Any = _ET_S4,
+    _s5: Any = _ET_S5,
+    _s6: Any = _ET_S6,
+) -> ExpandTreeSpec:
+    obj = _new(_cls)
+    _s0(obj, path)
+    _s1(obj, state)
+    _s2(obj, select_target)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, step_delay_ms)
+    _s6(obj, compiled_regexes)
+    return obj
 
 
 @dataclass
@@ -110,8 +151,8 @@ def parse_expand_tree_spec(raw: dict[str, Any], *, index: int = 0) -> ExpandTree
         raise ValueError(f"Validation failed at 'actions[{index}]': either 'target' or 'path' is required")
 
     n_nodes = len(nodes)
-    if len(raw) == 2 and "kind" in raw:
-        return ExpandTreeSpec(tuple(nodes), "expand", False, "contains", 0, 80, _TREE_NONE_TUPLES[n_nodes])
+    if len(raw) <= (2 if "kind" in raw else 1):
+        return _new_expand_tree_spec(tuple(nodes), "expand", False, "contains", 0, 80, _TREE_NONE_TUPLES[n_nodes])
 
     state = "expand"
     if "state" in raw:
@@ -158,7 +199,7 @@ def parse_expand_tree_spec(raw: dict[str, Any], *, index: int = 0) -> ExpandTree
             raise ValueError(f"Validation failed at 'actions[{index}].step_delay_ms': integer in [0, 1000] required")
         delay_v = dv if type(dv) is int else int(dv)
 
-    return ExpandTreeSpec(tuple(nodes), state, sel_target, match_mode, idx_v, delay_v, compiled_t)
+    return _new_expand_tree_spec(tuple(nodes), state, sel_target, match_mode, idx_v, delay_v, compiled_t)
 
 
 def _default_native_tree_fn(hwnd: int, spec: ExpandTreeSpec, *, dry_run: bool) -> dict[str, Any] | None:

@@ -122,6 +122,9 @@ def is_sensitive_file_path(path: Path | str) -> str:
     return ""
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class FileDialogSpec:
     path: str
@@ -129,6 +132,36 @@ class FileDialogSpec:
     overwrite: bool = False
     timeout_ms: int = 4000
     verify_file: bool = True
+
+
+_FD_S0 = FileDialogSpec.path.__set__
+_FD_S1 = FileDialogSpec.mode.__set__
+_FD_S2 = FileDialogSpec.overwrite.__set__
+_FD_S3 = FileDialogSpec.timeout_ms.__set__
+_FD_S4 = FileDialogSpec.verify_file.__set__
+
+
+def _new_file_dialog_spec(
+    path: str,
+    mode: str,
+    overwrite: bool,
+    timeout_ms: int,
+    verify_file: bool,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = FileDialogSpec,
+    _s0: Any = _FD_S0,
+    _s1: Any = _FD_S1,
+    _s2: Any = _FD_S2,
+    _s3: Any = _FD_S3,
+    _s4: Any = _FD_S4,
+) -> FileDialogSpec:
+    obj = _new(_cls)
+    _s0(obj, path)
+    _s1(obj, mode)
+    _s2(obj, overwrite)
+    _s3(obj, timeout_ms)
+    _s4(obj, verify_file)
+    return obj
 
 
 @dataclass
@@ -185,8 +218,8 @@ def parse_file_dialog_spec(raw: dict[str, Any], *, index: int = 0) -> FileDialog
             f"Validation failed at 'actions[{index}].mode': must be one of {sorted(_VALID_FILE_DIALOG_MODES)}"
         )
 
-    if len(raw) == 3 and "kind" in raw:
-        return FileDialogSpec(path_s, mode)
+    if len(raw) <= (3 if "kind" in raw else 2):
+        return _new_file_dialog_spec(path_s, mode, False, 4000, True)
 
     overwrite = False
     if "overwrite" in raw:
@@ -207,7 +240,7 @@ def parse_file_dialog_spec(raw: dict[str, Any], *, index: int = 0) -> FileDialog
         if type(verify_file) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].verify_file': boolean required")
 
-    return FileDialogSpec(path_s, mode, overwrite, timeout_ms, verify_file)
+    return _new_file_dialog_spec(path_s, mode, overwrite, timeout_ms, verify_file)
 
 
 def find_file_dialog_controls(

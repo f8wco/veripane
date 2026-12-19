@@ -76,6 +76,9 @@ def contains_sensitive_secret(text: str) -> str:
     return ""
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class ClipboardOpsSpec:
     op: str  # "read" | "write" | "clear" | "copy_selection"
@@ -83,6 +86,36 @@ class ClipboardOpsSpec:
     max_chars: int = 8000
     timeout_ms: int = 600
     restore_clipboard: bool = False
+
+
+_CO_S0 = ClipboardOpsSpec.op.__set__
+_CO_S1 = ClipboardOpsSpec.text.__set__
+_CO_S2 = ClipboardOpsSpec.max_chars.__set__
+_CO_S3 = ClipboardOpsSpec.timeout_ms.__set__
+_CO_S4 = ClipboardOpsSpec.restore_clipboard.__set__
+
+
+def _new_clipboard_ops_spec(
+    op: str,
+    text: str,
+    max_chars: int,
+    timeout_ms: int,
+    restore_clipboard: bool,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ClipboardOpsSpec,
+    _s0: Any = _CO_S0,
+    _s1: Any = _CO_S1,
+    _s2: Any = _CO_S2,
+    _s3: Any = _CO_S3,
+    _s4: Any = _CO_S4,
+) -> ClipboardOpsSpec:
+    obj = _new(_cls)
+    _s0(obj, op)
+    _s1(obj, text)
+    _s2(obj, max_chars)
+    _s3(obj, timeout_ms)
+    _s4(obj, restore_clipboard)
+    return obj
 
 
 @dataclass
@@ -143,12 +176,12 @@ def parse_clipboard_ops_spec(raw: dict[str, Any], *, index: int = 0) -> Clipboar
         if len(text_raw) > 200_000:
             raise ValueError(f"Validation failed at 'actions[{index}].text': exceeds max length 200000 chars")
         text = text_raw
-        if len(raw) == 3 and "kind" in raw:
-            return ClipboardOpsSpec(op, text)
+        if len(raw) <= (3 if "kind" in raw else 2):
+            return _new_clipboard_ops_spec(op, text, 8000, 600, False)
     elif "text" in raw and raw["text"] is not None:
         raise ValueError(f"Validation failed at 'actions[{index}].text': only valid when op='write'")
-    elif len(raw) == 2 and "kind" in raw:
-        return ClipboardOpsSpec(op)
+    elif len(raw) <= (2 if "kind" in raw else 1):
+        return _new_clipboard_ops_spec(op, "", 8000, 600, False)
 
     max_chars = 8000
     if "max_chars" in raw:
@@ -170,7 +203,7 @@ def parse_clipboard_ops_spec(raw: dict[str, Any], *, index: int = 0) -> Clipboar
         if type(restore_clip) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].restore_clipboard': boolean required")
 
-    return ClipboardOpsSpec(op, text, max_chars, timeout_ms, restore_clip)
+    return _new_clipboard_ops_spec(op, text, max_chars, timeout_ms, restore_clip)
 
 
 def _default_read_clipboard() -> str:

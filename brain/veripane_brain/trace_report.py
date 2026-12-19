@@ -83,6 +83,7 @@ _STEP_DURATION_KEYS = (
     "storage_topology_result",
     "dpi_scaling_result",
     "maintenance_update_result",
+    "virtualization_posture_result",
     "form_result",
     "window_list_result",
     "monitors_result",

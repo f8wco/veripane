@@ -17290,3 +17290,384 @@ async def execute_read_scheduled_maintenance_and_update_state(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 80th Zero-Coordinate Semantic Primitive Milestone: `read_virtualization_and_sandbox_posture`
+# ---------------------------------------------------------------------------
+
+_VALID_HOST_ENV_CATEGORIES = frozenset(
+    ("physical_hardware", "hyper_v", "vmware", "virtualbox", "kvm_qemu", "xen", "parallels", "unknown")
+)
+
+_READ_VIRT_POSTURE_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_is_virtual_machine",
+        "expect_vbs_enabled",
+        "expect_hvci_enabled",
+        "expect_hypervisor_active",
+        "expect_sandbox_capable",
+        "expect_wsl_installed",
+        "expect_environment_category",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadVirtualizationAndSandboxPostureSpec:
+    expect_is_virtual_machine: bool | None = None
+    expect_vbs_enabled: bool | None = None
+    expect_hvci_enabled: bool | None = None
+    expect_hypervisor_active: bool | None = None
+    expect_sandbox_capable: bool | None = None
+    expect_wsl_installed: bool | None = None
+    expect_environment_category: str = ""
+
+
+_RVSP_S0 = ReadVirtualizationAndSandboxPostureSpec.expect_is_virtual_machine.__set__
+_RVSP_S1 = ReadVirtualizationAndSandboxPostureSpec.expect_vbs_enabled.__set__
+_RVSP_S2 = ReadVirtualizationAndSandboxPostureSpec.expect_hvci_enabled.__set__
+_RVSP_S3 = ReadVirtualizationAndSandboxPostureSpec.expect_hypervisor_active.__set__
+_RVSP_S4 = ReadVirtualizationAndSandboxPostureSpec.expect_sandbox_capable.__set__
+_RVSP_S5 = ReadVirtualizationAndSandboxPostureSpec.expect_wsl_installed.__set__
+_RVSP_S6 = ReadVirtualizationAndSandboxPostureSpec.expect_environment_category.__set__
+
+
+def _new_read_virtualization_and_sandbox_posture_spec(
+    expect_is_virtual_machine: bool | None,
+    expect_vbs_enabled: bool | None,
+    expect_hvci_enabled: bool | None,
+    expect_hypervisor_active: bool | None,
+    expect_sandbox_capable: bool | None,
+    expect_wsl_installed: bool | None,
+    expect_environment_category: str,
+    _new: Any = _RSMU_NEW,
+    _cls: Any = ReadVirtualizationAndSandboxPostureSpec,
+    _s0: Any = _RVSP_S0,
+    _s1: Any = _RVSP_S1,
+    _s2: Any = _RVSP_S2,
+    _s3: Any = _RVSP_S3,
+    _s4: Any = _RVSP_S4,
+    _s5: Any = _RVSP_S5,
+    _s6: Any = _RVSP_S6,
+) -> ReadVirtualizationAndSandboxPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_is_virtual_machine)
+    _s1(obj, expect_vbs_enabled)
+    _s2(obj, expect_hvci_enabled)
+    _s3(obj, expect_hypervisor_active)
+    _s4(obj, expect_sandbox_capable)
+    _s5(obj, expect_wsl_installed)
+    _s6(obj, expect_environment_category)
+    return obj
+
+
+@dataclass
+class ReadVirtualizationAndSandboxPostureOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    host_environment_category: str = "unknown"
+    is_virtual_machine: bool = False
+    virt_firmware_exposed_to_os: bool = False
+    slat_supported: bool = False
+    nx_dep_enabled: bool = False
+    hypervisor_active: bool = False
+    vbs_enabled: bool = False
+    hvci_memory_integrity_enabled: bool = False
+    credential_guard_configured: bool = False
+    hyper_v_role_installed: bool = False
+    host_compute_service_installed: bool = False
+    wsl_installed: bool = False
+    sandbox_capable: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "host_environment_category": self.host_environment_category,
+            "is_virtual_machine": self.is_virtual_machine,
+            "virt_firmware_exposed_to_os": self.virt_firmware_exposed_to_os,
+            "slat_supported": self.slat_supported,
+            "nx_dep_enabled": self.nx_dep_enabled,
+            "hypervisor_active": self.hypervisor_active,
+            "vbs_enabled": self.vbs_enabled,
+            "hvci_memory_integrity_enabled": self.hvci_memory_integrity_enabled,
+            "credential_guard_configured": self.credential_guard_configured,
+            "hyper_v_role_installed": self.hyper_v_role_installed,
+            "host_compute_service_installed": self.host_compute_service_installed,
+            "wsl_installed": self.wsl_installed,
+            "sandbox_capable": self.sandbox_capable,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_virtualization_and_sandbox_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadVirtualizationAndSandboxPostureSpec:
+    """Validates a `kind: 'read_virtualization_and_sandbox_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_virtualization_and_sandbox_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_virtualization_and_sandbox_posture"
+        and kind_v.strip().lower() != "read_virtualization_and_sandbox_posture"
+    ):
+        raise ValueError("action kind must be 'read_virtualization_and_sandbox_posture'")
+    if not (raw.keys() <= _READ_VIRT_POSTURE_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_VIRT_POSTURE_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_virtualization_and_sandbox_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    if len(raw) == 1:
+        return _new_read_virtualization_and_sandbox_posture_spec(None, None, None, None, None, None, "")
+
+    exp_vm: bool | None = None
+    if "expect_is_virtual_machine" in raw:
+        exp_vm = raw["expect_is_virtual_machine"]
+        if exp_vm is not None and type(exp_vm) is not bool:
+            raise ValueError("read_virtualization_and_sandbox_posture.expect_is_virtual_machine must be a boolean")
+
+    exp_vbs: bool | None = None
+    if "expect_vbs_enabled" in raw:
+        exp_vbs = raw["expect_vbs_enabled"]
+        if exp_vbs is not None and type(exp_vbs) is not bool:
+            raise ValueError("read_virtualization_and_sandbox_posture.expect_vbs_enabled must be a boolean")
+
+    exp_hvci: bool | None = None
+    if "expect_hvci_enabled" in raw:
+        exp_hvci = raw["expect_hvci_enabled"]
+        if exp_hvci is not None and type(exp_hvci) is not bool:
+            raise ValueError("read_virtualization_and_sandbox_posture.expect_hvci_enabled must be a boolean")
+
+    exp_hyp: bool | None = None
+    if "expect_hypervisor_active" in raw:
+        exp_hyp = raw["expect_hypervisor_active"]
+        if exp_hyp is not None and type(exp_hyp) is not bool:
+            raise ValueError("read_virtualization_and_sandbox_posture.expect_hypervisor_active must be a boolean")
+
+    exp_sbx: bool | None = None
+    if "expect_sandbox_capable" in raw:
+        exp_sbx = raw["expect_sandbox_capable"]
+        if exp_sbx is not None and type(exp_sbx) is not bool:
+            raise ValueError("read_virtualization_and_sandbox_posture.expect_sandbox_capable must be a boolean")
+
+    exp_wsl: bool | None = None
+    if "expect_wsl_installed" in raw:
+        exp_wsl = raw["expect_wsl_installed"]
+        if exp_wsl is not None and type(exp_wsl) is not bool:
+            raise ValueError("read_virtualization_and_sandbox_posture.expect_wsl_installed must be a boolean")
+
+    exp_cat = ""
+    if "expect_environment_category" in raw:
+        v = raw["expect_environment_category"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_virtualization_and_sandbox_posture.expect_environment_category must be a string")
+            exp_cat = v if v in _VALID_HOST_ENV_CATEGORIES else v.strip().lower()
+            if exp_cat and exp_cat not in _VALID_HOST_ENV_CATEGORIES:
+                raise ValueError(
+                    f"read_virtualization_and_sandbox_posture.expect_environment_category must be one of {sorted(_VALID_HOST_ENV_CATEGORIES)}"
+                )
+
+    return _new_read_virtualization_and_sandbox_posture_spec(
+        exp_vm, exp_vbs, exp_hvci, exp_hyp, exp_sbx, exp_wsl, exp_cat
+    )
+
+
+def _default_native_virtualization_and_sandbox_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_virtualization_and_sandbox_posture
+
+        return read_win32_virtualization_and_sandbox_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_virtualization_and_sandbox_posture(
+    spec: ReadVirtualizationAndSandboxPostureSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_virt_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadVirtualizationAndSandboxPostureOutcome:
+    """Executes `kind: 'read_virtualization_and_sandbox_posture'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadVirtualizationAndSandboxPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_virtualization_and_sandbox_posture",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadVirtualizationAndSandboxPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_virtualization_and_sandbox_posture blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_virt_fn
+        if native_virt_fn is not None
+        else _default_native_virtualization_and_sandbox_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadVirtualizationAndSandboxPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="virtualization_posture_unavailable",
+            reason=f"read_virtualization_and_sandbox_posture: Win32 virtualization telemetry unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    env_cat = str(raw.get("host_environment_category") or "unknown").strip().lower()
+    if env_cat not in _VALID_HOST_ENV_CATEGORIES:
+        env_cat = "unknown"
+    is_vm = bool(raw.get("is_virtual_machine", env_cat not in ("physical_hardware", "unknown")))
+    virt_fw = bool(raw.get("virt_firmware_exposed_to_os", False))
+    slat = bool(raw.get("slat_supported", False))
+    nx_dep = bool(raw.get("nx_dep_enabled", False))
+    hyp_act = bool(raw.get("hypervisor_active", False))
+    vbs = bool(raw.get("vbs_enabled", False))
+    hvci = bool(raw.get("hvci_memory_integrity_enabled", False))
+    cred_g = bool(raw.get("credential_guard_configured", False))
+    hv_role = bool(raw.get("hyper_v_role_installed", False))
+    hcs = bool(raw.get("host_compute_service_installed", False))
+    wsl = bool(raw.get("wsl_installed", False))
+    sbx = bool(raw.get("sandbox_capable", False))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "host_environment_category": env_cat,
+        "is_virtual_machine": is_vm,
+        "virt_firmware_exposed_to_os": virt_fw,
+        "slat_supported": slat,
+        "nx_dep_enabled": nx_dep,
+        "hypervisor_active": hyp_act,
+        "vbs_enabled": vbs,
+        "hvci_memory_integrity_enabled": hvci,
+        "credential_guard_configured": cred_g,
+        "hyper_v_role_installed": hv_role,
+        "host_compute_service_installed": hcs,
+        "wsl_installed": wsl,
+        "sandbox_capable": sbx,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_is_virtual_machine is not None and is_vm != spec.expect_is_virtual_machine:
+        return ReadVirtualizationAndSandboxPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="virtual_machine_mismatch",
+            reason=f"read_virtualization_and_sandbox_posture expected is_virtual_machine={spec.expect_is_virtual_machine}, got {is_vm} ({env_cat}) ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_vbs_enabled is not None and vbs != spec.expect_vbs_enabled:
+        return ReadVirtualizationAndSandboxPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="vbs_enabled_mismatch",
+            reason=f"read_virtualization_and_sandbox_posture expected vbs_enabled={spec.expect_vbs_enabled}, got {vbs} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_hvci_enabled is not None and hvci != spec.expect_hvci_enabled:
+        return ReadVirtualizationAndSandboxPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="hvci_enabled_mismatch",
+            reason=f"read_virtualization_and_sandbox_posture expected hvci_memory_integrity_enabled={spec.expect_hvci_enabled}, got {hvci} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_hypervisor_active is not None and hyp_act != spec.expect_hypervisor_active:
+        return ReadVirtualizationAndSandboxPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="hypervisor_active_mismatch",
+            reason=f"read_virtualization_and_sandbox_posture expected hypervisor_active={spec.expect_hypervisor_active}, got {hyp_act} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_sandbox_capable is not None and sbx != spec.expect_sandbox_capable:
+        return ReadVirtualizationAndSandboxPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="sandbox_capable_mismatch",
+            reason=f"read_virtualization_and_sandbox_posture expected sandbox_capable={spec.expect_sandbox_capable}, got {sbx} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_wsl_installed is not None and wsl != spec.expect_wsl_installed:
+        return ReadVirtualizationAndSandboxPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="wsl_installed_mismatch",
+            reason=f"read_virtualization_and_sandbox_posture expected wsl_installed={spec.expect_wsl_installed}, got {wsl} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_environment_category and env_cat != spec.expect_environment_category:
+        return ReadVirtualizationAndSandboxPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="environment_category_mismatch",
+            reason=f"read_virtualization_and_sandbox_posture expected host_environment_category={spec.expect_environment_category!r}, got {env_cat!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadVirtualizationAndSandboxPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_virtualization_and_sandbox_posture: env={env_cat}, vm={is_vm}, hypervisor={hyp_act}, "
+            f"vbs={vbs}, hvci={hvci}, hyper_v={hv_role}, wsl={wsl}, sandbox_capable={sbx} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

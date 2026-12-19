@@ -48,6 +48,9 @@ from veripane_brain.text_grounding import (
 _VALID_FIELD_TYPES = frozenset({"auto", "text", "toggle", "select", "slider"})
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class FormFieldSpec:
     target: str
@@ -58,6 +61,40 @@ class FormFieldSpec:
     index: int = 0
 
 
+_FFI_S0 = FormFieldSpec.target.__set__
+_FFI_S1 = FormFieldSpec.value.__set__
+_FFI_S2 = FormFieldSpec.field_type.__set__
+_FFI_S3 = FormFieldSpec.clear_first.__set__
+_FFI_S4 = FormFieldSpec.match_mode.__set__
+_FFI_S5 = FormFieldSpec.index.__set__
+
+
+def _new_form_field_spec(
+    target: str,
+    value: Any,
+    field_type: str,
+    clear_first: bool,
+    match_mode: str,
+    index: int,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = FormFieldSpec,
+    _s0: Any = _FFI_S0,
+    _s1: Any = _FFI_S1,
+    _s2: Any = _FFI_S2,
+    _s3: Any = _FFI_S3,
+    _s4: Any = _FFI_S4,
+    _s5: Any = _FFI_S5,
+) -> FormFieldSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, value)
+    _s2(obj, field_type)
+    _s3(obj, clear_first)
+    _s4(obj, match_mode)
+    _s5(obj, index)
+    return obj
+
+
 @dataclass(frozen=True, slots=True)
 class FillFormSpec:
     fields: tuple[FormFieldSpec, ...]
@@ -66,6 +103,40 @@ class FillFormSpec:
     source: str = "auto"  # "auto" | "uia" | "ocr"
     timeout_ms: int = 2000
     stop_on_error: bool = True
+
+
+_FF_S0 = FillFormSpec.fields.__set__
+_FF_S1 = FillFormSpec.submit_button.__set__
+_FF_S2 = FillFormSpec.submit_match_mode.__set__
+_FF_S3 = FillFormSpec.source.__set__
+_FF_S4 = FillFormSpec.timeout_ms.__set__
+_FF_S5 = FillFormSpec.stop_on_error.__set__
+
+
+def _new_fill_form_spec(
+    fields: tuple[FormFieldSpec, ...],
+    submit_button: str,
+    submit_match_mode: str,
+    source: str,
+    timeout_ms: int,
+    stop_on_error: bool,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = FillFormSpec,
+    _s0: Any = _FF_S0,
+    _s1: Any = _FF_S1,
+    _s2: Any = _FF_S2,
+    _s3: Any = _FF_S3,
+    _s4: Any = _FF_S4,
+    _s5: Any = _FF_S5,
+) -> FillFormSpec:
+    obj = _new(_cls)
+    _s0(obj, fields)
+    _s1(obj, submit_button)
+    _s2(obj, submit_match_mode)
+    _s3(obj, source)
+    _s4(obj, timeout_ms)
+    _s5(obj, stop_on_error)
+    return obj
 
 
 @dataclass
@@ -161,7 +232,7 @@ def parse_fill_form_spec(raw: dict[str, Any], *, index: int = 0) -> FillFormSpec
             )
 
         if len(rf) == 2:
-            _append(FormFieldSpec(tgt_s, val))
+            _append(_new_form_field_spec(tgt_s, val, "auto", True, "contains", 0))
             continue
 
         if "field_type" in rf:
@@ -212,10 +283,10 @@ def parse_fill_form_spec(raw: dict[str, Any], *, index: int = 0) -> FillFormSpec
                 )
             fidx = fi if type(fi) is int else int(fi)
 
-        _append(FormFieldSpec(tgt_s, val, ft_raw, clear_first, mm, fidx))
+        _append(_new_form_field_spec(tgt_s, val, ft_raw, clear_first, mm, fidx))
 
-    if len(raw) == 2 and "kind" in raw:
-        return FillFormSpec(tuple(parsed_fields))
+    if len(raw) <= (2 if "kind" in raw else 1):
+        return _new_fill_form_spec(tuple(parsed_fields), "", "contains", "auto", 2000, True)
 
     sub_btn = ""
     if "submit_button" in raw:
@@ -255,7 +326,7 @@ def parse_fill_form_spec(raw: dict[str, Any], *, index: int = 0) -> FillFormSpec
         if type(stop_err) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].stop_on_error': boolean required")
 
-    return FillFormSpec(tuple(parsed_fields), sub_btn, sub_mm, src, tmo, stop_err)
+    return _new_fill_form_spec(tuple(parsed_fields), sub_btn, sub_mm, src, tmo, stop_err)
 
 
 def _infer_field_type(f: FormFieldSpec, elements: list[UiaElementInfo]) -> str:
