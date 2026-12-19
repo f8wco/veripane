@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import atexit
 import bisect
 import ctypes
 import logging
@@ -7082,6 +7083,14 @@ _IID_IAUDIO_ENDPOINT_VOLUME = _GUID(
 _IID_IAUDIO_METER_INFO = _GUID(
     0xC02216F6, 0x8C67, 0x4B5B, (ctypes.c_ubyte * 8)(0x9D, 0x00, 0xD0, 0x08, 0xE7, 0x3E, 0x00, 0x64)
 )
+_IID_IUNKNOWN = _GUID(
+    0x00000000, 0x0000, 0x0000, (ctypes.c_ubyte * 8)(0xC0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46)
+)
+_IID_IMM_NOTIFICATION_CLIENT = _GUID(
+    0x7991EEC9, 0x7E89, 0x4D85, (ctypes.c_ubyte * 8)(0x83, 0x90, 0x6C, 0x70, 0x3C, 0xEC, 0x60, 0xC0)
+)
+_IID_IUNKNOWN_BYTES = bytes(_IID_IUNKNOWN)
+_IID_IMM_NOTIFICATION_CLIENT_BYTES = bytes(_IID_IMM_NOTIFICATION_CLIENT)
 
 
 class _AUDIO_PROPERTYKEY(ctypes.Structure):
@@ -7109,6 +7118,159 @@ _AUDIO_COM_READY = False
 _AUDIO_COM_LOCK = threading.Lock()
 _AUDIO_TLS = threading.local()
 _AUDIO_STALE_HRS = frozenset((-2147221008, -2147417848, -2147023174))  # CO_E_NOTINITIALIZED, RPC_E_DISCONNECTED, RPC_S_SERVER_UNAVAILABLE
+_AUDIO_NOTIF_INIT = False
+_AUDIO_NOTIF_ACTIVE = False
+_AUDIO_SHUTTING_DOWN = False
+_AUDIO_NOTIF_EPOCH = 1
+_AUDIO_NOTIF_ENUM: ctypes.c_void_p | None = None
+_AUDIO_NOTIF_REFS: tuple[Any, ...] | None = None
+
+
+def invalidate_audio_endpoint_proxies() -> int:
+    """Bumps the Core Audio topology epoch so bound live COM proxies re-query default endpoints."""
+    global _AUDIO_NOTIF_EPOCH
+    _AUDIO_NOTIF_EPOCH += 1
+    return _AUDIO_NOTIF_EPOCH
+
+
+def _shutdown_audio_notif_watcher() -> None:
+    global _AUDIO_SHUTTING_DOWN, _AUDIO_NOTIF_ACTIVE, _AUDIO_NOTIF_ENUM
+    _AUDIO_SHUTTING_DOWN = True
+    _AUDIO_NOTIF_ACTIVE = False
+    enum_p = _AUDIO_NOTIF_ENUM
+    refs = _AUDIO_NOTIF_REFS
+    _AUDIO_NOTIF_ENUM = None
+    if enum_p is not None and enum_p.value and refs is not None:
+        try:
+            _vcall(enum_p, 7, ctypes.c_long, [ctypes.c_void_p], ctypes.byref(refs[0]))
+        except Exception:
+            pass
+        try:
+            _com_release(enum_p)
+        except Exception:
+            pass
+
+
+def _ensure_audio_notif_watcher() -> bool:
+    """Registers one process-global COM `IMMNotificationClient` for instant OS-pushed topology invalidation.
+
+    Every audio device add/remove/state/default/property change increments `_AUDIO_NOTIF_EPOCH`,
+    allowing threads to keep live `IAudioEndpointVolume`/`IAudioMeterInformation` COM proxies bound
+    while still executing live uncached volume, mute, channel, and peak-meter RPCs on every read.
+    """
+    global _AUDIO_NOTIF_INIT, _AUDIO_NOTIF_ACTIVE, _AUDIO_NOTIF_ENUM, _AUDIO_NOTIF_REFS, _AUDIO_NOTIF_EPOCH
+    if _AUDIO_NOTIF_INIT:
+        return _AUDIO_NOTIF_ACTIVE and not _AUDIO_SHUTTING_DOWN
+    if not IS_WINDOWS or ole32 is None or _AUDIO_SHUTTING_DOWN:
+        return False
+    with _AUDIO_COM_LOCK:
+        if _AUDIO_NOTIF_INIT:
+            return _AUDIO_NOTIF_ACTIVE and not _AUDIO_SHUTTING_DOWN
+        _AUDIO_NOTIF_INIT = True
+        try:
+            qi_t = ctypes.WINFUNCTYPE(
+                ctypes.c_long, ctypes.c_void_p, ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)
+            )
+            ar_t = ctypes.WINFUNCTYPE(wintypes.ULONG, ctypes.c_void_p)
+            st_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR, wintypes.DWORD)
+            ad_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR)
+            df_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, wintypes.LPCWSTR)
+            pr_t = ctypes.WINFUNCTYPE(ctypes.c_long, ctypes.c_void_p, wintypes.LPCWSTR, _AUDIO_PROPERTYKEY)
+
+            class _NotifVtbl(ctypes.Structure):
+                _fields_ = [
+                    ("QueryInterface", qi_t),
+                    ("AddRef", ar_t),
+                    ("Release", ar_t),
+                    ("OnDeviceStateChanged", st_t),
+                    ("OnDeviceAdded", ad_t),
+                    ("OnDeviceRemoved", ad_t),
+                    ("OnDefaultDeviceChanged", df_t),
+                    ("OnPropertyValueChanged", pr_t),
+                ]
+
+            class _NotifObj(ctypes.Structure):
+                _fields_ = [("lpVtbl", ctypes.POINTER(_NotifVtbl))]
+
+            refcnt = [1]
+
+            def _qi(this: Any, riid: Any, ppv: Any) -> int:
+                if _AUDIO_SHUTTING_DOWN or not riid:
+                    return -2147467262
+                b = ctypes.string_at(riid, 16)
+                if b == _IID_IUNKNOWN_BYTES or b == _IID_IMM_NOTIFICATION_CLIENT_BYTES:
+                    ppv[0] = this
+                    refcnt[0] += 1
+                    return 0
+                ppv[0] = None
+                return -2147467262  # E_NOINTERFACE
+
+            def _addref(_this: Any) -> int:
+                refcnt[0] += 1
+                return refcnt[0]
+
+            def _release(_this: Any) -> int:
+                refcnt[0] = max(0, refcnt[0] - 1)
+                return refcnt[0]
+
+            def _bump(*_args: Any) -> int:
+                global _AUDIO_NOTIF_EPOCH
+                if not _AUDIO_SHUTTING_DOWN:
+                    _AUDIO_NOTIF_EPOCH += 1
+                return 0
+
+            cb_qi = qi_t(_qi)
+            cb_ar = ar_t(_addref)
+            cb_rl = ar_t(_release)
+            cb_st = st_t(_bump)
+            cb_ad = ad_t(_bump)
+            cb_rm = ad_t(_bump)
+            cb_df = df_t(_bump)
+            cb_pr = pr_t(_bump)
+            vtbl = _NotifVtbl(cb_qi, cb_ar, cb_rl, cb_st, cb_ad, cb_rm, cb_df, cb_pr)
+            obj = _NotifObj(ctypes.pointer(vtbl))
+
+            ole32.CoInitializeEx(None, _COINIT_MULTITHREADED)
+            enum = ctypes.c_void_p()
+            hr = ole32.CoCreateInstance(
+                ctypes.byref(_CLSID_MM_DEVICE_ENUMERATOR),
+                None,
+                23,  # CLSCTX_ALL
+                ctypes.byref(_IID_IMM_DEVICE_ENUMERATOR),
+                ctypes.byref(enum),
+            )
+            if hr < 0 or not enum.value:
+                return False
+
+            hr_reg = _vcall(enum, 6, ctypes.c_long, [ctypes.c_void_p], ctypes.byref(obj))
+            if hr_reg < 0:
+                _com_release(enum)
+                return False
+
+            _AUDIO_NOTIF_ENUM = enum
+            _AUDIO_NOTIF_REFS = (obj, vtbl, cb_qi, cb_ar, cb_rl, cb_st, cb_ad, cb_rm, cb_df, cb_pr)
+            _AUDIO_NOTIF_ACTIVE = True
+            atexit.register(_shutdown_audio_notif_watcher)
+            return True
+        except Exception as exc:
+            logger.debug("Core Audio IMMNotificationClient registration fallback: %s", exc)
+            return False
+
+
+def _release_audio_tls_proxies() -> None:
+    slots = getattr(_AUDIO_TLS, "ep_slots", None)
+    if not slots:
+        return
+    for sl in slots:
+        if sl is None:
+            continue
+        for p in (sl[3], sl[4]):
+            if p is not None and p.value:
+                try:
+                    _com_release(p)
+                except Exception:
+                    pass
+    _AUDIO_TLS.ep_slots = [None, None]
 
 
 def _ensure_audio_com_bound() -> None:
@@ -7132,6 +7294,7 @@ def _get_audio_tls_enumerator(force_recreate: bool = False) -> ctypes.c_void_p |
         if cached is not None and cached.value:
             return cached
     else:
+        _release_audio_tls_proxies()
         old = getattr(_AUDIO_TLS, "enum", None)
         if old is not None and old.value:
             try:
@@ -7332,6 +7495,209 @@ def _read_audio_endpoint(
         _com_release(dev)
 
 
+def _bind_audio_proxy_slot(enum_ptr: ctypes.c_void_p, data_flow: int, epoch: int) -> list[Any]:
+    """Binds live `IAudioEndpointVolume` + `IAudioMeterInformation` COM proxies for `data_flow` at `epoch`."""
+    (
+        dev,
+        p_dev,
+        ps,
+        p_ps,
+        pv,
+        p_pv,
+        _aev,
+        _p_aev,
+        _am,
+        _p_am,
+        _f_vol,
+        _p_vol,
+        _b_mut,
+        _p_mut,
+        _u_ch,
+        _p_ch,
+        _f_pk,
+        _p_pk,
+        p_pkey_name,
+        p_iid_vol,
+        p_iid_meter,
+    ) = _get_audio_tls_scratch()
+    dev.value = None
+    hr_d = _vcall(
+        enum_ptr,
+        4,  # IMMDeviceEnumerator::GetDefaultAudioEndpoint
+        ctypes.c_long,
+        [ctypes.c_int, ctypes.c_int, ctypes.POINTER(ctypes.c_void_p)],
+        data_flow,
+        0,  # eConsole
+        p_dev,
+    )
+    if hr_d < 0 or not dev.value:
+        return [epoch, False, "", None, None, int(hr_d)]
+
+    dev_name = ""
+    ep_vol = ctypes.c_void_p()
+    ep_mtr = ctypes.c_void_p()
+    try:
+        ps.value = None
+        if (
+            _vcall(dev, 4, ctypes.c_long, [wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)], 0, p_ps) >= 0
+            and ps.value
+        ):
+            try:
+                pv.vt = 0
+                pv.ptr = None
+                if (
+                    _vcall(
+                        ps,
+                        5,  # IPropertyStore::GetValue
+                        ctypes.c_long,
+                        [ctypes.POINTER(_AUDIO_PROPERTYKEY), ctypes.POINTER(_AUDIO_PROPVARIANT)],
+                        p_pkey_name,
+                        p_pv,
+                    )
+                    >= 0
+                ):
+                    try:
+                        if pv.vt == 31 and pv.ptr:
+                            dev_name = ctypes.wstring_at(pv.ptr)[:160]
+                    finally:
+                        ole32.PropVariantClear(p_pv)
+            finally:
+                _com_release(ps)
+
+        _vcall(
+            dev,
+            3,  # IMMDevice::Activate(IAudioEndpointVolume)
+            ctypes.c_long,
+            [ctypes.POINTER(_GUID), wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+            p_iid_vol,
+            23,
+            None,
+            ctypes.byref(ep_vol),
+        )
+        _vcall(
+            dev,
+            3,  # IMMDevice::Activate(IAudioMeterInformation)
+            ctypes.c_long,
+            [ctypes.POINTER(_GUID), wintypes.DWORD, ctypes.c_void_p, ctypes.POINTER(ctypes.c_void_p)],
+            p_iid_meter,
+            23,
+            None,
+            ctypes.byref(ep_mtr),
+        )
+    finally:
+        _com_release(dev)
+    return [epoch, True, dev_name, ep_vol if ep_vol.value else None, ep_mtr if ep_mtr.value else None, 0]
+
+
+def _read_audio_endpoint_event_bound(
+    enum_ptr: ctypes.c_void_p,
+    data_flow: int,
+    *,
+    peak_threshold: float,
+) -> dict[str, Any]:
+    """Reads LIVE uncached volume, mute, channels, and peak level via OS-event-invalidated COM proxies."""
+    slots = getattr(_AUDIO_TLS, "ep_slots", None)
+    if slots is None:
+        slots = [None, None]
+        _AUDIO_TLS.ep_slots = slots
+
+    (
+        _dev,
+        _p_dev,
+        _ps,
+        _p_ps,
+        _pv,
+        _p_pv,
+        _aev,
+        _p_aev,
+        _am,
+        _p_am,
+        f_vol,
+        p_vol,
+        b_mut,
+        p_mut,
+        u_ch,
+        p_ch,
+        f_pk,
+        p_pk,
+        _p_pkey_name,
+        _p_iid_vol,
+        _p_iid_meter,
+    ) = _get_audio_tls_scratch()
+
+    for attempt in range(2):
+        cur_epoch = _AUDIO_NOTIF_EPOCH
+        sl = slots[data_flow]
+        if sl is None or sl[0] != cur_epoch:
+            if sl is not None:
+                for p in (sl[3], sl[4]):
+                    if p is not None and p.value:
+                        try:
+                            _com_release(p)
+                        except Exception:
+                            pass
+            sl = _bind_audio_proxy_slot(enum_ptr, data_flow, cur_epoch)
+            slots[data_flow] = sl
+
+        if not sl[1]:
+            return {
+                "available": False,
+                "device_name": "",
+                "volume_pct": None,
+                "is_muted": None,
+                "channels": 0,
+                "peak_level": 0.0,
+                "is_active_signal": False,
+                "_hr": sl[5],
+            }
+
+        ep_vol = sl[3]
+        ep_mtr = sl[4]
+        vol_pct: float | None = None
+        is_muted: bool | None = None
+        channels = 0
+        peak_val = 0.0
+        stale = False
+
+        if ep_vol is not None and ep_vol.value:
+            f_vol.value = 0.0
+            b_mut.value = 0
+            u_ch.value = 0
+            hr_v = _vcall(ep_vol, 9, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], p_vol)
+            hr_m = _vcall(ep_vol, 15, ctypes.c_long, [ctypes.POINTER(wintypes.BOOL)], p_mut)
+            hr_c = _vcall(ep_vol, 5, ctypes.c_long, [ctypes.POINTER(wintypes.UINT)], p_ch)
+            if hr_v < 0 or hr_m < 0 or hr_c < 0:
+                stale = True
+            else:
+                vol_pct = round(max(0.0, min(100.0, float(f_vol.value) * 100.0)), 1)
+                is_muted = bool(b_mut.value)
+                channels = int(u_ch.value)
+
+        if not stale and ep_mtr is not None and ep_mtr.value:
+            f_pk.value = 0.0
+            hr_p = _vcall(ep_mtr, 3, ctypes.c_long, [ctypes.POINTER(ctypes.c_float)], p_pk)
+            if hr_p < 0:
+                stale = True
+            else:
+                peak_val = max(0.0, min(1.0, float(f_pk.value)))
+
+        if stale and attempt == 0:
+            sl[0] = -1
+            continue
+
+        return {
+            "available": True,
+            "device_name": sl[2],
+            "volume_pct": vol_pct,
+            "is_muted": is_muted,
+            "channels": channels,
+            "peak_level": round(peak_val, 5),
+            "is_active_signal": bool(peak_val >= peak_threshold and not is_muted),
+        }
+
+    return _read_audio_endpoint(enum_ptr, data_flow, peak_threshold=peak_threshold)
+
+
 def read_win32_audio_state(
     *,
     include_capture: bool = True,
@@ -7339,10 +7705,12 @@ def read_win32_audio_state(
 ) -> dict[str, Any] | None:
     """Zero-screenshot pure-`ctypes` Windows Core Audio endpoint state & peak meter reader.
 
-    Uses only Microsoft-signed `ole32.dll` (`IMMDeviceEnumerator`, `IAudioEndpointVolume`,
-    `IAudioMeterInformation`, `IPropertyStore`) — strictly read-only, never records audio samples
-    and never mutates volume or mute state. Reuses a per-thread COM MTA `IMMDeviceEnumerator` and
-    TLS scratch buffers with automatic self-healing recreate on stale COM errors.
+    Uses only Microsoft-signed `ole32.dll` (`IMMDeviceEnumerator`, `IMMNotificationClient`,
+    `IAudioEndpointVolume`, `IAudioMeterInformation`, `IPropertyStore`) — strictly read-only,
+    never records audio samples and never mutates volume or mute state. Registers one process-global
+    `IMMNotificationClient` for instant OS-pushed topology invalidation so threads can reuse bound
+    COM endpoint proxies while executing live uncached volume, mute, channel, and peak-meter RPCs
+    on every call (with automatic self-healing fallback).
     """
     if not IS_WINDOWS or ole32 is None:
         return None
@@ -7352,15 +7720,18 @@ def read_win32_audio_state(
         if enum is None:
             return None
 
-        render = _read_audio_endpoint(enum, 0, peak_threshold=peak_threshold)
+        use_bound = _ensure_audio_notif_watcher()
+        reader_fn = _read_audio_endpoint_event_bound if use_bound else _read_audio_endpoint
+
+        render = reader_fn(enum, 0, peak_threshold=peak_threshold)
         if not render["available"] and render.get("_hr") in _AUDIO_STALE_HRS:
             enum = _get_audio_tls_enumerator(force_recreate=True)
             if enum is None:
                 return None
-            render = _read_audio_endpoint(enum, 0, peak_threshold=peak_threshold)
+            render = reader_fn(enum, 0, peak_threshold=peak_threshold)
 
         capture = (
-            _read_audio_endpoint(enum, 1, peak_threshold=peak_threshold)
+            reader_fn(enum, 1, peak_threshold=peak_threshold)
             if include_capture
             else {
                 "available": False,
@@ -18725,6 +19096,177 @@ def read_win32_windows_smartscreen_and_exploit_protection_posture() -> dict[str,
     except Exception as exc:
         logger.debug("read_win32_windows_smartscreen_and_exploit_protection_posture failed: %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 94th Zero-Coordinate Primitive: read_windows_sign_in_and_lock_policy_posture
+# ---------------------------------------------------------------------------
+
+class _USER_MODALS_INFO_0(ctypes.Structure):
+    _fields_ = [
+        ("usrmod0_min_passwd_len", wintypes.DWORD),
+        ("usrmod0_max_passwd_age", wintypes.DWORD),
+        ("usrmod0_min_passwd_age", wintypes.DWORD),
+        ("usrmod0_force_logoff", wintypes.DWORD),
+        ("usrmod0_password_hist_len", wintypes.DWORD),
+    ]
+
+
+class _USER_MODALS_INFO_3(ctypes.Structure):
+    _fields_ = [
+        ("usrmod3_lockout_duration", wintypes.DWORD),
+        ("usrmod3_lockout_observation_window", wintypes.DWORD),
+        ("usrmod3_lockout_threshold", wintypes.DWORD),
+    ]
+
+
+_NETAPI32_LOCK = threading.Lock()
+_NETAPI32_DLL: Any = None
+
+
+def _get_netapi32_dll() -> Any:
+    global _NETAPI32_DLL
+    if _NETAPI32_DLL is not None:
+        return _NETAPI32_DLL
+    with _NETAPI32_LOCK:
+        if _NETAPI32_DLL is not None:
+            return _NETAPI32_DLL
+        net = ctypes.WinDLL("netapi32", use_last_error=True)
+        net.NetUserModalsGet.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, ctypes.POINTER(ctypes.c_void_p)]
+        net.NetUserModalsGet.restype = wintypes.DWORD
+        net.NetApiBufferFree.argtypes = [ctypes.c_void_p]
+        net.NetApiBufferFree.restype = wintypes.DWORD
+        _NETAPI32_DLL = net
+        return net
+
+
+def read_win32_windows_sign_in_and_lock_policy_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-elevation, zero-PII Windows Sign-In, Lock-Screen & Account Lockout Policy sentinel.
+
+    Uses only Microsoft-signed `netapi32.dll` (`NetUserModalsGet` levels 0 & 3) and non-elevated
+    HKLM/HKCU `winreg` reads. Never reads usernames (`DefaultUserName`), passwords (`DefaultPassword`),
+    SIDs, domain names, user account lists, or legal notice text content.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        min_pw_len = 0
+        max_pw_age_days: int | None = None
+        pw_hist_len = 0
+        lockout_threshold = 0
+        lockout_dur_min = 0
+        lockout_obs_min = 0
+
+        try:
+            net = _get_netapi32_dll()
+            buf0 = ctypes.c_void_p()
+            if net.NetUserModalsGet(None, 0, ctypes.byref(buf0)) == 0 and buf0.value:
+                try:
+                    s0 = ctypes.cast(buf0, ctypes.POINTER(_USER_MODALS_INFO_0)).contents
+                    min_pw_len = int(s0.usrmod0_min_passwd_len)
+                    max_age_sec = int(s0.usrmod0_max_passwd_age)
+                    max_pw_age_days = None if max_age_sec == 0xFFFFFFFF else (max_age_sec // 86400)
+                    pw_hist_len = int(s0.usrmod0_password_hist_len)
+                finally:
+                    net.NetApiBufferFree(buf0)
+
+            buf3 = ctypes.c_void_p()
+            if net.NetUserModalsGet(None, 3, ctypes.byref(buf3)) == 0 and buf3.value:
+                try:
+                    s3 = ctypes.cast(buf3, ctypes.POINTER(_USER_MODALS_INFO_3)).contents
+                    lockout_threshold = int(s3.usrmod3_lockout_threshold)
+                    dur_sec = int(s3.usrmod3_lockout_duration)
+                    obs_sec = int(s3.usrmod3_lockout_observation_window)
+                    lockout_dur_min = -1 if dur_sec == 0xFFFFFFFF else (dur_sec // 60)
+                    lockout_obs_min = obs_sec // 60
+                finally:
+                    net.NetApiBufferFree(buf3)
+        except Exception:
+            pass
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        hkcu = winreg.HKEY_CURRENT_USER
+        kread = winreg.KEY_READ
+
+        def _q(hive: int, subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(hive, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        # Winlogon numeric/boolean flags ONLY (never queries DefaultUserName/DefaultPassword/DefaultDomainName)
+        auto_v = _q(hklm, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", "AutoAdminLogon")
+        auto_logon = (isinstance(auto_v, str) and auto_v.strip() == "1") or (isinstance(auto_v, int) and auto_v == 1)
+
+        cached_v = _q(hklm, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", "CachedLogonsCount")
+        cached_logons = 0
+        if isinstance(cached_v, int):
+            cached_logons = max(0, cached_v)
+        elif isinstance(cached_v, str):
+            try:
+                cached_logons = max(0, int(cached_v.strip()))
+            except ValueError:
+                cached_logons = 0
+
+        inact_v = _q(hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "InactivityTimeoutSecs")
+        inactivity_secs = max(0, int(inact_v)) if isinstance(inact_v, int) else 0
+
+        cad_v = _q(hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "DisableCAD")
+        require_cad = isinstance(cad_v, int) and cad_v == 0
+
+        hide_last_v = _q(hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "dontdisplaylastusername")
+        hide_last_user = isinstance(hide_last_v, int) and hide_last_v == 1
+
+        # Boolean presence check ONLY (never returns or stores banner text content)
+        ln_cap = _q(hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "legalnoticecaption")
+        ln_txt = _q(hklm, r"SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System", "legalnoticetext")
+        legal_banner = bool(
+            (isinstance(ln_cap, str) and ln_cap.strip()) or (isinstance(ln_txt, str) and ln_txt.strip())
+        )
+
+        dyn_v = _q(hkcu, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\Winlogon", "EnableGoodbye")
+        dynamic_lock = isinstance(dyn_v, int) and dyn_v == 1
+
+        no_ls_v = _q(hklm, r"SOFTWARE\Policies\Microsoft\Windows\Personalization", "NoLockScreen")
+        lock_screen_disabled = isinstance(no_ls_v, int) and no_ls_v == 1
+
+        pwless_v = _q(
+            hklm,
+            r"SOFTWARE\Microsoft\Windows NT\CurrentVersion\PasswordLess\Device",
+            "DevicePasswordLessBuildVersion",
+        )
+        passwordless_hello = isinstance(pwless_v, int) and pwless_v == 2
+
+        lockout_enabled = lockout_threshold > 0
+        unattended_safe = bool(inactivity_secs == 0 and (not dynamic_lock) and (not legal_banner))
+
+        return {
+            "auto_admin_logon_enabled": auto_logon,
+            "cached_logons_count": cached_logons,
+            "inactivity_lock_timeout_secs": inactivity_secs,
+            "dynamic_lock_enabled": dynamic_lock,
+            "require_ctrl_alt_del_logon": require_cad,
+            "hide_last_signed_in_user": hide_last_user,
+            "legal_notice_banner_present": legal_banner,
+            "lock_screen_disabled_by_policy": lock_screen_disabled,
+            "passwordless_windows_hello_only": passwordless_hello,
+            "min_password_length": min_pw_len,
+            "max_password_age_days": max_pw_age_days,
+            "password_history_length": pw_hist_len,
+            "account_lockout_enabled": lockout_enabled,
+            "lockout_threshold": lockout_threshold,
+            "lockout_duration_minutes": lockout_dur_min,
+            "lockout_observation_window_minutes": lockout_obs_min,
+            "unattended_lock_policy_safe": unattended_safe,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_sign_in_and_lock_policy_posture failed: %s", exc)
+        return None
+
 
 
 

@@ -24349,6 +24349,371 @@ async def execute_read_windows_smartscreen_and_exploit_protection_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 94th Zero-Coordinate Semantic Primitive: `read_windows_sign_in_and_lock_policy_posture`
+# ---------------------------------------------------------------------------
+
+_READ_SIGN_IN_LOCK_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_auto_admin_logon_disabled",
+        "expect_account_lockout_enabled",
+        "expect_no_inactivity_lock_timeout",
+        "expect_dynamic_lock_disabled",
+        "expect_no_legal_notice_banner",
+        "expect_passwordless_hello_only",
+        "expect_unattended_lock_policy_safe",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsSignInAndLockPolicyPostureSpec:
+    expect_auto_admin_logon_disabled: bool | None = None
+    expect_account_lockout_enabled: bool | None = None
+    expect_no_inactivity_lock_timeout: bool | None = None
+    expect_dynamic_lock_disabled: bool | None = None
+    expect_no_legal_notice_banner: bool | None = None
+    expect_passwordless_hello_only: bool | None = None
+    expect_unattended_lock_policy_safe: bool | None = None
+
+
+_RSIL_NEW = object.__new__
+_RSIL_S0 = ReadWindowsSignInAndLockPolicyPostureSpec.expect_auto_admin_logon_disabled.__set__
+_RSIL_S1 = ReadWindowsSignInAndLockPolicyPostureSpec.expect_account_lockout_enabled.__set__
+_RSIL_S2 = ReadWindowsSignInAndLockPolicyPostureSpec.expect_no_inactivity_lock_timeout.__set__
+_RSIL_S3 = ReadWindowsSignInAndLockPolicyPostureSpec.expect_dynamic_lock_disabled.__set__
+_RSIL_S4 = ReadWindowsSignInAndLockPolicyPostureSpec.expect_no_legal_notice_banner.__set__
+_RSIL_S5 = ReadWindowsSignInAndLockPolicyPostureSpec.expect_passwordless_hello_only.__set__
+_RSIL_S6 = ReadWindowsSignInAndLockPolicyPostureSpec.expect_unattended_lock_policy_safe.__set__
+
+
+def _new_read_windows_sign_in_and_lock_policy_posture_spec(
+    expect_auto_admin_logon_disabled: bool | None = None,
+    expect_account_lockout_enabled: bool | None = None,
+    expect_no_inactivity_lock_timeout: bool | None = None,
+    expect_dynamic_lock_disabled: bool | None = None,
+    expect_no_legal_notice_banner: bool | None = None,
+    expect_passwordless_hello_only: bool | None = None,
+    expect_unattended_lock_policy_safe: bool | None = None,
+    _new: Any = _RSIL_NEW,
+    _cls: Any = ReadWindowsSignInAndLockPolicyPostureSpec,
+    _s0: Any = _RSIL_S0,
+    _s1: Any = _RSIL_S1,
+    _s2: Any = _RSIL_S2,
+    _s3: Any = _RSIL_S3,
+    _s4: Any = _RSIL_S4,
+    _s5: Any = _RSIL_S5,
+    _s6: Any = _RSIL_S6,
+) -> ReadWindowsSignInAndLockPolicyPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_auto_admin_logon_disabled)
+    _s1(obj, expect_account_lockout_enabled)
+    _s2(obj, expect_no_inactivity_lock_timeout)
+    _s3(obj, expect_dynamic_lock_disabled)
+    _s4(obj, expect_no_legal_notice_banner)
+    _s5(obj, expect_passwordless_hello_only)
+    _s6(obj, expect_unattended_lock_policy_safe)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsSignInAndLockPolicyPostureOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | denied | unavailable | blocked_by_emergency_stop
+    auto_admin_logon_enabled: bool = False
+    cached_logons_count: int = 0
+    inactivity_lock_timeout_secs: int = 0
+    dynamic_lock_enabled: bool = False
+    require_ctrl_alt_del_logon: bool = False
+    hide_last_signed_in_user: bool = False
+    legal_notice_banner_present: bool = False
+    lock_screen_disabled_by_policy: bool = False
+    passwordless_windows_hello_only: bool = False
+    min_password_length: int = 0
+    max_password_age_days: int | None = None
+    password_history_length: int = 0
+    account_lockout_enabled: bool = False
+    lockout_threshold: int = 0
+    lockout_duration_minutes: int = 0
+    lockout_observation_window_minutes: int = 0
+    unattended_lock_policy_safe: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: int | None = None
+    rule_id: str | None = None
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: UiaTreeSnapshot | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "auto_admin_logon_enabled": self.auto_admin_logon_enabled,
+            "cached_logons_count": self.cached_logons_count,
+            "inactivity_lock_timeout_secs": self.inactivity_lock_timeout_secs,
+            "dynamic_lock_enabled": self.dynamic_lock_enabled,
+            "require_ctrl_alt_del_logon": self.require_ctrl_alt_del_logon,
+            "hide_last_signed_in_user": self.hide_last_signed_in_user,
+            "legal_notice_banner_present": self.legal_notice_banner_present,
+            "lock_screen_disabled_by_policy": self.lock_screen_disabled_by_policy,
+            "passwordless_windows_hello_only": self.passwordless_windows_hello_only,
+            "min_password_length": self.min_password_length,
+            "max_password_age_days": self.max_password_age_days,
+            "password_history_length": self.password_history_length,
+            "account_lockout_enabled": self.account_lockout_enabled,
+            "lockout_threshold": self.lockout_threshold,
+            "lockout_duration_minutes": self.lockout_duration_minutes,
+            "lockout_observation_window_minutes": self.lockout_observation_window_minutes,
+            "unattended_lock_policy_safe": self.unattended_lock_policy_safe,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_sign_in_and_lock_policy_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsSignInAndLockPolicyPostureSpec:
+    """Validates a `kind: 'read_windows_sign_in_and_lock_policy_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_sign_in_and_lock_policy_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_sign_in_and_lock_policy_posture"
+        and kind_v.strip().lower() != "read_windows_sign_in_and_lock_policy_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_sign_in_and_lock_policy_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_sign_in_and_lock_policy_posture_spec()
+    if not (raw.keys() <= _READ_SIGN_IN_LOCK_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_SIGN_IN_LOCK_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_sign_in_and_lock_policy_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    vals: list[bool | None] = []
+    for fname in (
+        "expect_auto_admin_logon_disabled",
+        "expect_account_lockout_enabled",
+        "expect_no_inactivity_lock_timeout",
+        "expect_dynamic_lock_disabled",
+        "expect_no_legal_notice_banner",
+        "expect_passwordless_hello_only",
+        "expect_unattended_lock_policy_safe",
+    ):
+        v = raw.get(fname)
+        if v is not None and type(v) is not bool:
+            raise ValueError(f"read_windows_sign_in_and_lock_policy_posture.{fname} must be a boolean")
+        vals.append(v)
+
+    return _new_read_windows_sign_in_and_lock_policy_posture_spec(*vals)
+
+
+def _default_native_windows_sign_in_and_lock_policy_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_sign_in_and_lock_policy_posture
+
+        return read_win32_windows_sign_in_and_lock_policy_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_sign_in_and_lock_policy_posture(
+    spec: ReadWindowsSignInAndLockPolicyPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_sign_in_lock_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsSignInAndLockPolicyPostureOutcome:
+    """Zero-screenshot, zero-elevation, zero-PII Windows Sign-In, Lock-Screen & Account Lockout Policy sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsSignInAndLockPolicyPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_sign_in_and_lock_policy_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsSignInAndLockPolicyPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_sign_in_and_lock_policy_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_sign_in_lock_fn
+        if native_sign_in_lock_fn is not None
+        else _default_native_windows_sign_in_and_lock_policy_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsSignInAndLockPolicyPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="sign_in_lock_policy_unavailable",
+            reason=(
+                f"read_windows_sign_in_and_lock_policy_posture: Windows sign-in/lock policy unavailable "
+                f"({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    auto_logon = bool(raw.get("auto_admin_logon_enabled", False))
+    cached_logons = max(0, int(raw.get("cached_logons_count") or 0))
+    inact_secs = max(0, int(raw.get("inactivity_lock_timeout_secs") or 0))
+    dyn_lock = bool(raw.get("dynamic_lock_enabled", False))
+    req_cad = bool(raw.get("require_ctrl_alt_del_logon", False))
+    hide_last = bool(raw.get("hide_last_signed_in_user", False))
+    legal_banner = bool(raw.get("legal_notice_banner_present", False))
+    ls_disabled = bool(raw.get("lock_screen_disabled_by_policy", False))
+    pwless_hello = bool(raw.get("passwordless_windows_hello_only", False))
+    min_pw = max(0, int(raw.get("min_password_length") or 0))
+    max_pw_raw = raw.get("max_password_age_days")
+    max_pw_days = int(max_pw_raw) if isinstance(max_pw_raw, int) and not isinstance(max_pw_raw, bool) else None
+    pw_hist = max(0, int(raw.get("password_history_length") or 0))
+    lock_thr = max(0, int(raw.get("lockout_threshold") or 0))
+    lock_en = bool(raw.get("account_lockout_enabled", lock_thr > 0))
+    lock_dur = int(raw.get("lockout_duration_minutes") or 0)
+    lock_obs = max(0, int(raw.get("lockout_observation_window_minutes") or 0))
+    unatt_safe = bool(
+        raw.get(
+            "unattended_lock_policy_safe",
+            inact_secs == 0 and (not dyn_lock) and (not legal_banner),
+        )
+    )
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "auto_admin_logon_enabled": auto_logon,
+        "cached_logons_count": cached_logons,
+        "inactivity_lock_timeout_secs": inact_secs,
+        "dynamic_lock_enabled": dyn_lock,
+        "require_ctrl_alt_del_logon": req_cad,
+        "hide_last_signed_in_user": hide_last,
+        "legal_notice_banner_present": legal_banner,
+        "lock_screen_disabled_by_policy": ls_disabled,
+        "passwordless_windows_hello_only": pwless_hello,
+        "min_password_length": min_pw,
+        "max_password_age_days": max_pw_days,
+        "password_history_length": pw_hist,
+        "account_lockout_enabled": lock_en,
+        "lockout_threshold": lock_thr,
+        "lockout_duration_minutes": lock_dur,
+        "lockout_observation_window_minutes": lock_obs,
+        "unattended_lock_policy_safe": unatt_safe,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (
+            spec.expect_auto_admin_logon_disabled,
+            not auto_logon,
+            "auto_admin_logon_disabled",
+            "auto_admin_logon_enabled_unexpected",
+        ),
+        (
+            spec.expect_account_lockout_enabled,
+            lock_en,
+            "account_lockout_enabled",
+            "account_lockout_mismatch",
+        ),
+        (
+            spec.expect_no_inactivity_lock_timeout,
+            inact_secs == 0,
+            "no_inactivity_lock_timeout",
+            "inactivity_lock_timeout_configured",
+        ),
+        (
+            spec.expect_dynamic_lock_disabled,
+            not dyn_lock,
+            "dynamic_lock_disabled",
+            "dynamic_lock_enabled_unexpected",
+        ),
+        (
+            spec.expect_no_legal_notice_banner,
+            not legal_banner,
+            "no_legal_notice_banner",
+            "legal_notice_banner_present",
+        ),
+        (
+            spec.expect_passwordless_hello_only,
+            pwless_hello,
+            "passwordless_windows_hello_only",
+            "passwordless_hello_mismatch",
+        ),
+        (
+            spec.expect_unattended_lock_policy_safe,
+            unatt_safe,
+            "unattended_lock_policy_safe",
+            "unattended_lock_policy_unsafe",
+        ),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsSignInAndLockPolicyPostureOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=(
+                    f"read_windows_sign_in_and_lock_policy_posture expected {fname}={exp_v}, "
+                    f"got {got_v} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadWindowsSignInAndLockPolicyPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_sign_in_and_lock_policy_posture: auto_logon={auto_logon}, "
+            f"inactivity_lock={inact_secs}s, dynamic_lock={dyn_lock}, lockout_thr={lock_thr}, "
+            f"pwless_hello={pwless_hello}, unattended_safe={unatt_safe} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+
 
 
 
