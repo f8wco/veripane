@@ -147,70 +147,98 @@ class WaitUntilOutcome:
         }
 
 
+_WAIT_VALUE_REQUIRED_CONDS = frozenset({"window_title", "process_name", "uia_text", "ocr_text"})
+
+
+def _check_wait_int(raw: dict[str, Any], index: int, name: str, default: int, lo: int, hi: int) -> int:
+    v = raw.get(name, default)
+    if type(v) is int:
+        if lo <= v <= hi:
+            return v
+    elif isinstance(v, int) and not isinstance(v, bool) and lo <= v <= hi:
+        return int(v)
+    raise ValueError(
+        f"Validation failed at 'actions[{index}].{name}': must be integer in [{lo}, {hi}], got {v!r}"
+    )
+
+
+def _check_wait_float(raw: dict[str, Any], index: int, name: str, default: float, lo: float, hi: float) -> float:
+    v = raw.get(name, default)
+    vt = type(v)
+    if vt is float or vt is int:
+        fv = float(v)
+        if lo <= fv <= hi:
+            return fv
+    elif isinstance(v, (int, float)) and not isinstance(v, bool):
+        fv = float(v)
+        if lo <= fv <= hi:
+            return fv
+    raise ValueError(
+        f"Validation failed at 'actions[{index}].{name}': must be number in [{lo}, {hi}], got {v!r}"
+    )
+
+
 def parse_wait_until_spec(raw: dict[str, Any], *, index: int = 0) -> WaitUntilSpec:
     """Strictly validates a `wait_until` action dict before any batch step runs."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
     if not (raw.keys() <= _WAIT_ALLOWED_KEYS):
-        extra = sorted(set(raw.keys()) - _WAIT_ALLOWED_KEYS)
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+        extra = sorted(raw.keys() - _WAIT_ALLOWED_KEYS)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     cond = raw.get("condition")
-    if not isinstance(cond, str) or cond not in VALID_WAIT_CONDITIONS:
-        raise ValueError(
-            f"Validation failed at '{prefix}.condition': must be one of {sorted(VALID_WAIT_CONDITIONS)}, got {cond!r}"
-        )
+    if type(cond) is not str or cond not in VALID_WAIT_CONDITIONS:
+        if not isinstance(cond, str) or cond not in VALID_WAIT_CONDITIONS:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].condition': must be one of {sorted(VALID_WAIT_CONDITIONS)}, got {cond!r}"
+            )
 
     value = raw.get("value", "")
     if value is None:
         value = ""
-    if not isinstance(value, str):
-        raise ValueError(f"Validation failed at '{prefix}.value': must be a string")
-    if cond in ("window_title", "process_name", "uia_text", "ocr_text") and not value.strip():
+    elif type(value) is not str and not isinstance(value, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].value': must be a string")
+    if cond in _WAIT_VALUE_REQUIRED_CONDS and not value.strip():
         raise ValueError(
-            f"Validation failed at '{prefix}.value': non-empty string required for condition='{cond}'"
+            f"Validation failed at 'actions[{index}].value': non-empty string required for condition='{cond}'"
         )
 
+    nkeys = len(raw)
+    if (nkeys == 3 and "kind" in raw and "value" in raw) or (nkeys == 2 and "kind" in raw and cond not in _WAIT_VALUE_REQUIRED_CONDS):
+        return WaitUntilSpec(condition=cond, value=value)
+
     match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
-        )
+    if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
+        if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+            )
 
     compiled_re: re.Pattern[str] | None = None
     if match_mode == "regex" and value:
         try:
             compiled_re = re.compile(value, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.value': invalid regex ({exc})") from exc
+            raise ValueError(f"Validation failed at 'actions[{index}].value': invalid regex ({exc})") from exc
 
-    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
-        v = raw.get(name, default)
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
-            raise ValueError(
-                f"Validation failed at '{prefix}.{name}': must be integer in [{lo}, {hi}], got {v!r}"
-            )
-        return int(v)
-
-    def _check_float(name: str, default: float, lo: float, hi: float) -> float:
-        v = raw.get(name, default)
-        if not isinstance(v, (int, float)) or isinstance(v, bool) or float(v) < lo or float(v) > hi:
-            raise ValueError(
-                f"Validation failed at '{prefix}.{name}': must be number in [{lo}, {hi}], got {v!r}"
-            )
-        return float(v)
-
-    timeout_ms = _check_int("timeout_ms", 5000, 100, 30000)
-    poll_ms = _check_int("poll_ms", 60, 30, 500)
-    stable_ms = _check_int("stable_ms", 250, 50, 5000)
-    min_change_ratio = _check_float("min_change_ratio", 0.005, 0.0005, 1.0)
-    max_change_ratio = _check_float("max_change_ratio", 0.003, 0.0, 1.0)
+    timeout_ms = _check_wait_int(raw, index, "timeout_ms", 5000, 100, 30000) if "timeout_ms" in raw else 5000
+    poll_ms = _check_wait_int(raw, index, "poll_ms", 60, 30, 500) if "poll_ms" in raw else 60
+    stable_ms = _check_wait_int(raw, index, "stable_ms", 250, 50, 5000) if "stable_ms" in raw else 250
+    min_change_ratio = (
+        _check_wait_float(raw, index, "min_change_ratio", 0.005, 0.0005, 1.0)
+        if "min_change_ratio" in raw
+        else 0.005
+    )
+    max_change_ratio = (
+        _check_wait_float(raw, index, "max_change_ratio", 0.003, 0.0, 1.0)
+        if "max_change_ratio" in raw
+        else 0.003
+    )
 
     negate = raw.get("negate", False)
-    if not isinstance(negate, bool):
-        raise ValueError(f"Validation failed at '{prefix}.negate': must be boolean")
+    if type(negate) is not bool:
+        raise ValueError(f"Validation failed at 'actions[{index}].negate': must be boolean")
 
     return WaitUntilSpec(
         condition=cond,
@@ -769,53 +797,60 @@ class AssertScreenOutcome:
 
 def parse_assert_screen_spec(raw: dict[str, Any], *, index: int = 0) -> AssertScreenSpec:
     """Strictly validates an `assert_screen` action dict before batch step 1 runs."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
     if not (raw.keys() <= _ASSERT_ALLOWED_KEYS):
-        extra = sorted(set(raw.keys()) - _ASSERT_ALLOWED_KEYS)
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+        extra = sorted(raw.keys() - _ASSERT_ALLOWED_KEYS)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     cond = raw.get("condition")
-    if not isinstance(cond, str) or cond not in VALID_ASSERT_CONDITIONS:
-        raise ValueError(
-            f"Validation failed at '{prefix}.condition': must be one of {sorted(VALID_ASSERT_CONDITIONS)}, got {cond!r}"
-        )
+    if type(cond) is not str or cond not in VALID_ASSERT_CONDITIONS:
+        if not isinstance(cond, str) or cond not in VALID_ASSERT_CONDITIONS:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].condition': must be one of {sorted(VALID_ASSERT_CONDITIONS)}, got {cond!r}"
+            )
 
     value = raw.get("value")
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"Validation failed at '{prefix}.value': non-empty string required")
+    if type(value) is not str and not isinstance(value, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].value': non-empty string required")
+    value_s = value.strip()
+    if not value_s:
+        raise ValueError(f"Validation failed at 'actions[{index}].value': non-empty string required")
+
+    if len(raw) == 3 and "kind" in raw:
+        return AssertScreenSpec(condition=cond, value=value_s)
 
     match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
-        )
+    if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
+        if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+            )
 
     compiled_re: re.Pattern[str] | None = None
     if match_mode == "regex":
         try:
             compiled_re = re.compile(value, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.value': invalid regex ({exc})") from exc
+            raise ValueError(f"Validation failed at 'actions[{index}].value': invalid regex ({exc})") from exc
 
     negate = raw.get("negate", False)
-    if not isinstance(negate, bool):
-        raise ValueError(f"Validation failed at '{prefix}.negate': must be boolean")
+    if type(negate) is not bool:
+        raise ValueError(f"Validation failed at 'actions[{index}].negate': must be boolean")
 
     msg = raw.get("message", "")
     if msg is None:
         msg = ""
-    if not isinstance(msg, str):
-        raise ValueError(f"Validation failed at '{prefix}.message': must be string")
+    elif type(msg) is not str and not isinstance(msg, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].message': must be string")
 
     return AssertScreenSpec(
         condition=cond,
-        value=value.strip(),
+        value=value_s,
         match_mode=match_mode,
         negate=negate,
-        message=msg.strip(),
+        message=msg.strip() if msg else "",
         compiled_regex=compiled_re,
     )
 

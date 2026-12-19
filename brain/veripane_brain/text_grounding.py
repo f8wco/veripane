@@ -1304,13 +1304,8 @@ async def resolve_type_into_target(
         await asyncio.sleep(min(poll_sec, remaining))
 
 
-def parse_scroll_until_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollUntilSpec:
-    """Strictly validates a `scroll_until` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_SCROLL_UNTIL_ALLOWED = frozenset(
+    {
         "kind",
         "value",
         "source",
@@ -1323,69 +1318,88 @@ def parse_scroll_until_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollUnt
         "y",
         "stop_on_unchanged",
     }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+)
+_READ_TEXT_ALLOWED = frozenset({"kind", "source", "filter", "match_mode", "max_items", "require_match"})
+_HOVER_TEXT_ALLOWED = frozenset({"kind", "text", "source", "match_mode", "index", "timeout_ms", "poll_ms", "dwell_ms"})
+_SET_TOGGLE_ALLOWED = frozenset({"kind", "target", "state", "match_mode", "index", "timeout_ms", "poll_ms", "verify_state"})
+_SELECT_OPTION_ALLOWED = frozenset(
+    {"kind", "target", "option", "match_mode", "index", "timeout_ms", "poll_ms", "verify_value"}
+)
+
+
+def _check_opt_coord(raw: dict[str, Any], index: int, name: str) -> int | None:
+    v = raw.get(name)
+    if v is None:
+        return None
+    if type(v) is int:
+        if 0 <= v <= 1000:
+            return v
+    elif isinstance(v, int) and not isinstance(v, bool) and 0 <= v <= 1000:
+        return int(v)
+    raise ValueError(f"Validation failed at 'actions[{index}].{name}': must be integer in [0, 1000], got {v!r}")
+
+
+def parse_scroll_until_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollUntilSpec:
+    """Strictly validates a `scroll_until` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _SCROLL_UNTIL_ALLOWED):
+        extra = sorted(raw.keys() - _SCROLL_UNTIL_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     value = raw.get("value")
-    if not isinstance(value, str) or not value.strip():
-        raise ValueError(f"Validation failed at '{prefix}.value': non-empty string required")
+    if type(value) is not str and not isinstance(value, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].value': non-empty string required")
+    value_s = value.strip()
+    if not value_s:
+        raise ValueError(f"Validation failed at 'actions[{index}].value': non-empty string required")
+
+    if len(raw) == 2 and "kind" in raw:
+        return ScrollUntilSpec(value=value_s)
 
     source = raw.get("source", "auto")
-    if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
-        )
+    if type(source) is not str or source not in VALID_CLICK_TEXT_SOURCES:
+        if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
+            )
 
     match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
-        )
+    if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
+        if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+            )
 
     compiled_re: re.Pattern[str] | None = None
     if match_mode == "regex":
         try:
             compiled_re = re.compile(value, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.value': invalid regex ({exc})") from exc
+            raise ValueError(f"Validation failed at 'actions[{index}].value': invalid regex ({exc})") from exc
 
     direction = raw.get("direction", "down")
-    if not isinstance(direction, str) or direction not in VALID_SCROLL_DIRECTIONS:
-        raise ValueError(
-            f"Validation failed at '{prefix}.direction': must be 'down' or 'up', got {direction!r}"
-        )
-
-    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
-        v = raw.get(name, default)
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
+    if type(direction) is not str or direction not in VALID_SCROLL_DIRECTIONS:
+        if not isinstance(direction, str) or direction not in VALID_SCROLL_DIRECTIONS:
             raise ValueError(
-                f"Validation failed at '{prefix}.{name}': must be integer in [{lo}, {hi}], got {v!r}"
+                f"Validation failed at 'actions[{index}].direction': must be 'down' or 'up', got {direction!r}"
             )
-        return int(v)
-
-    def _check_opt_coord(name: str) -> int | None:
-        if name not in raw or raw[name] is None:
-            return None
-        v = raw[name]
-        if not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > 1000:
-            raise ValueError(f"Validation failed at '{prefix}.{name}': must be integer in [0, 1000], got {v!r}")
-        return int(v)
 
     stop_on_unchanged = raw.get("stop_on_unchanged", True)
-    if not isinstance(stop_on_unchanged, bool):
-        raise ValueError(f"Validation failed at '{prefix}.stop_on_unchanged': boolean required")
+    if type(stop_on_unchanged) is not bool:
+        raise ValueError(f"Validation failed at 'actions[{index}].stop_on_unchanged': boolean required")
 
     return ScrollUntilSpec(
-        value=value.strip(),
+        value=value_s,
         source=source,
         match_mode=match_mode,
         direction=direction,
-        delta_y=_check_int("delta_y", 420, 60, 2400),
-        max_scrolls=_check_int("max_scrolls", 12, 1, 40),
-        step_wait_ms=_check_int("step_wait_ms", 180, 50, 2000),
-        x=_check_opt_coord("x"),
-        y=_check_opt_coord("y"),
+        delta_y=_check_spec_int(raw, index, "delta_y", 420, 60, 2400) if "delta_y" in raw else 420,
+        max_scrolls=_check_spec_int(raw, index, "max_scrolls", 12, 1, 40) if "max_scrolls" in raw else 12,
+        step_wait_ms=_check_spec_int(raw, index, "step_wait_ms", 180, 50, 2000) if "step_wait_ms" in raw else 180,
+        x=_check_opt_coord(raw, index, "x") if "x" in raw else None,
+        y=_check_opt_coord(raw, index, "y") if "y" in raw else None,
         stop_on_unchanged=stop_on_unchanged,
         compiled_regex=compiled_re,
     )
@@ -1393,51 +1407,53 @@ def parse_scroll_until_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollUnt
 
 def parse_read_text_spec(raw: dict[str, Any], *, index: int = 0) -> ReadTextSpec:
     """Strictly validates a `read_text` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "source", "filter", "match_mode", "max_items", "require_match"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _READ_TEXT_ALLOWED):
+        extra = sorted(raw.keys() - _READ_TEXT_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    if len(raw) == 1 and "kind" in raw:
+        return ReadTextSpec()
 
     source = raw.get("source", "auto")
-    if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
-        )
+    if type(source) is not str or source not in VALID_CLICK_TEXT_SOURCES:
+        if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
+            )
 
     flt = raw.get("filter", "")
-    if not isinstance(flt, str):
-        raise ValueError(f"Validation failed at '{prefix}.filter': string required")
+    if type(flt) is not str and not isinstance(flt, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].filter': string required")
+    flt_s = flt.strip() if flt else ""
 
     match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
-        )
+    if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
+        if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+            )
 
     compiled_re: re.Pattern[str] | None = None
-    if match_mode == "regex" and flt.strip():
+    if match_mode == "regex" and flt_s:
         try:
-            compiled_re = re.compile(flt.strip(), re.IGNORECASE)
+            compiled_re = re.compile(flt_s, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.filter': invalid regex ({exc})") from exc
+            raise ValueError(f"Validation failed at 'actions[{index}].filter': invalid regex ({exc})") from exc
 
-    max_items = raw.get("max_items", 40)
-    if not isinstance(max_items, int) or isinstance(max_items, bool) or max_items < 1 or max_items > 120:
-        raise ValueError(f"Validation failed at '{prefix}.max_items': must be integer in [1, 120], got {max_items!r}")
+    max_items = _check_spec_int(raw, index, "max_items", 40, 1, 120) if "max_items" in raw else 40
 
     require_match = raw.get("require_match", False)
-    if not isinstance(require_match, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_match': boolean required")
+    if type(require_match) is not bool:
+        raise ValueError(f"Validation failed at 'actions[{index}].require_match': boolean required")
 
     return ReadTextSpec(
         source=source,
-        filter=flt.strip(),
+        filter=flt_s,
         match_mode=match_mode,
-        max_items=int(max_items),
+        max_items=max_items,
         require_match=require_match,
         compiled_regex=compiled_re,
     )
@@ -1836,54 +1852,52 @@ async def execute_read_text(
 
 def parse_hover_text_spec(raw: dict[str, Any], *, index: int = 0) -> HoverTextSpec:
     """Strictly validates a `hover_text` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "text", "source", "match_mode", "index", "timeout_ms", "poll_ms", "dwell_ms"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _HOVER_TEXT_ALLOWED):
+        extra = sorted(raw.keys() - _HOVER_TEXT_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     text = raw.get("text")
-    if not isinstance(text, str) or not text.strip():
-        raise ValueError(f"Validation failed at '{prefix}.text': non-empty string required")
+    if type(text) is not str and not isinstance(text, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].text': non-empty string required")
+    text_s = text.strip()
+    if not text_s:
+        raise ValueError(f"Validation failed at 'actions[{index}].text': non-empty string required")
+
+    if len(raw) == 2 and "kind" in raw:
+        return HoverTextSpec(text=text_s)
 
     source = raw.get("source", "auto")
-    if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
-        )
+    if type(source) is not str or source not in VALID_CLICK_TEXT_SOURCES:
+        if not isinstance(source, str) or source not in VALID_CLICK_TEXT_SOURCES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].source': must be one of {sorted(VALID_CLICK_TEXT_SOURCES)}, got {source!r}"
+            )
 
     match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
-        )
+    if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
+        if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+            )
 
     compiled_re: re.Pattern[str] | None = None
     if match_mode == "regex":
         try:
             compiled_re = re.compile(text, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.text': invalid regex ({exc})") from exc
-
-    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
-        v = raw.get(name, default)
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
-            raise ValueError(
-                f"Validation failed at '{prefix}.{name}': must be integer in [{lo}, {hi}], got {v!r}"
-            )
-        return int(v)
+            raise ValueError(f"Validation failed at 'actions[{index}].text': invalid regex ({exc})") from exc
 
     return HoverTextSpec(
-        text=text.strip(),
+        text=text_s,
         source=source,
         match_mode=match_mode,
-        index=_check_int("index", 0, 0, 50),
-        timeout_ms=_check_int("timeout_ms", 2000, 0, 15000),
-        poll_ms=_check_int("poll_ms", 60, 30, 500),
-        dwell_ms=_check_int("dwell_ms", 0, 0, 3000),
+        index=_check_spec_int(raw, index, "index", 0, 0, 50) if "index" in raw else 0,
+        timeout_ms=_check_spec_int(raw, index, "timeout_ms", 2000, 0, 15000) if "timeout_ms" in raw else 2000,
+        poll_ms=_check_spec_int(raw, index, "poll_ms", 60, 30, 500) if "poll_ms" in raw else 60,
+        dwell_ms=_check_spec_int(raw, index, "dwell_ms", 0, 0, 3000) if "dwell_ms" in raw else 0,
         compiled_regex=compiled_re,
     )
 
@@ -2120,61 +2134,58 @@ async def resolve_drag_text_targets(
 
 def parse_set_toggle_spec(raw: dict[str, Any], *, index: int = 0) -> SetToggleSpec:
     """Strictly validates a `set_toggle` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "target", "state", "match_mode", "index", "timeout_ms", "poll_ms", "verify_state"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _SET_TOGGLE_ALLOWED):
+        extra = sorted(raw.keys() - _SET_TOGGLE_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     target = raw.get("target")
-    if not isinstance(target, str) or not target.strip():
-        raise ValueError(f"Validation failed at '{prefix}.target': non-empty string required")
+    if type(target) is not str and not isinstance(target, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].target': non-empty string required")
+    target_s = target.strip()
+    if not target_s:
+        raise ValueError(f"Validation failed at 'actions[{index}].target': non-empty string required")
 
     state_raw = raw.get("state")
-    if isinstance(state_raw, bool):
+    if type(state_raw) is bool:
         state = "on" if state_raw else "off"
-    elif isinstance(state_raw, str) and state_raw.strip().lower() in VALID_TOGGLE_STATES:
+    elif (type(state_raw) is str or isinstance(state_raw, str)) and state_raw.strip().lower() in VALID_TOGGLE_STATES:
         state = state_raw.strip().lower()
     else:
         raise ValueError(
-            f"Validation failed at '{prefix}.state': must be 'on', 'off', or boolean, got {state_raw!r}"
+            f"Validation failed at 'actions[{index}].state': must be 'on', 'off', or boolean, got {state_raw!r}"
         )
 
+    if len(raw) == 3 and "kind" in raw:
+        return SetToggleSpec(target=target_s, state=state)
+
     match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
-        )
+    if type(match_mode) is not str or match_mode not in VALID_MATCH_MODES:
+        if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}, got {match_mode!r}"
+            )
 
     compiled_re: re.Pattern[str] | None = None
     if match_mode == "regex":
         try:
             compiled_re = re.compile(target, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex ({exc})") from exc
-
-    def _check_int(name: str, default: int, lo: int, hi: int) -> int:
-        v = raw.get(name, default)
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
-            raise ValueError(
-                f"Validation failed at '{prefix}.{name}': must be integer in [{lo}, {hi}], got {v!r}"
-            )
-        return int(v)
+            raise ValueError(f"Validation failed at 'actions[{index}].target': invalid regex ({exc})") from exc
 
     verify_state = raw.get("verify_state", True)
-    if not isinstance(verify_state, bool):
-        raise ValueError(f"Validation failed at '{prefix}.verify_state': boolean required")
+    if type(verify_state) is not bool:
+        raise ValueError(f"Validation failed at 'actions[{index}].verify_state': boolean required")
 
     return SetToggleSpec(
-        target=target.strip(),
+        target=target_s,
         state=state,
         match_mode=match_mode,
-        index=_check_int("index", 0, 0, 50),
-        timeout_ms=_check_int("timeout_ms", 2000, 0, 15000),
-        poll_ms=_check_int("poll_ms", 60, 30, 500),
+        index=_check_spec_int(raw, index, "index", 0, 0, 50) if "index" in raw else 0,
+        timeout_ms=_check_spec_int(raw, index, "timeout_ms", 2000, 0, 15000) if "timeout_ms" in raw else 2000,
+        poll_ms=_check_spec_int(raw, index, "poll_ms", 60, 30, 500) if "poll_ms" in raw else 60,
         verify_state=verify_state,
         compiled_regex=compiled_re,
     )
@@ -2550,62 +2561,63 @@ class SelectOptionOutcome:
 
 def parse_select_option_spec(raw: dict[str, Any], *, index: int = 0) -> SelectOptionSpec:
     """Strictly validates a `select_option` action item before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "target", "option", "match_mode", "index", "timeout_ms", "poll_ms", "verify_value"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _SELECT_OPTION_ALLOWED):
+        extra = sorted(raw.keys() - _SELECT_OPTION_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     target = raw.get("target")
-    if not isinstance(target, str) or not target.strip():
-        raise ValueError(f"Validation failed at '{prefix}.target': non-empty dropdown target name required")
+    if type(target) is not str and not isinstance(target, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].target': non-empty dropdown target name required")
+    target_s = target.strip()
+    if not target_s:
+        raise ValueError(f"Validation failed at 'actions[{index}].target': non-empty dropdown target name required")
 
     option = raw.get("option")
-    if not isinstance(option, str) or not option.strip():
-        raise ValueError(f"Validation failed at '{prefix}.option': non-empty option label required")
+    if type(option) is not str and not isinstance(option, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].option': non-empty option label required")
+    option_s = option.strip()
+    if not option_s:
+        raise ValueError(f"Validation failed at 'actions[{index}].option': non-empty option label required")
+
+    if len(raw) == 3 and "kind" in raw:
+        return SelectOptionSpec(target=target_s, option=option_s)
 
     match_mode = raw.get("match_mode", "contains")
-    if match_mode not in ("contains", "exact", "regex"):
-        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of ['contains', 'exact', 'regex']")
+    if match_mode not in VALID_MATCH_MODES:
+        raise ValueError(
+            f"Validation failed at 'actions[{index}].match_mode': must be one of ['contains', 'exact', 'regex']"
+        )
 
     compiled_t: re.Pattern[str] | None = None
     compiled_o: re.Pattern[str] | None = None
     if match_mode == "regex":
         try:
-            compiled_t = re.compile(target.strip(), re.IGNORECASE)
+            compiled_t = re.compile(target_s, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.target': invalid regex ({exc})") from exc
+            raise ValueError(f"Validation failed at 'actions[{index}].target': invalid regex ({exc})") from exc
         try:
-            compiled_o = re.compile(option.strip(), re.IGNORECASE)
+            compiled_o = re.compile(option_s, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.option': invalid regex ({exc})") from exc
+            raise ValueError(f"Validation failed at 'actions[{index}].option': invalid regex ({exc})") from exc
 
-    occ_index = raw.get("index", 0)
-    if not isinstance(occ_index, int) or isinstance(occ_index, bool) or occ_index < 0 or occ_index > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': must be integer in [0, 50]")
-
-    timeout_ms = raw.get("timeout_ms", 2500)
-    if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or timeout_ms < 0 or timeout_ms > 15000:
-        raise ValueError(f"Validation failed at '{prefix}.timeout_ms': must be integer in [0, 15000]")
-
-    poll_ms = raw.get("poll_ms", 60)
-    if not isinstance(poll_ms, int) or isinstance(poll_ms, bool) or poll_ms < 30 or poll_ms > 500:
-        raise ValueError(f"Validation failed at '{prefix}.poll_ms': must be integer in [30, 500]")
+    occ_index = _check_spec_int(raw, index, "index", 0, 0, 50) if "index" in raw else 0
+    timeout_ms = _check_spec_int(raw, index, "timeout_ms", 2500, 0, 15000) if "timeout_ms" in raw else 2500
+    poll_ms = _check_spec_int(raw, index, "poll_ms", 60, 30, 500) if "poll_ms" in raw else 60
 
     verify_value = raw.get("verify_value", True)
-    if not isinstance(verify_value, bool):
-        raise ValueError(f"Validation failed at '{prefix}.verify_value': boolean required")
+    if type(verify_value) is not bool:
+        raise ValueError(f"Validation failed at 'actions[{index}].verify_value': boolean required")
 
     return SelectOptionSpec(
-        target=target.strip(),
-        option=option.strip(),
+        target=target_s,
+        option=option_s,
         match_mode=match_mode,
-        index=int(occ_index),
-        timeout_ms=int(timeout_ms),
-        poll_ms=int(poll_ms),
+        index=occ_index,
+        timeout_ms=timeout_ms,
+        poll_ms=poll_ms,
         verify_value=verify_value,
         compiled_target_regex=compiled_t,
         compiled_option_regex=compiled_o,

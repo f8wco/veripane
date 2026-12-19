@@ -14364,3 +14364,215 @@ def read_win32_security_and_defender_posture() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_security_and_defender_posture failed: %s", exc)
         return None
+
+
+class _WTS_SESSION_INFOW(ctypes.Structure):
+    _fields_ = [
+        ("SessionId", wintypes.DWORD),
+        ("pWinStationName", wintypes.LPWSTR),
+        ("State", ctypes.c_int),
+    ]
+
+
+_WTS_PROTOCOL_TYPES = {0: "console", 1: "ica", 2: "rdp"}
+_WTS_CONNECT_STATES = {
+    0: "active",
+    1: "connected",
+    2: "connect_query",
+    3: "shadow",
+    4: "disconnected",
+    5: "idle",
+    6: "listen",
+    7: "reset",
+    8: "down",
+    9: "init",
+}
+_WTS_LOCK = threading.Lock()
+_WTS_DLLS: tuple[Any, Any] | None = None
+_WTS_TLS = threading.local()
+
+
+def _get_wts_dlls() -> tuple[Any, Any]:
+    global _WTS_DLLS
+    if _WTS_DLLS is not None:
+        return _WTS_DLLS
+    with _WTS_LOCK:
+        if _WTS_DLLS is not None:
+            return _WTS_DLLS
+        wts = ctypes.WinDLL("wtsapi32", use_last_error=True)
+        wts.WTSQuerySessionInformationW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        wts.WTSQuerySessionInformationW.restype = wintypes.BOOL
+        wts.WTSEnumerateSessionsW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.POINTER(ctypes.POINTER(_WTS_SESSION_INFOW)),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        wts.WTSEnumerateSessionsW.restype = wintypes.BOOL
+        wts.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+        wts.WTSFreeMemory.restype = None
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetCurrentProcessId.argtypes = []
+        k32.GetCurrentProcessId.restype = wintypes.DWORD
+        k32.ProcessIdToSessionId.argtypes = [wintypes.DWORD, ctypes.POINTER(wintypes.DWORD)]
+        k32.ProcessIdToSessionId.restype = wintypes.BOOL
+        k32.WTSGetActiveConsoleSessionId.argtypes = []
+        k32.WTSGetActiveConsoleSessionId.restype = wintypes.DWORD
+
+        _WTS_DLLS = (wts, k32)
+        return _WTS_DLLS
+
+
+def read_win32_windows_session_info() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Terminal Services session, Console/RDP & lock-state sentinel.
+
+    Uses only Microsoft-signed `wtsapi32.dll` (`WTSQuerySessionInformationW`, `WTSEnumerateSessionsW`)
+    and `kernel32.dll` (`GetCurrentProcessId`, `ProcessIdToSessionId`, `WTSGetActiveConsoleSessionId`).
+    Never queries usernames, domain names, client hostnames, IP addresses, or station paths.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        wts, k32 = _get_wts_dlls()
+        sc = getattr(_WTS_TLS, "sc", None)
+        if sc is None:
+            sid = wintypes.DWORD(0)
+            buf = ctypes.c_void_p()
+            blen = wintypes.DWORD(0)
+            p_arr = ctypes.POINTER(_WTS_SESSION_INFOW)()
+            cnt = wintypes.DWORD(0)
+            sc = (
+                sid,
+                ctypes.byref(sid),
+                buf,
+                ctypes.byref(buf),
+                blen,
+                ctypes.byref(blen),
+                p_arr,
+                ctypes.byref(p_arr),
+                cnt,
+                ctypes.byref(cnt),
+            )
+            _WTS_TLS.sc = sc
+        sid, p_sid, buf, p_buf, blen, p_blen, p_arr, pp_arr, cnt, p_cnt = sc
+
+        sid.value = 0
+        if not k32.ProcessIdToSessionId(k32.GetCurrentProcessId(), p_sid):
+            return None
+        cur_sid = int(sid.value)
+        console_sid = int(k32.WTSGetActiveConsoleSessionId())
+        if console_sid == 0xFFFFFFFF:
+            console_sid = -1
+
+        q_info = wts.WTSQuerySessionInformationW
+        free_mem = wts.WTSFreeMemory
+
+        # 1. WTSClientProtocolType (16) -> USHORT (0=console, 1=ica, 2=rdp)
+        proto_code = -1
+        buf.value = None
+        blen.value = 0
+        if q_info(None, cur_sid, 16, p_buf, p_blen) and buf.value:
+            try:
+                if blen.value >= 2:
+                    proto_code = int(ctypes.cast(buf, ctypes.POINTER(ctypes.c_ushort)).contents.value)
+            finally:
+                free_mem(buf)
+
+        # 2. WTSConnectState (8) -> INT
+        cstate_code = -1
+        buf.value = None
+        blen.value = 0
+        if q_info(None, cur_sid, 8, p_buf, p_blen) and buf.value:
+            try:
+                if blen.value >= 4:
+                    cstate_code = int(ctypes.cast(buf, ctypes.POINTER(ctypes.c_int)).contents.value)
+            finally:
+                free_mem(buf)
+
+        # 3. WTSSessionInfoEx (25) -> WTSINFOEXW: architecture-safe SessionFlags check
+        #    x64 has 4-byte padding after Level (offset 0 -> Level, 8 -> SessionId, 12 -> State, 16 -> SessionFlags)
+        #    x86 has no padding (offset 0 -> Level, 4 -> SessionId, 8 -> State, 12 -> SessionFlags)
+        session_locked: bool | None = None
+        buf.value = None
+        blen.value = 0
+        if q_info(None, cur_sid, 25, p_buf, p_blen) and buf.value:
+            try:
+                if blen.value >= 20:
+                    ints = ctypes.cast(buf, ctypes.POINTER(ctypes.c_int))
+                    if ints[0] == 1:
+                        sflags: int | None = None
+                        if ints[2] == cur_sid:
+                            sflags = int(ints[4])
+                        elif ints[1] == cur_sid:
+                            sflags = int(ints[3])
+                        if sflags == 0:
+                            session_locked = True   # WTS_SESSIONSTATE_LOCK
+                        elif sflags == 1:
+                            session_locked = False  # WTS_SESSIONSTATE_UNLOCK
+            finally:
+                free_mem(buf)
+
+        # 4. WTSClientDisplay (19) -> RDP client resolution if RDP session
+        rdp_w = 0
+        rdp_h = 0
+        if proto_code == 2:
+            buf.value = None
+            blen.value = 0
+            if q_info(None, cur_sid, 19, p_buf, p_blen) and buf.value:
+                try:
+                    if blen.value >= 8:
+                        dw = ctypes.cast(buf, ctypes.POINTER(wintypes.DWORD))
+                        rdp_w = int(dw[0])
+                        rdp_h = int(dw[1])
+                finally:
+                    free_mem(buf)
+
+        # 5. WTSEnumerateSessionsW -> aggregate session counts ONLY (never expose station/user names)
+        tot_sessions = 0
+        act_sessions = 0
+        disc_sessions = 0
+        p_arr = ctypes.POINTER(_WTS_SESSION_INFOW)()
+        cnt.value = 0
+        if wts.WTSEnumerateSessionsW(None, 0, 1, ctypes.byref(p_arr), p_cnt) and p_arr:
+            try:
+                tot_sessions = int(cnt.value)
+                for i in range(tot_sessions):
+                    st_i = int(p_arr[i].State)
+                    if st_i == 0:
+                        act_sessions += 1
+                    elif st_i == 4:
+                        disc_sessions += 1
+            finally:
+                free_mem(p_arr)
+
+        protocol = _WTS_PROTOCOL_TYPES.get(proto_code, "unknown")
+        connect_state = _WTS_CONNECT_STATES.get(cstate_code, "unknown")
+        is_console = bool(cur_sid == console_sid and protocol == "console")
+        is_rdp = protocol == "rdp"
+        interactive_ready = bool(connect_state == "active" and session_locked is not True)
+
+        return {
+            "current_session_id": cur_sid,
+            "active_console_session_id": console_sid,
+            "is_console_session": is_console,
+            "is_rdp_session": is_rdp,
+            "protocol_type": protocol,
+            "connect_state": connect_state,
+            "session_locked": session_locked,
+            "rdp_client_resolution": [rdp_w, rdp_h],
+            "total_session_count": tot_sessions,
+            "active_session_count": act_sessions,
+            "disconnected_session_count": disc_sessions,
+            "interactive_desktop_ready": interactive_ready,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_session_info failed: %s", exc)
+        return None

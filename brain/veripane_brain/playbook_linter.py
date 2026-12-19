@@ -76,6 +76,7 @@ from veripane_brain.control_state import (
     parse_read_window_state_spec,
     parse_read_window_zorder_spec,
     parse_read_windows_services_spec,
+    parse_read_windows_session_info_spec,
 )
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -176,6 +177,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_sleep_and_display_timeouts": parse_read_sleep_and_display_timeouts_spec,
     "read_gpu_and_graphics_adapters": parse_read_gpu_and_graphics_adapters_spec,
     "read_security_and_defender_posture": parse_read_security_and_defender_posture_spec,
+    "read_windows_session_info": parse_read_windows_session_info_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,

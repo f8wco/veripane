@@ -74,6 +74,7 @@ _STEP_DURATION_KEYS = (
     "sleep_display_timeouts_result",
     "gpu_adapters_result",
     "security_posture_result",
+    "windows_session_info_result",
     "form_result",
     "window_list_result",
     "monitors_result",

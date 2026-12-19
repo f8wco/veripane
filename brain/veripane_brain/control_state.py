@@ -13429,3 +13429,286 @@ async def execute_read_security_and_defender_posture(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 71st Zero-Coordinate Primitive: `read_windows_session_info` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_READ_WIN_SESSION_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_console_session",
+        "expect_not_rdp",
+        "expect_unlocked",
+        "expect_interactive_ready",
+        "expect_connect_state",
+    }
+)
+_VALID_WTS_EXPECT_STATES = frozenset(
+    {"", "active", "connected", "connect_query", "shadow", "disconnected", "idle", "listen", "reset", "down", "init"}
+)
+
+
+@dataclass(frozen=True)
+class ReadWindowsSessionInfoSpec:
+    expect_console_session: bool | None = None
+    expect_not_rdp: bool | None = None
+    expect_unlocked: bool | None = None
+    expect_interactive_ready: bool | None = None
+    expect_connect_state: str = ""
+
+
+@dataclass
+class ReadWindowsSessionInfoOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    current_session_id: int = -1
+    active_console_session_id: int = -1
+    is_console_session: bool = False
+    is_rdp_session: bool = False
+    protocol_type: str = "unknown"
+    connect_state: str = "unknown"
+    session_locked: bool | None = None
+    rdp_client_resolution: list[int] = field(default_factory=lambda: [0, 0])
+    total_session_count: int = 0
+    active_session_count: int = 0
+    disconnected_session_count: int = 0
+    interactive_desktop_ready: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    blocked_by_emergency_stop: bool = False
+    elapsed_ms: float = 0.0
+    last_uia: UiaSnapshotMessage | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "current_session_id": self.current_session_id,
+            "active_console_session_id": self.active_console_session_id,
+            "is_console_session": self.is_console_session,
+            "is_rdp_session": self.is_rdp_session,
+            "protocol_type": self.protocol_type,
+            "connect_state": self.connect_state,
+            "session_locked": self.session_locked,
+            "rdp_client_resolution": self.rdp_client_resolution,
+            "total_session_count": self.total_session_count,
+            "active_session_count": self.active_session_count,
+            "disconnected_session_count": self.disconnected_session_count,
+            "interactive_desktop_ready": self.interactive_desktop_ready,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_session_info_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsSessionInfoSpec:
+    """Validates a `kind: 'read_windows_session_info'` action dictionary."""
+    _ = index
+    if not isinstance(raw, dict):
+        raise ValueError("read_windows_session_info action must be an object")
+    if str(raw.get("kind") or "").strip().lower() != "read_windows_session_info":
+        raise ValueError("action kind must be 'read_windows_session_info'")
+    if not (raw.keys() <= _READ_WIN_SESSION_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_WIN_SESSION_ALLOWED_FIELDS)
+        raise ValueError(f"read_windows_session_info has unsupported fields: {', '.join(unknown)}")
+
+    def _opt_bool(name: str) -> bool | None:
+        v = raw.get(name)
+        if v is None:
+            return None
+        if not isinstance(v, bool):
+            raise ValueError(f"read_windows_session_info.{name} must be a boolean")
+        return v
+
+    cs_raw = raw.get("expect_connect_state", "")
+    if cs_raw is None:
+        cs_raw = ""
+    if not isinstance(cs_raw, str):
+        raise ValueError("read_windows_session_info.expect_connect_state must be a string")
+    cs_s = cs_raw.strip().lower()
+    if cs_s not in _VALID_WTS_EXPECT_STATES:
+        raise ValueError(
+            f"read_windows_session_info.expect_connect_state must be one of {sorted(v for v in _VALID_WTS_EXPECT_STATES if v)}"
+        )
+
+    return ReadWindowsSessionInfoSpec(
+        expect_console_session=_opt_bool("expect_console_session"),
+        expect_not_rdp=_opt_bool("expect_not_rdp"),
+        expect_unlocked=_opt_bool("expect_unlocked"),
+        expect_interactive_ready=_opt_bool("expect_interactive_ready"),
+        expect_connect_state=cs_s,
+    )
+
+
+def _default_native_windows_session_info() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_session_info
+
+        return read_win32_windows_session_info()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_session_info(
+    spec: ReadWindowsSessionInfoSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_session_info_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsSessionInfoOutcome:
+    """Executes `kind: 'read_windows_session_info'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadWindowsSessionInfoOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_windows_session_info",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsSessionInfoOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_windows_session_info blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_session_info_fn if native_session_info_fn is not None else _default_native_windows_session_info
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsSessionInfoOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="windows_session_info_unavailable",
+            reason=f"read_windows_session_info: WTS session info unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    cur_sid = int(raw.get("current_session_id", -1))
+    con_sid = int(raw.get("active_console_session_id", -1))
+    is_con = bool(raw.get("is_console_session", False))
+    is_rdp = bool(raw.get("is_rdp_session", False))
+    proto = str(raw.get("protocol_type") or "unknown").lower()
+    cstate = str(raw.get("connect_state") or "unknown").lower()
+    locked_raw = raw.get("session_locked")
+    locked = locked_raw if isinstance(locked_raw, bool) else None
+    res_raw = raw.get("rdp_client_resolution")
+    rdp_res = (
+        [int(res_raw[0]), int(res_raw[1])]
+        if isinstance(res_raw, (list, tuple)) and len(res_raw) == 2
+        else [0, 0]
+    )
+    tot_s = max(0, int(raw.get("total_session_count") or 0))
+    act_s = max(0, int(raw.get("active_session_count") or 0))
+    disc_s = max(0, int(raw.get("disconnected_session_count") or 0))
+    ready = bool(raw.get("interactive_desktop_ready", cstate == "active" and locked is not True))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "current_session_id": cur_sid,
+        "active_console_session_id": con_sid,
+        "is_console_session": is_con,
+        "is_rdp_session": is_rdp,
+        "protocol_type": proto,
+        "connect_state": cstate,
+        "session_locked": locked,
+        "rdp_client_resolution": rdp_res,
+        "total_session_count": tot_s,
+        "active_session_count": act_s,
+        "disconnected_session_count": disc_s,
+        "interactive_desktop_ready": ready,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_console_session, is_con, "is_console_session", "console_session_mismatch"),
+        (spec.expect_not_rdp, not is_rdp, "not_rdp", "rdp_session_detected"),
+        (spec.expect_interactive_ready, ready, "interactive_desktop_ready", "interactive_desktop_not_ready"),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsSessionInfoOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=f"read_windows_session_info expected {fname}={exp_v}, got {got_v} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    if spec.expect_unlocked is not None:
+        unlocked_ok = (locked is False) if spec.expect_unlocked else (locked is True)
+        if not unlocked_ok:
+            return ReadWindowsSessionInfoOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="session_lock_state_mismatch",
+                reason=(
+                    f"read_windows_session_info expected unlocked={spec.expect_unlocked}, "
+                    f"got session_locked={locked!r} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_connect_state and cstate != spec.expect_connect_state:
+        return ReadWindowsSessionInfoOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="session_connect_state_mismatch",
+            reason=(
+                f"read_windows_session_info expected connect_state={spec.expect_connect_state!r}, "
+                f"got {cstate!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadWindowsSessionInfoOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_session_info: session={cur_sid} (console={con_sid}, proto={proto}, "
+            f"state={cstate}, locked={locked}, ready={ready}) in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
