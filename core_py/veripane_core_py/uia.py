@@ -14576,3 +14576,286 @@ def read_win32_windows_session_info() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_windows_session_info failed: %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 72nd Zero-Coordinate Primitive: read_wireless_and_bluetooth_radios
+# ---------------------------------------------------------------------------
+
+_WIRELESS_DLLS: tuple[Any, Any, Any] | None = None
+_WIRELESS_LOCK = threading.Lock()
+_WIRELESS_TLS = threading.local()
+
+
+class _BTH_FIND_RADIO_PARAMS(ctypes.Structure):
+    _fields_ = [("dwSize", wintypes.DWORD)]
+
+
+def _get_wireless_dlls() -> tuple[Any, Any, Any]:
+    global _WIRELESS_DLLS
+    if _WIRELESS_DLLS is not None:
+        return _WIRELESS_DLLS
+    with _WIRELESS_LOCK:
+        if _WIRELESS_DLLS is not None:
+            return _WIRELESS_DLLS
+        wlan: Any = None
+        try:
+            wlan = ctypes.WinDLL("wlanapi.dll", use_last_error=True)
+            wlan.WlanOpenHandle.argtypes = [
+                wintypes.DWORD,
+                ctypes.c_void_p,
+                ctypes.POINTER(wintypes.DWORD),
+                ctypes.POINTER(wintypes.HANDLE),
+            ]
+            wlan.WlanOpenHandle.restype = wintypes.DWORD
+            wlan.WlanCloseHandle.argtypes = [wintypes.HANDLE, ctypes.c_void_p]
+            wlan.WlanCloseHandle.restype = wintypes.DWORD
+            wlan.WlanEnumInterfaces.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_void_p),
+            ]
+            wlan.WlanEnumInterfaces.restype = wintypes.DWORD
+            wlan.WlanQueryInterface.argtypes = [
+                wintypes.HANDLE,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+                ctypes.c_void_p,
+                ctypes.POINTER(wintypes.DWORD),
+                ctypes.POINTER(ctypes.c_void_p),
+                ctypes.POINTER(wintypes.DWORD),
+            ]
+            wlan.WlanQueryInterface.restype = wintypes.DWORD
+            wlan.WlanFreeMemory.argtypes = [ctypes.c_void_p]
+            wlan.WlanFreeMemory.restype = None
+        except Exception:
+            wlan = None
+
+        bth: Any = None
+        try:
+            bth = ctypes.WinDLL("bthprops.cpl", use_last_error=True)
+            bth.BluetoothFindFirstRadio.argtypes = [
+                ctypes.POINTER(_BTH_FIND_RADIO_PARAMS),
+                ctypes.POINTER(wintypes.HANDLE),
+            ]
+            bth.BluetoothFindFirstRadio.restype = wintypes.HANDLE
+            bth.BluetoothFindNextRadio.argtypes = [
+                wintypes.HANDLE,
+                ctypes.POINTER(wintypes.HANDLE),
+            ]
+            bth.BluetoothFindNextRadio.restype = wintypes.BOOL
+            bth.BluetoothFindRadioClose.argtypes = [wintypes.HANDLE]
+            bth.BluetoothFindRadioClose.restype = wintypes.BOOL
+            bth.BluetoothIsConnectable.argtypes = [wintypes.HANDLE]
+            bth.BluetoothIsConnectable.restype = wintypes.BOOL
+            bth.BluetoothIsDiscoverable.argtypes = [wintypes.HANDLE]
+            bth.BluetoothIsDiscoverable.restype = wintypes.BOOL
+        except Exception:
+            bth = None
+
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.CloseHandle.argtypes = [wintypes.HANDLE]
+        k32.CloseHandle.restype = wintypes.BOOL
+
+        _WIRELESS_DLLS = (wlan, bth, k32)
+        return _WIRELESS_DLLS
+
+
+def read_win32_wireless_and_bluetooth_radios() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows Airplane Mode, Wi-Fi radio & Bluetooth radio posture.
+
+    Uses only Microsoft-signed `wlanapi.dll`, `bthprops.cpl`, `kernel32.dll`, and `winreg`
+    (`HKLM\\SYSTEM\\CurrentControlSet\\Control\\RadioManagement\\SystemRadioState`).
+    Never queries Wi-Fi SSIDs, BSSIDs, profiles, adapter GUIDs, MAC addresses, or Bluetooth names.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        wlan, bth, k32 = _get_wireless_dlls()
+        sc = getattr(_WIRELESS_TLS, "sc", None)
+        if sc is None:
+            neg = wintypes.DWORD(0)
+            wh = wintypes.HANDLE()
+            plist = ctypes.c_void_p()
+            qsz = wintypes.DWORD(0)
+            qdata = ctypes.c_void_p()
+            qvtype = wintypes.DWORD(0)
+            bfp = _BTH_FIND_RADIO_PARAMS(ctypes.sizeof(_BTH_FIND_RADIO_PARAMS))
+            rh = wintypes.HANDLE()
+            sc = (
+                neg,
+                ctypes.byref(neg),
+                wh,
+                ctypes.byref(wh),
+                plist,
+                ctypes.byref(plist),
+                qsz,
+                ctypes.byref(qsz),
+                qdata,
+                ctypes.byref(qdata),
+                qvtype,
+                ctypes.byref(qvtype),
+                bfp,
+                ctypes.byref(bfp),
+                rh,
+                ctypes.byref(rh),
+            )
+            _WIRELESS_TLS.sc = sc
+        (
+            neg,
+            p_neg,
+            wh,
+            p_wh,
+            plist,
+            p_plist,
+            qsz,
+            p_qsz,
+            qdata,
+            p_qdata,
+            qvtype,
+            p_qvtype,
+            _bfp,
+            p_bfp,
+            rh,
+            p_rh,
+        ) = sc
+
+        # 1. Windows Airplane Mode via SystemRadioState (1 = Airplane Mode ON, 0 = OFF)
+        airplane_mode = False
+        if winreg is not None:
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SYSTEM\CurrentControlSet\Control\RadioManagement\SystemRadioState",
+                ) as rk:
+                    val, _ = winreg.QueryValueEx(rk, "")
+                    airplane_mode = bool(int(val) == 1)
+            except OSError:
+                airplane_mode = False
+
+        # 2. Native Wi-Fi service, adapter count, connection & PHY radio state (no SSID/BSSID/GUID/MAC)
+        wifi_service_running = False
+        wifi_adapter_count = 0
+        wifi_connected_count = 0
+        wifi_radio_on = False
+        wifi_hw_off = False
+        wifi_sw_off = False
+
+        if wlan is not None:
+            neg.value = 0
+            wh.value = None
+            rc = int(wlan.WlanOpenHandle(2, None, p_neg, p_wh))
+            if rc == 0 and wh.value:
+                wifi_service_running = True
+                try:
+                    plist.value = None
+                    rc2 = int(wlan.WlanEnumInterfaces(wh, None, p_plist))
+                    if rc2 == 0 and plist.value:
+                        try:
+                            n_if = int(ctypes.cast(plist, ctypes.POINTER(wintypes.DWORD))[0])
+                            wifi_adapter_count = max(0, min(n_if, 64))
+                            base_addr = int(plist.value)
+                            for i in range(wifi_adapter_count):
+                                # WLAN_INTERFACE_INFO_LIST header = 8 bytes; WLAN_INTERFACE_INFO = 532 bytes
+                                # (GUID 16 + WCHAR[256] 512 + DWORD isState 4)
+                                entry_addr = base_addr + 8 + i * 532
+                                iface_state = int(
+                                    ctypes.cast(entry_addr + 528, ctypes.POINTER(wintypes.DWORD))[0]
+                                )
+                                if iface_state == 1:  # wlan_interface_state_connected
+                                    wifi_connected_count += 1
+                                    wifi_radio_on = True
+
+                                # wlan_intf_opcode_radio_state == 8 -> WLAN_RADIO_STATE
+                                qsz.value = 0
+                                qdata.value = None
+                                qvtype.value = 0
+                                rc3 = int(
+                                    wlan.WlanQueryInterface(
+                                        wh,
+                                        ctypes.c_void_p(entry_addr),
+                                        8,
+                                        None,
+                                        p_qsz,
+                                        p_qdata,
+                                        p_qvtype,
+                                    )
+                                )
+                                if rc3 == 0 and qdata.value:
+                                    try:
+                                        n_phy = int(
+                                            ctypes.cast(qdata, ctypes.POINTER(wintypes.DWORD))[0]
+                                        )
+                                        phy_base = int(qdata.value) + 4
+                                        for p_idx in range(min(n_phy, 64)):
+                                            arr = ctypes.cast(
+                                                phy_base + p_idx * 12,
+                                                ctypes.POINTER(wintypes.DWORD),
+                                            )
+                                            sw_s = int(arr[1])  # 1=on, 2=off
+                                            hw_s = int(arr[2])  # 1=on, 2=off
+                                            if hw_s == 2:
+                                                wifi_hw_off = True
+                                            if sw_s == 2:
+                                                wifi_sw_off = True
+                                            if sw_s == 1 and hw_s == 1:
+                                                wifi_radio_on = True
+                                    finally:
+                                        wlan.WlanFreeMemory(qdata)
+                        finally:
+                            wlan.WlanFreeMemory(plist)
+                finally:
+                    wlan.WlanCloseHandle(wh, None)
+
+        wifi_connected = wifi_connected_count > 0
+
+        # 3. Native Bluetooth local radios (no radio names or MAC addresses!)
+        bth_count = 0
+        bth_connectable = False
+        bth_discoverable = False
+        if bth is not None:
+            rh.value = None
+            fh = bth.BluetoothFindFirstRadio(p_bfp, p_rh)
+            if fh:
+                try:
+                    while True:
+                        bth_count += 1
+                        if rh.value:
+                            try:
+                                if bth.BluetoothIsConnectable(rh):
+                                    bth_connectable = True
+                                if bth.BluetoothIsDiscoverable(rh):
+                                    bth_discoverable = True
+                            finally:
+                                k32.CloseHandle(rh)
+                        rh.value = None
+                        if bth_count >= 32 or not bth.BluetoothFindNextRadio(fh, p_rh):
+                            break
+                finally:
+                    bth.BluetoothFindRadioClose(fh)
+
+        bth_present = bth_count > 0
+        any_radio = (wifi_adapter_count > 0) or bth_present
+        wireless_ready = (not airplane_mode) and (wifi_connected or wifi_radio_on or bth_connectable)
+
+        return {
+            "airplane_mode_enabled": airplane_mode,
+            "wifi_service_running": wifi_service_running,
+            "wifi_adapter_count": wifi_adapter_count,
+            "wifi_connected_count": wifi_connected_count,
+            "wifi_connected": wifi_connected,
+            "wifi_radio_on": wifi_radio_on,
+            "wifi_hardware_off": wifi_hw_off,
+            "wifi_software_off": wifi_sw_off,
+            "bluetooth_radio_present": bth_present,
+            "bluetooth_radio_count": bth_count,
+            "bluetooth_connectable": bth_connectable,
+            "bluetooth_discoverable": bth_discoverable,
+            "any_radio_present": any_radio,
+            "wireless_ready": wireless_ready,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_wireless_and_bluetooth_radios failed: %s", exc)
+        return None

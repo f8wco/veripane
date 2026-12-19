@@ -38,7 +38,7 @@ from veripane_brain.protocol import ClickAction, ScrollAction, TypeTextAction, U
 from veripane_brain.text_grounding import VALID_MATCH_MODES
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class InvokeControlSpec:
     target: str = ""
     control_type: str = ""
@@ -85,13 +85,8 @@ class InvokeControlOutcome:
         }
 
 
-def parse_invoke_control_spec(raw: dict[str, Any], *, index: int = 0) -> InvokeControlSpec:
-    """Strictly validates an `invoke_control` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_INVOKE_CONTROL_ALLOWED = frozenset(
+    (
         "kind",
         "target",
         "control_type",
@@ -101,68 +96,103 @@ def parse_invoke_control_spec(raw: dict[str, Any], *, index: int = 0) -> InvokeC
         "allow_pattern_fallback",
         "fallback_click",
         "post_delay_ms",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    )
+)
 
-    def _str_field(name: str) -> str:
-        v = raw.get(name, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
-        return v.strip()
 
-    target = _str_field("target")
-    control_type = _str_field("control_type")
-    automation_id = _str_field("automation_id")
+def parse_invoke_control_spec(raw: dict[str, Any], *, index: int = 0) -> InvokeControlSpec:
+    """Strictly validates an `invoke_control` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _INVOKE_CONTROL_ALLOWED):
+        extra = sorted(raw.keys() - _INVOKE_CONTROL_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    target = ""
+    if "target" in raw:
+        v = raw["target"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                target = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
+
+    control_type = ""
+    if "control_type" in raw:
+        v = raw["control_type"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                control_type = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].control_type': string required")
+
+    automation_id = ""
+    if "automation_id" in raw:
+        v = raw["automation_id"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                automation_id = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].automation_id': string required")
+
     if not target and not control_type and not automation_id:
         raise ValueError(
-            f"Validation failed at '{prefix}': specify at least one of 'target', 'control_type', or 'automation_id'"
+            f"Validation failed at 'actions[{index}]': specify at least one of 'target', 'control_type', or 'automation_id'"
         )
 
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
-
-    idx_val = raw.get("index", 0)
-    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
-
-    allow_fb = raw.get("allow_pattern_fallback", True)
-    if not isinstance(allow_fb, bool):
-        raise ValueError(f"Validation failed at '{prefix}.allow_pattern_fallback': boolean required")
-
-    fb_click = raw.get("fallback_click", False)
-    if not isinstance(fb_click, bool):
-        raise ValueError(f"Validation failed at '{prefix}.fallback_click': boolean required")
-
-    post_delay = raw.get("post_delay_ms", 0)
-    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
-        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
-
+    match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
-    if match_mode == "regex":
-        pattern_src = target or automation_id
-        if pattern_src:
-            try:
-                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
-            except re.error as exc:
-                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if match_mode == "regex":
+            pattern_src = target or automation_id
+            if pattern_src:
+                try:
+                    compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+                except re.error as exc:
+                    raise ValueError(f"Validation failed at 'actions[{index}]': invalid regex ({exc})") from exc
+
+    idx_val = 0
+    if "index" in raw:
+        iv = raw["index"]
+        if (type(iv) is not int and (isinstance(iv, bool) or not isinstance(iv, int))) or iv < 0 or iv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_val = iv if type(iv) is int else int(iv)
+
+    allow_fb = True
+    if "allow_pattern_fallback" in raw:
+        allow_fb = raw["allow_pattern_fallback"]
+        if type(allow_fb) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].allow_pattern_fallback': boolean required")
+
+    fb_click = False
+    if "fallback_click" in raw:
+        fb_click = raw["fallback_click"]
+        if type(fb_click) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].fallback_click': boolean required")
+
+    post_delay = 0
+    if "post_delay_ms" in raw:
+        pd = raw["post_delay_ms"]
+        if (type(pd) is not int and (isinstance(pd, bool) or not isinstance(pd, int))) or pd < 0 or pd > 5000:
+            raise ValueError(f"Validation failed at 'actions[{index}].post_delay_ms': integer in [0, 5000] required")
+        post_delay = pd if type(pd) is int else int(pd)
 
     return InvokeControlSpec(
-        target=target,
-        control_type=control_type,
-        automation_id=automation_id,
-        match_mode=match_mode,
-        index=int(idx_val),
-        allow_pattern_fallback=allow_fb,
-        fallback_click=fb_click,
-        post_delay_ms=int(post_delay),
-        compiled_regex=compiled_rx,
+        target,
+        control_type,
+        automation_id,
+        match_mode,
+        idx_val,
+        allow_fb,
+        fb_click,
+        post_delay,
+        compiled_rx,
     )
 
 
@@ -465,7 +495,7 @@ async def execute_invoke_control(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FocusControlSpec:
     target: str = ""
     control_type: str = ""
@@ -516,13 +546,8 @@ class FocusControlOutcome:
         }
 
 
-def parse_focus_control_spec(raw: dict[str, Any], *, index: int = 0) -> FocusControlSpec:
-    """Strictly validates a `focus_control` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_FOCUS_CONTROL_ALLOWED = frozenset(
+    (
         "kind",
         "target",
         "control_type",
@@ -532,68 +557,103 @@ def parse_focus_control_spec(raw: dict[str, Any], *, index: int = 0) -> FocusCon
         "verify_focus",
         "fallback_click",
         "post_delay_ms",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    )
+)
 
-    def _str_field(name: str) -> str:
-        v = raw.get(name, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
-        return v.strip()
 
-    target = _str_field("target")
-    control_type = _str_field("control_type")
-    automation_id = _str_field("automation_id")
+def parse_focus_control_spec(raw: dict[str, Any], *, index: int = 0) -> FocusControlSpec:
+    """Strictly validates a `focus_control` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _FOCUS_CONTROL_ALLOWED):
+        extra = sorted(raw.keys() - _FOCUS_CONTROL_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    target = ""
+    if "target" in raw:
+        v = raw["target"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                target = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
+
+    control_type = ""
+    if "control_type" in raw:
+        v = raw["control_type"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                control_type = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].control_type': string required")
+
+    automation_id = ""
+    if "automation_id" in raw:
+        v = raw["automation_id"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                automation_id = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].automation_id': string required")
+
     if not target and not control_type and not automation_id:
         raise ValueError(
-            f"Validation failed at '{prefix}': specify at least one of 'target', 'control_type', or 'automation_id'"
+            f"Validation failed at 'actions[{index}]': specify at least one of 'target', 'control_type', or 'automation_id'"
         )
 
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
-
-    idx_val = raw.get("index", 0)
-    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
-
-    ver_f = raw.get("verify_focus", True)
-    if not isinstance(ver_f, bool):
-        raise ValueError(f"Validation failed at '{prefix}.verify_focus': boolean required")
-
-    fb_click = raw.get("fallback_click", False)
-    if not isinstance(fb_click, bool):
-        raise ValueError(f"Validation failed at '{prefix}.fallback_click': boolean required")
-
-    post_delay = raw.get("post_delay_ms", 0)
-    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
-        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
-
+    match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
-    if match_mode == "regex":
-        pattern_src = target or automation_id
-        if pattern_src:
-            try:
-                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
-            except re.error as exc:
-                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if match_mode == "regex":
+            pattern_src = target or automation_id
+            if pattern_src:
+                try:
+                    compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+                except re.error as exc:
+                    raise ValueError(f"Validation failed at 'actions[{index}]': invalid regex ({exc})") from exc
+
+    idx_val = 0
+    if "index" in raw:
+        iv = raw["index"]
+        if (type(iv) is not int and (isinstance(iv, bool) or not isinstance(iv, int))) or iv < 0 or iv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_val = iv if type(iv) is int else int(iv)
+
+    ver_f = True
+    if "verify_focus" in raw:
+        ver_f = raw["verify_focus"]
+        if type(ver_f) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].verify_focus': boolean required")
+
+    fb_click = False
+    if "fallback_click" in raw:
+        fb_click = raw["fallback_click"]
+        if type(fb_click) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].fallback_click': boolean required")
+
+    post_delay = 0
+    if "post_delay_ms" in raw:
+        pd = raw["post_delay_ms"]
+        if (type(pd) is not int and (isinstance(pd, bool) or not isinstance(pd, int))) or pd < 0 or pd > 5000:
+            raise ValueError(f"Validation failed at 'actions[{index}].post_delay_ms': integer in [0, 5000] required")
+        post_delay = pd if type(pd) is int else int(pd)
 
     return FocusControlSpec(
-        target=target,
-        control_type=control_type,
-        automation_id=automation_id,
-        match_mode=match_mode,
-        index=int(idx_val),
-        verify_focus=ver_f,
-        fallback_click=fb_click,
-        post_delay_ms=int(post_delay),
-        compiled_regex=compiled_rx,
+        target,
+        control_type,
+        automation_id,
+        match_mode,
+        idx_val,
+        ver_f,
+        fb_click,
+        post_delay,
+        compiled_rx,
     )
 
 
@@ -939,7 +999,7 @@ async def execute_focus_control(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SetValueSpec:
     value: str
     target: str = ""
@@ -998,13 +1058,8 @@ class SetValueOutcome:
         }
 
 
-def parse_set_value_spec(raw: dict[str, Any], *, index: int = 0) -> SetValueSpec:
-    """Strictly validates a `set_value` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_SET_VALUE_ALLOWED = frozenset(
+    (
         "kind",
         "value",
         "target",
@@ -1015,75 +1070,110 @@ def parse_set_value_spec(raw: dict[str, Any], *, index: int = 0) -> SetValueSpec
         "verify_value",
         "skip_if_unchanged",
         "post_delay_ms",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    )
+)
+
+
+def parse_set_value_spec(raw: dict[str, Any], *, index: int = 0) -> SetValueSpec:
+    """Strictly validates a `set_value` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _SET_VALUE_ALLOWED):
+        extra = sorted(raw.keys() - _SET_VALUE_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     val = raw.get("value")
-    if not isinstance(val, str):
-        raise ValueError(f"Validation failed at '{prefix}.value': string required (empty string allowed to clear)")
+    if type(val) is not str and not isinstance(val, str):
+        raise ValueError(f"Validation failed at 'actions[{index}].value': string required (empty string allowed to clear)")
     if len(val) > 8000:
-        raise ValueError(f"Validation failed at '{prefix}.value': max length 8000 chars")
+        raise ValueError(f"Validation failed at 'actions[{index}].value': max length 8000 chars")
 
-    def _str_field(name: str) -> str:
-        v = raw.get(name, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
-        return v.strip()
+    target = ""
+    if "target" in raw:
+        v = raw["target"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                target = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
 
-    target = _str_field("target")
-    control_type = _str_field("control_type")
-    automation_id = _str_field("automation_id")
+    control_type = ""
+    if "control_type" in raw:
+        v = raw["control_type"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                control_type = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].control_type': string required")
+
+    automation_id = ""
+    if "automation_id" in raw:
+        v = raw["automation_id"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                automation_id = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].automation_id': string required")
+
     if not target and not control_type and not automation_id:
         raise ValueError(
-            f"Validation failed at '{prefix}': specify at least one of 'target', 'control_type', or 'automation_id'"
+            f"Validation failed at 'actions[{index}]': specify at least one of 'target', 'control_type', or 'automation_id'"
         )
 
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
-
-    idx_val = raw.get("index", 0)
-    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
-
-    ver_v = raw.get("verify_value", True)
-    if not isinstance(ver_v, bool):
-        raise ValueError(f"Validation failed at '{prefix}.verify_value': boolean required")
-
-    skip_u = raw.get("skip_if_unchanged", True)
-    if not isinstance(skip_u, bool):
-        raise ValueError(f"Validation failed at '{prefix}.skip_if_unchanged': boolean required")
-
-    post_delay = raw.get("post_delay_ms", 0)
-    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
-        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
-
+    match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
-    if match_mode == "regex":
-        pattern_src = target or automation_id
-        if pattern_src:
-            try:
-                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
-            except re.error as exc:
-                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if match_mode == "regex":
+            pattern_src = target or automation_id
+            if pattern_src:
+                try:
+                    compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+                except re.error as exc:
+                    raise ValueError(f"Validation failed at 'actions[{index}]': invalid regex ({exc})") from exc
+
+    idx_val = 0
+    if "index" in raw:
+        iv = raw["index"]
+        if (type(iv) is not int and (isinstance(iv, bool) or not isinstance(iv, int))) or iv < 0 or iv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_val = iv if type(iv) is int else int(iv)
+
+    ver_v = True
+    if "verify_value" in raw:
+        ver_v = raw["verify_value"]
+        if type(ver_v) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].verify_value': boolean required")
+
+    skip_u = True
+    if "skip_if_unchanged" in raw:
+        skip_u = raw["skip_if_unchanged"]
+        if type(skip_u) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].skip_if_unchanged': boolean required")
+
+    post_delay = 0
+    if "post_delay_ms" in raw:
+        pd = raw["post_delay_ms"]
+        if (type(pd) is not int and (isinstance(pd, bool) or not isinstance(pd, int))) or pd < 0 or pd > 5000:
+            raise ValueError(f"Validation failed at 'actions[{index}].post_delay_ms': integer in [0, 5000] required")
+        post_delay = pd if type(pd) is int else int(pd)
 
     return SetValueSpec(
-        value=val,
-        target=target,
-        control_type=control_type,
-        automation_id=automation_id,
-        match_mode=match_mode,
-        index=int(idx_val),
-        verify_value=ver_v,
-        skip_if_unchanged=skip_u,
-        post_delay_ms=int(post_delay),
-        compiled_regex=compiled_rx,
+        val,
+        target,
+        control_type,
+        automation_id,
+        match_mode,
+        idx_val,
+        ver_v,
+        skip_u,
+        post_delay,
+        compiled_rx,
     )
 
 
@@ -1347,7 +1437,7 @@ VALID_SCROLL_CONTROL_DIRECTIONS = frozenset({"down", "up", "right", "left"})
 VALID_SCROLL_CONTROL_AMOUNTS = frozenset({"small", "large"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ScrollControlSpec:
     target: str = ""
     control_type: str = ""
@@ -1415,13 +1505,8 @@ class ScrollControlOutcome:
         }
 
 
-def parse_scroll_control_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollControlSpec:
-    """Strictly validates a `scroll_control` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_SCROLL_CONTROL_ALLOWED = frozenset(
+    (
         "kind",
         "target",
         "control_type",
@@ -1436,127 +1521,179 @@ def parse_scroll_control_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollC
         "count",
         "skip_if_unchanged",
         "post_delay_ms",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    )
+)
 
-    def _str_field(name: str) -> str:
-        v = raw.get(name, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
-        return v.strip()
 
-    target = _str_field("target")
-    control_type = _str_field("control_type")
-    automation_id = _str_field("automation_id")
-
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
-
-    idx_val = raw.get("index", 0)
-    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
-
-    siv = raw.get("scroll_into_view", False)
-    if not isinstance(siv, bool):
-        raise ValueError(f"Validation failed at '{prefix}.scroll_into_view': boolean required")
-
-    def _pct_field(name: str) -> float | None:
-        v = raw.get(name, None)
-        if v is None:
-            return None
-        if isinstance(v, bool) or not isinstance(v, (int, float)):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': number in [0, 100] required")
+def _opt_pct_field(raw: dict[str, Any], name: str, index: int) -> float | None:
+    v = raw.get(name)
+    if v is None:
+        return None
+    tv = type(v)
+    if tv is int or tv is float:
         fv = float(v)
-        if not (0.0 <= fv <= 100.0):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': must be between 0 and 100")
-        return round(fv, 2)
-
-    vp = _pct_field("vertical_percent")
-    hp = _pct_field("horizontal_percent")
-
-    direction_raw = raw.get("direction", "")
-    if direction_raw is None:
-        direction = ""
-    elif isinstance(direction_raw, str):
-        direction = direction_raw.strip().lower()
+    elif isinstance(v, bool) or not isinstance(v, (int, float)):
+        raise ValueError(f"Validation failed at 'actions[{index}].{name}': number in [0, 100] required")
     else:
-        raise ValueError(f"Validation failed at '{prefix}.direction': string required")
-    if direction and direction not in VALID_SCROLL_CONTROL_DIRECTIONS:
-        raise ValueError(
-            f"Validation failed at '{prefix}.direction': must be one of {sorted(VALID_SCROLL_CONTROL_DIRECTIONS)}"
-        )
+        fv = float(v)
+    if not (0.0 <= fv <= 100.0):
+        raise ValueError(f"Validation failed at 'actions[{index}].{name}': must be between 0 and 100")
+    return round(fv, 2)
 
-    amount = raw.get("amount", "large")
-    if not isinstance(amount, str) or amount.strip().lower() not in VALID_SCROLL_CONTROL_AMOUNTS:
-        raise ValueError(
-            f"Validation failed at '{prefix}.amount': must be one of {sorted(VALID_SCROLL_CONTROL_AMOUNTS)}"
-        )
-    amount = amount.strip().lower()
 
-    count = raw.get("count", 1)
-    if not isinstance(count, int) or isinstance(count, bool) or count < 1 or count > 50:
-        raise ValueError(f"Validation failed at '{prefix}.count': integer in [1, 50] required")
+def parse_scroll_control_spec(raw: dict[str, Any], *, index: int = 0) -> ScrollControlSpec:
+    """Strictly validates a `scroll_control` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    skip_u = raw.get("skip_if_unchanged", True)
-    if not isinstance(skip_u, bool):
-        raise ValueError(f"Validation failed at '{prefix}.skip_if_unchanged': boolean required")
+    if not (raw.keys() <= _SCROLL_CONTROL_ALLOWED):
+        extra = sorted(raw.keys() - _SCROLL_CONTROL_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    post_delay = raw.get("post_delay_ms", 0)
-    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
-        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
+    target = ""
+    if "target" in raw:
+        v = raw["target"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                target = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
+
+    control_type = ""
+    if "control_type" in raw:
+        v = raw["control_type"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                control_type = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].control_type': string required")
+
+    automation_id = ""
+    if "automation_id" in raw:
+        v = raw["automation_id"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                automation_id = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].automation_id': string required")
+
+    match_mode = "contains"
+    compiled_rx: re.Pattern[str] | None = None
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if match_mode == "regex":
+            pattern_src = target or automation_id
+            if pattern_src:
+                try:
+                    compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+                except re.error as exc:
+                    raise ValueError(f"Validation failed at 'actions[{index}]': invalid regex ({exc})") from exc
+
+    idx_val = 0
+    if "index" in raw:
+        iv = raw["index"]
+        if (type(iv) is not int and (isinstance(iv, bool) or not isinstance(iv, int))) or iv < 0 or iv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_val = iv if type(iv) is int else int(iv)
+
+    siv = False
+    if "scroll_into_view" in raw:
+        siv = raw["scroll_into_view"]
+        if type(siv) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].scroll_into_view': boolean required")
+
+    vp = _opt_pct_field(raw, "vertical_percent", index) if "vertical_percent" in raw else None
+    hp = _opt_pct_field(raw, "horizontal_percent", index) if "horizontal_percent" in raw else None
+
+    direction = ""
+    if "direction" in raw:
+        direction_raw = raw["direction"]
+        if direction_raw is not None:
+            if type(direction_raw) is str or isinstance(direction_raw, str):
+                direction = (
+                    direction_raw
+                    if direction_raw in VALID_SCROLL_CONTROL_DIRECTIONS
+                    else direction_raw.strip().lower()
+                )
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].direction': string required")
+            if direction and direction not in VALID_SCROLL_CONTROL_DIRECTIONS:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].direction': must be one of {sorted(VALID_SCROLL_CONTROL_DIRECTIONS)}"
+                )
+
+    amount = "large"
+    if "amount" in raw:
+        amount_raw = raw["amount"]
+        if type(amount_raw) is str or isinstance(amount_raw, str):
+            amount = amount_raw if amount_raw in VALID_SCROLL_CONTROL_AMOUNTS else amount_raw.strip().lower()
+        else:
+            amount = ""
+        if amount not in VALID_SCROLL_CONTROL_AMOUNTS:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].amount': must be one of {sorted(VALID_SCROLL_CONTROL_AMOUNTS)}"
+            )
+
+    count = 1
+    if "count" in raw:
+        cv = raw["count"]
+        if (type(cv) is not int and (isinstance(cv, bool) or not isinstance(cv, int))) or cv < 1 or cv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].count': integer in [1, 50] required")
+        count = cv if type(cv) is int else int(cv)
+
+    skip_u = True
+    if "skip_if_unchanged" in raw:
+        skip_u = raw["skip_if_unchanged"]
+        if type(skip_u) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].skip_if_unchanged': boolean required")
+
+    post_delay = 0
+    if "post_delay_ms" in raw:
+        pd = raw["post_delay_ms"]
+        if (type(pd) is not int and (isinstance(pd, bool) or not isinstance(pd, int))) or pd < 0 or pd > 5000:
+            raise ValueError(f"Validation failed at 'actions[{index}].post_delay_ms': integer in [0, 5000] required")
+        post_delay = pd if type(pd) is int else int(pd)
 
     # Mode coherence checks
     has_pct = (vp is not None) or (hp is not None)
     if siv:
         if has_pct or direction:
             raise ValueError(
-                f"Validation failed at '{prefix}': 'scroll_into_view=true' cannot be combined with 'vertical_percent'/'horizontal_percent'/'direction'"
+                f"Validation failed at 'actions[{index}]': 'scroll_into_view=true' cannot be combined with 'vertical_percent'/'horizontal_percent'/'direction'"
             )
         if not target and not control_type and not automation_id:
             raise ValueError(
-                f"Validation failed at '{prefix}': 'scroll_into_view=true' requires at least one of 'target', 'control_type', or 'automation_id'"
+                f"Validation failed at 'actions[{index}]': 'scroll_into_view=true' requires at least one of 'target', 'control_type', or 'automation_id'"
             )
     else:
         if has_pct and direction:
             raise ValueError(
-                f"Validation failed at '{prefix}': specify either 'vertical_percent'/'horizontal_percent' OR 'direction', not both"
+                f"Validation failed at 'actions[{index}]': specify either 'vertical_percent'/'horizontal_percent' OR 'direction', not both"
             )
         if not has_pct and not direction:
             raise ValueError(
-                f"Validation failed at '{prefix}': specify 'scroll_into_view=true', 'vertical_percent'/'horizontal_percent', or 'direction'"
+                f"Validation failed at 'actions[{index}]': specify 'scroll_into_view=true', 'vertical_percent'/'horizontal_percent', or 'direction'"
             )
 
-    compiled_rx: re.Pattern[str] | None = None
-    if match_mode == "regex":
-        pattern_src = target or automation_id
-        if pattern_src:
-            try:
-                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
-            except re.error as exc:
-                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
-
     return ScrollControlSpec(
-        target=target,
-        control_type=control_type,
-        automation_id=automation_id,
-        match_mode=match_mode,
-        index=int(idx_val),
-        scroll_into_view=siv,
-        vertical_percent=vp,
-        horizontal_percent=hp,
-        direction=direction,
-        amount=amount,
-        count=int(count),
-        skip_if_unchanged=skip_u,
-        post_delay_ms=int(post_delay),
-        compiled_regex=compiled_rx,
+        target,
+        control_type,
+        automation_id,
+        match_mode,
+        idx_val,
+        siv,
+        vp,
+        hp,
+        direction,
+        amount,
+        count,
+        skip_u,
+        post_delay,
+        compiled_rx,
     )
 
 
@@ -1774,7 +1911,7 @@ async def execute_scroll_control(
 VALID_LIST_SELECT_MODES = frozenset({"select", "add", "remove"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class SelectListItemSpec:
     target: str = ""
     control_type: str = ""
@@ -1833,13 +1970,8 @@ class SelectListItemOutcome:
         }
 
 
-def parse_select_list_item_spec(raw: dict[str, Any], *, index: int = 0) -> SelectListItemSpec:
-    """Strictly validates a `select_list_item` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_SELECT_LIST_ITEM_ALLOWED = frozenset(
+    (
         "kind",
         "target",
         "control_type",
@@ -1851,81 +1983,123 @@ def parse_select_list_item_spec(raw: dict[str, Any], *, index: int = 0) -> Selec
         "verify_selected",
         "skip_if_unchanged",
         "post_delay_ms",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    )
+)
 
-    def _str_field(name: str) -> str:
-        v = raw.get(name, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
-        return v.strip()
 
-    target = _str_field("target")
-    control_type = _str_field("control_type")
-    automation_id = _str_field("automation_id")
+def parse_select_list_item_spec(raw: dict[str, Any], *, index: int = 0) -> SelectListItemSpec:
+    """Strictly validates a `select_list_item` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _SELECT_LIST_ITEM_ALLOWED):
+        extra = sorted(raw.keys() - _SELECT_LIST_ITEM_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    target = ""
+    if "target" in raw:
+        v = raw["target"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                target = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
+
+    control_type = ""
+    if "control_type" in raw:
+        v = raw["control_type"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                control_type = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].control_type': string required")
+
+    automation_id = ""
+    if "automation_id" in raw:
+        v = raw["automation_id"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                automation_id = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].automation_id': string required")
+
     if not target and not control_type and not automation_id:
         raise ValueError(
-            f"Validation failed at '{prefix}': specify at least one of 'target', 'control_type', or 'automation_id'"
+            f"Validation failed at 'actions[{index}]': specify at least one of 'target', 'control_type', or 'automation_id'"
         )
 
-    match_mode = raw.get("match_mode", "contains")
-    if not isinstance(match_mode, str) or match_mode not in VALID_MATCH_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
-        )
-
-    idx_val = raw.get("index", 0)
-    if not isinstance(idx_val, int) or isinstance(idx_val, bool) or idx_val < 0 or idx_val > 50:
-        raise ValueError(f"Validation failed at '{prefix}.index': integer in [0, 50] required")
-
-    mode = raw.get("mode", "select")
-    if not isinstance(mode, str) or mode.strip().lower() not in VALID_LIST_SELECT_MODES:
-        raise ValueError(
-            f"Validation failed at '{prefix}.mode': must be one of {sorted(VALID_LIST_SELECT_MODES)}"
-        )
-    mode = mode.strip().lower()
-
-    siv = raw.get("scroll_into_view", True)
-    if not isinstance(siv, bool):
-        raise ValueError(f"Validation failed at '{prefix}.scroll_into_view': boolean required")
-
-    ver_sel = raw.get("verify_selected", True)
-    if not isinstance(ver_sel, bool):
-        raise ValueError(f"Validation failed at '{prefix}.verify_selected': boolean required")
-
-    skip_u = raw.get("skip_if_unchanged", True)
-    if not isinstance(skip_u, bool):
-        raise ValueError(f"Validation failed at '{prefix}.skip_if_unchanged': boolean required")
-
-    post_delay = raw.get("post_delay_ms", 0)
-    if not isinstance(post_delay, int) or isinstance(post_delay, bool) or post_delay < 0 or post_delay > 5000:
-        raise ValueError(f"Validation failed at '{prefix}.post_delay_ms': integer in [0, 5000] required")
-
+    match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
-    if match_mode == "regex":
-        pattern_src = target or automation_id
-        if pattern_src:
-            try:
-                compiled_rx = re.compile(pattern_src, re.IGNORECASE)
-            except re.error as exc:
-                raise ValueError(f"Validation failed at '{prefix}': invalid regex ({exc})") from exc
+    if "match_mode" in raw:
+        match_mode = raw["match_mode"]
+        if (type(match_mode) is not str and not isinstance(match_mode, str)) or match_mode not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
+        if match_mode == "regex":
+            pattern_src = target or automation_id
+            if pattern_src:
+                try:
+                    compiled_rx = re.compile(pattern_src, re.IGNORECASE)
+                except re.error as exc:
+                    raise ValueError(f"Validation failed at 'actions[{index}]': invalid regex ({exc})") from exc
+
+    idx_val = 0
+    if "index" in raw:
+        iv = raw["index"]
+        if (type(iv) is not int and (isinstance(iv, bool) or not isinstance(iv, int))) or iv < 0 or iv > 50:
+            raise ValueError(f"Validation failed at 'actions[{index}].index': integer in [0, 50] required")
+        idx_val = iv if type(iv) is int else int(iv)
+
+    mode = "select"
+    if "mode" in raw:
+        mode_raw = raw["mode"]
+        if type(mode_raw) is str or isinstance(mode_raw, str):
+            mode = mode_raw if mode_raw in VALID_LIST_SELECT_MODES else mode_raw.strip().lower()
+        else:
+            mode = ""
+        if mode not in VALID_LIST_SELECT_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].mode': must be one of {sorted(VALID_LIST_SELECT_MODES)}"
+            )
+
+    siv = True
+    if "scroll_into_view" in raw:
+        siv = raw["scroll_into_view"]
+        if type(siv) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].scroll_into_view': boolean required")
+
+    ver_sel = True
+    if "verify_selected" in raw:
+        ver_sel = raw["verify_selected"]
+        if type(ver_sel) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].verify_selected': boolean required")
+
+    skip_u = True
+    if "skip_if_unchanged" in raw:
+        skip_u = raw["skip_if_unchanged"]
+        if type(skip_u) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].skip_if_unchanged': boolean required")
+
+    post_delay = 0
+    if "post_delay_ms" in raw:
+        pd = raw["post_delay_ms"]
+        if (type(pd) is not int and (isinstance(pd, bool) or not isinstance(pd, int))) or pd < 0 or pd > 5000:
+            raise ValueError(f"Validation failed at 'actions[{index}].post_delay_ms': integer in [0, 5000] required")
+        post_delay = pd if type(pd) is int else int(pd)
 
     return SelectListItemSpec(
-        target=target,
-        control_type=control_type,
-        automation_id=automation_id,
-        match_mode=match_mode,
-        index=int(idx_val),
-        mode=mode,
-        scroll_into_view=siv,
-        verify_selected=ver_sel,
-        skip_if_unchanged=skip_u,
-        post_delay_ms=int(post_delay),
-        compiled_regex=compiled_rx,
+        target,
+        control_type,
+        automation_id,
+        match_mode,
+        idx_val,
+        mode,
+        siv,
+        ver_sel,
+        skip_u,
+        post_delay,
+        compiled_rx,
     )
 
 

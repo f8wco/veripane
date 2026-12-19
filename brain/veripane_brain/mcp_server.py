@@ -129,6 +129,7 @@ from veripane_brain.control_state import (
     ReadWindowZOrderSpec,
     ReadWindowsServicesSpec,
     ReadWindowsSessionInfoSpec,
+    ReadWirelessAndBluetoothRadiosSpec,
     execute_read_accessibility_settings,
     execute_read_active_dialog,
     execute_read_active_menu,
@@ -170,6 +171,7 @@ from veripane_brain.control_state import (
     execute_read_window_zorder,
     execute_read_windows_services,
     execute_read_windows_session_info,
+    execute_read_wireless_and_bluetooth_radios,
     parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
@@ -211,6 +213,7 @@ from veripane_brain.control_state import (
     parse_read_window_zorder_spec,
     parse_read_windows_services_spec,
     parse_read_windows_session_info_spec,
+    parse_read_wireless_and_bluetooth_radios_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -363,6 +366,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_gpu_and_graphics_adapters": parse_read_gpu_and_graphics_adapters_spec,
     "read_security_and_defender_posture": parse_read_security_and_defender_posture_spec,
     "read_windows_session_info": parse_read_windows_session_info_spec,
+    "read_wireless_and_bluetooth_radios": parse_read_wireless_and_bluetooth_radios_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -429,6 +433,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadGpuAndGraphicsAdaptersSpec,
     ReadSecurityAndDefenderPostureSpec,
     ReadWindowsSessionInfoSpec,
+    ReadWirelessAndBluetoothRadiosSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -481,6 +486,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadGpuAndGraphicsAdaptersSpec,
     ReadSecurityAndDefenderPostureSpec,
     ReadWindowsSessionInfoSpec,
+    ReadWirelessAndBluetoothRadiosSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -1753,6 +1759,20 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_unlocked": {"type": "boolean", "description": "Optional assertion on Windows session lock state (WTSSessionInfoEx)."},
                 "expect_interactive_ready": {"type": "boolean", "description": "Optional assertion that session is active and unlocked for desktop automation."},
                 "expect_connect_state": {"type": "string", "enum": ["active", "connected", "disconnected", "idle"], "description": "Optional expected WTS session connect state."},
+            },
+        },
+        {
+            "title": "ReadWirelessAndBluetoothRadiosAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_wireless_and_bluetooth_radios"},
+                "expect_not_airplane_mode": {"type": "boolean", "description": "Optional assertion that Windows Airplane Mode is disabled (true) or enabled (false)."},
+                "expect_wifi_connected": {"type": "boolean", "description": "Optional assertion on whether a Wi-Fi adapter is connected."},
+                "expect_wifi_radio_on": {"type": "boolean", "description": "Optional assertion on whether a Wi-Fi PHY radio is powered on."},
+                "expect_bluetooth_present": {"type": "boolean", "description": "Optional assertion on whether a local Bluetooth radio is present."},
+                "expect_bluetooth_connectable": {"type": "boolean", "description": "Optional assertion on whether a local Bluetooth radio is connectable."},
+                "expect_wireless_ready": {"type": "boolean", "description": "Optional assertion that Airplane Mode is off and at least one wireless/BT radio is active."},
             },
         },
     ]
@@ -6509,6 +6529,56 @@ class VeriPanePluginRuntime:
                 executed_count += 1
                 continue
 
+            if isinstance(act, ReadWirelessAndBluetoothRadiosSpec):
+                dispatched_count += 1
+                wr_out = await execute_read_wireless_and_bluetooth_radios(
+                    act,
+                    ipc=ipc,
+                    gatekeeper=self.gatekeeper,
+                    is_emergency_stopped=lambda: bool(
+                        self._current_emergency_stop() or ipc.emergency_stop
+                    ),
+                )
+                step_rec_wr: dict[str, Any] = {
+                    "step": idx + 1,
+                    "action": raw,
+                    "ok": wr_out.ok,
+                    "executed": wr_out.ok,
+                    "dry_run": not is_live,
+                    "blocked_by_emergency_stop": wr_out.blocked_by_emergency_stop,
+                    "tier": wr_out.tier,
+                    "rule_id": wr_out.rule_id,
+                    "message": wr_out.reason,
+                    "wireless_radios_result": wr_out.to_public_dict(),
+                    "verification": {
+                        "applicable": False,
+                        "ok": None,
+                        "status": "skipped",
+                        "skip_reason": f"read_wireless_and_bluetooth_radios_{wr_out.status}",
+                        "deviation_kind": "",
+                        "metrics": {},
+                    },
+                }
+                results.append(step_rec_wr)
+                if not wr_out.ok:
+                    all_ok = False
+                    failed_step = idx + 1
+                    failed_phase = (
+                        "gatekeeper"
+                        if wr_out.status == "denied"
+                        else "read_wireless_and_bluetooth_radios"
+                    )
+                    failed_tier = wr_out.tier
+                    failed_rule_id = wr_out.rule_id
+                    top_status = wr_out.status
+                    top_error_code = wr_out.error_code
+                    top_reason = wr_out.reason
+                    if wr_out.blocked_by_emergency_stop or wr_out.status == "denied":
+                        blocked_count += 1
+                    break
+                executed_count += 1
+                continue
+
             if isinstance(act, FillFormSpec):
                 dispatched_count += 1
 
@@ -8603,8 +8673,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 71 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 72 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

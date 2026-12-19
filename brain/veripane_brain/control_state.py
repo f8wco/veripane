@@ -13712,3 +13712,307 @@ async def execute_read_windows_session_info(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 72nd Zero-Coordinate Primitive: read_wireless_and_bluetooth_radios
+# ---------------------------------------------------------------------------
+
+_READ_WIRELESS_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    (
+        "kind",
+        "expect_not_airplane_mode",
+        "expect_wifi_connected",
+        "expect_wifi_radio_on",
+        "expect_bluetooth_present",
+        "expect_bluetooth_connectable",
+        "expect_wireless_ready",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWirelessAndBluetoothRadiosSpec:
+    expect_not_airplane_mode: bool | None = None
+    expect_wifi_connected: bool | None = None
+    expect_wifi_radio_on: bool | None = None
+    expect_bluetooth_present: bool | None = None
+    expect_bluetooth_connectable: bool | None = None
+    expect_wireless_ready: bool | None = None
+
+
+@dataclass
+class ReadWirelessAndBluetoothRadiosOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    airplane_mode_enabled: bool = False
+    wifi_service_running: bool = False
+    wifi_adapter_count: int = 0
+    wifi_connected_count: int = 0
+    wifi_connected: bool = False
+    wifi_radio_on: bool = False
+    wifi_hardware_off: bool = False
+    wifi_software_off: bool = False
+    bluetooth_radio_present: bool = False
+    bluetooth_radio_count: int = 0
+    bluetooth_connectable: bool = False
+    bluetooth_discoverable: bool = False
+    any_radio_present: bool = False
+    wireless_ready: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    blocked_by_emergency_stop: bool = False
+    elapsed_ms: float = 0.0
+    last_uia: UiaSnapshotMessage | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "airplane_mode_enabled": self.airplane_mode_enabled,
+            "wifi_service_running": self.wifi_service_running,
+            "wifi_adapter_count": self.wifi_adapter_count,
+            "wifi_connected_count": self.wifi_connected_count,
+            "wifi_connected": self.wifi_connected,
+            "wifi_radio_on": self.wifi_radio_on,
+            "wifi_hardware_off": self.wifi_hardware_off,
+            "wifi_software_off": self.wifi_software_off,
+            "bluetooth_radio_present": self.bluetooth_radio_present,
+            "bluetooth_radio_count": self.bluetooth_radio_count,
+            "bluetooth_connectable": self.bluetooth_connectable,
+            "bluetooth_discoverable": self.bluetooth_discoverable,
+            "any_radio_present": self.any_radio_present,
+            "wireless_ready": self.wireless_ready,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_wireless_and_bluetooth_radios_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWirelessAndBluetoothRadiosSpec:
+    """Validates a `kind: 'read_wireless_and_bluetooth_radios'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_wireless_and_bluetooth_radios action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_wireless_and_bluetooth_radios"
+        and kind_v.strip().lower() != "read_wireless_and_bluetooth_radios"
+    ):
+        raise ValueError("action kind must be 'read_wireless_and_bluetooth_radios'")
+    if not (raw.keys() <= _READ_WIRELESS_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_WIRELESS_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_wireless_and_bluetooth_radios has unsupported fields: {', '.join(unknown)}"
+        )
+
+    if len(raw) == 1:
+        return ReadWirelessAndBluetoothRadiosSpec()
+
+    exp_not_ap: bool | None = None
+    if "expect_not_airplane_mode" in raw:
+        v = raw["expect_not_airplane_mode"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_wireless_and_bluetooth_radios.expect_not_airplane_mode must be a boolean")
+            exp_not_ap = v
+
+    exp_wifi_conn: bool | None = None
+    if "expect_wifi_connected" in raw:
+        v = raw["expect_wifi_connected"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_wireless_and_bluetooth_radios.expect_wifi_connected must be a boolean")
+            exp_wifi_conn = v
+
+    exp_wifi_on: bool | None = None
+    if "expect_wifi_radio_on" in raw:
+        v = raw["expect_wifi_radio_on"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_wireless_and_bluetooth_radios.expect_wifi_radio_on must be a boolean")
+            exp_wifi_on = v
+
+    exp_bt_pres: bool | None = None
+    if "expect_bluetooth_present" in raw:
+        v = raw["expect_bluetooth_present"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_wireless_and_bluetooth_radios.expect_bluetooth_present must be a boolean")
+            exp_bt_pres = v
+
+    exp_bt_conn: bool | None = None
+    if "expect_bluetooth_connectable" in raw:
+        v = raw["expect_bluetooth_connectable"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_wireless_and_bluetooth_radios.expect_bluetooth_connectable must be a boolean")
+            exp_bt_conn = v
+
+    exp_ready: bool | None = None
+    if "expect_wireless_ready" in raw:
+        v = raw["expect_wireless_ready"]
+        if v is not None:
+            if type(v) is not bool:
+                raise ValueError("read_wireless_and_bluetooth_radios.expect_wireless_ready must be a boolean")
+            exp_ready = v
+
+    return ReadWirelessAndBluetoothRadiosSpec(
+        exp_not_ap,
+        exp_wifi_conn,
+        exp_wifi_on,
+        exp_bt_pres,
+        exp_bt_conn,
+        exp_ready,
+    )
+
+
+def _default_native_wireless_and_bluetooth_radios() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_wireless_and_bluetooth_radios
+
+        return read_win32_wireless_and_bluetooth_radios()
+    except Exception:
+        return None
+
+
+async def execute_read_wireless_and_bluetooth_radios(
+    spec: ReadWirelessAndBluetoothRadiosSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_wireless_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWirelessAndBluetoothRadiosOutcome:
+    """Executes `kind: 'read_wireless_and_bluetooth_radios'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadWirelessAndBluetoothRadiosOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_wireless_and_bluetooth_radios",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWirelessAndBluetoothRadiosOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_wireless_and_bluetooth_radios blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_wireless_fn if native_wireless_fn is not None else _default_native_wireless_and_bluetooth_radios
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWirelessAndBluetoothRadiosOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="wireless_radios_unavailable",
+            reason=f"read_wireless_and_bluetooth_radios: Win32 radio API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    ap_on = bool(raw.get("airplane_mode_enabled", False))
+    wifi_svc = bool(raw.get("wifi_service_running", False))
+    wifi_cnt = max(0, int(raw.get("wifi_adapter_count") or 0))
+    wifi_ccnt = max(0, int(raw.get("wifi_connected_count") or 0))
+    wifi_conn = bool(raw.get("wifi_connected", wifi_ccnt > 0))
+    wifi_on = bool(raw.get("wifi_radio_on", wifi_conn))
+    wifi_hw_off = bool(raw.get("wifi_hardware_off", False))
+    wifi_sw_off = bool(raw.get("wifi_software_off", False))
+    bt_cnt = max(0, int(raw.get("bluetooth_radio_count") or 0))
+    bt_pres = bool(raw.get("bluetooth_radio_present", bt_cnt > 0))
+    bt_conn = bool(raw.get("bluetooth_connectable", False))
+    bt_disc = bool(raw.get("bluetooth_discoverable", False))
+    any_r = bool(raw.get("any_radio_present", wifi_cnt > 0 or bt_pres))
+    ready = bool(raw.get("wireless_ready", (not ap_on) and (wifi_conn or wifi_on or bt_conn)))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "airplane_mode_enabled": ap_on,
+        "wifi_service_running": wifi_svc,
+        "wifi_adapter_count": wifi_cnt,
+        "wifi_connected_count": wifi_ccnt,
+        "wifi_connected": wifi_conn,
+        "wifi_radio_on": wifi_on,
+        "wifi_hardware_off": wifi_hw_off,
+        "wifi_software_off": wifi_sw_off,
+        "bluetooth_radio_present": bt_pres,
+        "bluetooth_radio_count": bt_cnt,
+        "bluetooth_connectable": bt_conn,
+        "bluetooth_discoverable": bt_disc,
+        "any_radio_present": any_r,
+        "wireless_ready": ready,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_not_airplane_mode, not ap_on, "not_airplane_mode", "airplane_mode_mismatch"),
+        (spec.expect_wifi_connected, wifi_conn, "wifi_connected", "wifi_connected_mismatch"),
+        (spec.expect_wifi_radio_on, wifi_on, "wifi_radio_on", "wifi_radio_state_mismatch"),
+        (spec.expect_bluetooth_present, bt_pres, "bluetooth_radio_present", "bluetooth_presence_mismatch"),
+        (spec.expect_bluetooth_connectable, bt_conn, "bluetooth_connectable", "bluetooth_connectable_mismatch"),
+        (spec.expect_wireless_ready, ready, "wireless_ready", "wireless_ready_mismatch"),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWirelessAndBluetoothRadiosOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=(
+                    f"read_wireless_and_bluetooth_radios expected {fname}={exp_v}, "
+                    f"got {got_v} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    return ReadWirelessAndBluetoothRadiosOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_wireless_and_bluetooth_radios: airplane={ap_on}, wifi_svc={wifi_svc} "
+            f"adapters={wifi_cnt} connected={wifi_conn}, bt_radios={bt_cnt} connectable={bt_conn} "
+            f"in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

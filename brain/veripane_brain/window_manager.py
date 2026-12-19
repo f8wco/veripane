@@ -137,7 +137,7 @@ _LAUNCH_APP_ALIASES: dict[str, tuple[str, str, str]] = {
 }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class LaunchAppSpec:
     app: str
     args: tuple[str, ...] = ()
@@ -201,7 +201,7 @@ class WindowEntry:
         }
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class FocusWindowSpec:
     hwnd: int | None = None
     process_name: str = ""
@@ -223,60 +223,72 @@ class FocusWindowOutcome:
     target: dict[str, Any] | None = None
 
 
+_FOCUS_WINDOW_ALLOWED = frozenset(
+    ("kind", "hwnd", "process_name", "title_contains", "restore_minimized", "timeout_ms")
+)
+
+
 def parse_focus_window_spec(raw: dict[str, Any], *, index: int = 0) -> FocusWindowSpec:
     """Strictly validates a `focus_window` action item before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "hwnd", "process_name", "title_contains", "restore_minimized", "timeout_ms"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _FOCUS_WINDOW_ALLOWED):
+        extra = sorted(raw.keys() - _FOCUS_WINDOW_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    hwnd_raw = raw.get("hwnd")
     hwnd: int | None = None
-    if hwnd_raw is not None:
-        if not isinstance(hwnd_raw, int) or isinstance(hwnd_raw, bool) or hwnd_raw <= 0:
-            raise ValueError(f"Validation failed at '{prefix}.hwnd': must be a positive integer")
-        hwnd = int(hwnd_raw)
+    if "hwnd" in raw:
+        hwnd_raw = raw["hwnd"]
+        if hwnd_raw is not None:
+            if (type(hwnd_raw) is int or (isinstance(hwnd_raw, int) and not isinstance(hwnd_raw, bool))) and hwnd_raw > 0:
+                hwnd = hwnd_raw if type(hwnd_raw) is int else int(hwnd_raw)
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].hwnd': must be a positive integer")
 
-    proc_raw = raw.get("process_name", "")
-    if proc_raw is None:
-        proc_raw = ""
-    if not isinstance(proc_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.process_name': must be a string")
-    proc_name = proc_raw.strip()
+    proc_name = ""
+    if "process_name" in raw:
+        proc_raw = raw["process_name"]
+        if proc_raw is not None:
+            if type(proc_raw) is str or isinstance(proc_raw, str):
+                proc_name = proc_raw.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].process_name': must be a string")
 
-    title_raw = raw.get("title_contains", "")
-    if title_raw is None:
-        title_raw = ""
-    if not isinstance(title_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.title_contains': must be a string")
-    title_contains = title_raw.strip()
+    title_contains = ""
+    if "title_contains" in raw:
+        title_raw = raw["title_contains"]
+        if title_raw is not None:
+            if type(title_raw) is str or isinstance(title_raw, str):
+                title_contains = title_raw.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].title_contains': must be a string")
 
     if hwnd is None and not proc_name and not title_contains:
         raise ValueError(
-            f"Validation failed at '{prefix}': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
+            f"Validation failed at 'actions[{index}]': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
         )
 
-    restore = raw.get("restore_minimized", True)
-    if not isinstance(restore, bool):
-        raise ValueError(f"Validation failed at '{prefix}.restore_minimized': must be boolean")
+    restore = True
+    if "restore_minimized" in raw:
+        restore = raw["restore_minimized"]
+        if type(restore) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].restore_minimized': must be boolean")
 
-    timeout_ms = raw.get("timeout_ms", 1500)
-    if not isinstance(timeout_ms, int) or isinstance(timeout_ms, bool) or timeout_ms < 100 or timeout_ms > 10000:
-        raise ValueError(
-            f"Validation failed at '{prefix}.timeout_ms': must be integer in [100, 10000], got {timeout_ms!r}"
-        )
+    timeout_ms = 1500
+    if "timeout_ms" in raw:
+        t_raw = raw["timeout_ms"]
+        if (
+            (type(t_raw) is not int and (isinstance(t_raw, bool) or not isinstance(t_raw, int)))
+            or t_raw < 100
+            or t_raw > 10000
+        ):
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].timeout_ms': must be integer in [100, 10000], got {t_raw!r}"
+            )
+        timeout_ms = t_raw if type(t_raw) is int else int(t_raw)
 
-    return FocusWindowSpec(
-        hwnd=hwnd,
-        process_name=proc_name,
-        title_contains=title_contains,
-        restore_minimized=restore,
-        timeout_ms=int(timeout_ms),
-    )
+    return FocusWindowSpec(hwnd, proc_name, title_contains, restore, timeout_ms)
 
 
 _DUMMY_CLICK_WM = ClickAction(x=500, y=500)
@@ -814,50 +826,66 @@ async def execute_focus_window(
     )
 
 
+_LAUNCH_APP_ALLOWED = frozenset(("kind", "app", "args", "reuse_existing", "wait_ms", "focus"))
+
+
 def parse_launch_app_spec(raw: dict[str, Any], *, index: int = 0) -> LaunchAppSpec:
     """Strictly validates a `launch_app` action item before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "app", "args", "reuse_existing", "wait_ms", "focus"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _LAUNCH_APP_ALLOWED):
+        extra = sorted(raw.keys() - _LAUNCH_APP_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     app = raw.get("app")
-    if not isinstance(app, str) or not app.strip():
-        raise ValueError(f"Validation failed at '{prefix}.app': non-empty string required")
+    if (type(app) is not str and not isinstance(app, str)) or not (app_stripped := app.strip()):
+        raise ValueError(f"Validation failed at 'actions[{index}].app': non-empty string required")
 
-    args_raw = raw.get("args", [])
-    if args_raw is None:
-        args_raw = []
-    if not isinstance(args_raw, list) or not all(isinstance(a, str) for a in args_raw):
-        raise ValueError(f"Validation failed at '{prefix}.args': list of strings required")
-    if len(args_raw) > 20:
-        raise ValueError(f"Validation failed at '{prefix}.args': at most 20 arguments allowed")
+    if len(raw) == 2 and "kind" in raw:
+        return LaunchAppSpec(app_stripped)
 
-    reuse = raw.get("reuse_existing", True)
-    if not isinstance(reuse, bool):
-        raise ValueError(f"Validation failed at '{prefix}.reuse_existing': boolean required")
+    args_tuple: tuple[str, ...] = ()
+    if "args" in raw:
+        args_raw = raw["args"]
+        if args_raw is not None:
+            if type(args_raw) is list or isinstance(args_raw, list):
+                if args_raw:
+                    for a in args_raw:
+                        if type(a) is not str and not isinstance(a, str):
+                            raise ValueError(f"Validation failed at 'actions[{index}].args': list of strings required")
+                    if len(args_raw) > 20:
+                        raise ValueError(f"Validation failed at 'actions[{index}].args': at most 20 arguments allowed")
+                    args_tuple = tuple(args_raw)
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].args': list of strings required")
 
-    focus = raw.get("focus", True)
-    if not isinstance(focus, bool):
-        raise ValueError(f"Validation failed at '{prefix}.focus': boolean required")
+    reuse = True
+    if "reuse_existing" in raw:
+        reuse = raw["reuse_existing"]
+        if type(reuse) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].reuse_existing': boolean required")
 
-    wait_ms = raw.get("wait_ms", 5000)
-    if not isinstance(wait_ms, int) or isinstance(wait_ms, bool) or wait_ms < 500 or wait_ms > 15000:
-        raise ValueError(
-            f"Validation failed at '{prefix}.wait_ms': must be integer in [500, 15000], got {wait_ms!r}"
-        )
+    focus = True
+    if "focus" in raw:
+        focus = raw["focus"]
+        if type(focus) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].focus': boolean required")
 
-    return LaunchAppSpec(
-        app=app.strip(),
-        args=tuple(args_raw),
-        reuse_existing=reuse,
-        wait_ms=int(wait_ms),
-        focus=focus,
-    )
+    wait_ms = 5000
+    if "wait_ms" in raw:
+        w_raw = raw["wait_ms"]
+        if (
+            (type(w_raw) is not int and (isinstance(w_raw, bool) or not isinstance(w_raw, int)))
+            or w_raw < 500
+            or w_raw > 15000
+        ):
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].wait_ms': must be integer in [500, 15000], got {w_raw!r}"
+            )
+        wait_ms = w_raw if type(w_raw) is int else int(w_raw)
+
+    return LaunchAppSpec(app_stripped, args_tuple, reuse, wait_ms, focus)
 
 
 def resolve_launch_target(app: str) -> tuple[str, str, str]:
@@ -1145,7 +1173,7 @@ async def execute_launch_app(
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class CloseWindowSpec:
     hwnd: int | None = None
     process_name: str = ""
@@ -1176,60 +1204,72 @@ class CloseWindowOutcome:
         }
 
 
+_CLOSE_WINDOW_ALLOWED = frozenset(
+    ("kind", "hwnd", "process_name", "title_contains", "wait_ms", "allow_missing")
+)
+
+
 def parse_close_window_spec(raw: dict[str, Any], *, index: int = 0) -> CloseWindowSpec:
     """Strictly validates a `close_window` action item before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "hwnd", "process_name", "title_contains", "wait_ms", "allow_missing"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _CLOSE_WINDOW_ALLOWED):
+        extra = sorted(raw.keys() - _CLOSE_WINDOW_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    hwnd_raw = raw.get("hwnd")
     hwnd: int | None = None
-    if hwnd_raw is not None:
-        if not isinstance(hwnd_raw, int) or isinstance(hwnd_raw, bool) or hwnd_raw <= 0:
-            raise ValueError(f"Validation failed at '{prefix}.hwnd': must be a positive integer")
-        hwnd = int(hwnd_raw)
+    if "hwnd" in raw:
+        hwnd_raw = raw["hwnd"]
+        if hwnd_raw is not None:
+            if (type(hwnd_raw) is int or (isinstance(hwnd_raw, int) and not isinstance(hwnd_raw, bool))) and hwnd_raw > 0:
+                hwnd = hwnd_raw if type(hwnd_raw) is int else int(hwnd_raw)
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].hwnd': must be a positive integer")
 
-    proc_raw = raw.get("process_name", "")
-    if proc_raw is None:
-        proc_raw = ""
-    if not isinstance(proc_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.process_name': must be a string")
-    proc_name = proc_raw.strip()
+    proc_name = ""
+    if "process_name" in raw:
+        proc_raw = raw["process_name"]
+        if proc_raw is not None:
+            if type(proc_raw) is str or isinstance(proc_raw, str):
+                proc_name = proc_raw.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].process_name': must be a string")
 
-    title_raw = raw.get("title_contains", "")
-    if title_raw is None:
-        title_raw = ""
-    if not isinstance(title_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.title_contains': must be a string")
-    title_contains = title_raw.strip()
+    title_contains = ""
+    if "title_contains" in raw:
+        title_raw = raw["title_contains"]
+        if title_raw is not None:
+            if type(title_raw) is str or isinstance(title_raw, str):
+                title_contains = title_raw.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].title_contains': must be a string")
 
     if hwnd is None and not proc_name and not title_contains:
         raise ValueError(
-            f"Validation failed at '{prefix}': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
+            f"Validation failed at 'actions[{index}]': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
         )
 
-    wait_ms = raw.get("wait_ms", 2000)
-    if not isinstance(wait_ms, int) or isinstance(wait_ms, bool) or wait_ms < 100 or wait_ms > 10000:
-        raise ValueError(
-            f"Validation failed at '{prefix}.wait_ms': must be integer in [100, 10000], got {wait_ms!r}"
-        )
+    wait_ms = 2000
+    if "wait_ms" in raw:
+        w_raw = raw["wait_ms"]
+        if (
+            (type(w_raw) is not int and (isinstance(w_raw, bool) or not isinstance(w_raw, int)))
+            or w_raw < 100
+            or w_raw > 10000
+        ):
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].wait_ms': must be integer in [100, 10000], got {w_raw!r}"
+            )
+        wait_ms = w_raw if type(w_raw) is int else int(w_raw)
 
-    allow_missing = raw.get("allow_missing", False)
-    if not isinstance(allow_missing, bool):
-        raise ValueError(f"Validation failed at '{prefix}.allow_missing': must be boolean")
+    allow_missing = False
+    if "allow_missing" in raw:
+        allow_missing = raw["allow_missing"]
+        if type(allow_missing) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].allow_missing': must be boolean")
 
-    return CloseWindowSpec(
-        hwnd=hwnd,
-        process_name=proc_name,
-        title_contains=title_contains,
-        wait_ms=int(wait_ms),
-        allow_missing=allow_missing,
-    )
+    return CloseWindowSpec(hwnd, proc_name, title_contains, wait_ms, allow_missing)
 
 
 def _default_win32_close(hwnd: int) -> bool:
@@ -1447,7 +1487,7 @@ _VALID_ARRANGE_LAYOUTS = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class WindowArrangeSpec:
     layout: str
     hwnd: int | None = None
@@ -1485,70 +1525,86 @@ class WindowArrangeOutcome:
         }
 
 
+_WINDOW_ARRANGE_ALLOWED = frozenset(
+    ("kind", "layout", "hwnd", "process_name", "title_contains", "monitor_index", "rect_norm")
+)
+
+
 def parse_window_arrange_spec(raw: dict[str, Any], *, index: int = 0) -> WindowArrangeSpec:
     """Strictly validates a `window_arrange` action item before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "layout", "hwnd", "process_name", "title_contains", "monitor_index", "rect_norm"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _WINDOW_ARRANGE_ALLOWED):
+        extra = sorted(raw.keys() - _WINDOW_ARRANGE_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     layout = raw.get("layout")
-    if not isinstance(layout, str) or layout not in _VALID_ARRANGE_LAYOUTS:
+    if (type(layout) is not str and not isinstance(layout, str)) or layout not in _VALID_ARRANGE_LAYOUTS:
         raise ValueError(
-            f"Validation failed at '{prefix}.layout': must be one of {sorted(_VALID_ARRANGE_LAYOUTS)}"
+            f"Validation failed at 'actions[{index}].layout': must be one of {sorted(_VALID_ARRANGE_LAYOUTS)}"
         )
 
-    hwnd_raw = raw.get("hwnd")
     hwnd: int | None = None
-    if hwnd_raw is not None:
-        if not isinstance(hwnd_raw, int) or isinstance(hwnd_raw, bool) or hwnd_raw <= 0:
-            raise ValueError(f"Validation failed at '{prefix}.hwnd': must be positive integer")
-        hwnd = int(hwnd_raw)
+    if "hwnd" in raw:
+        hwnd_raw = raw["hwnd"]
+        if hwnd_raw is not None:
+            if (type(hwnd_raw) is int or (isinstance(hwnd_raw, int) and not isinstance(hwnd_raw, bool))) and hwnd_raw > 0:
+                hwnd = hwnd_raw if type(hwnd_raw) is int else int(hwnd_raw)
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].hwnd': must be positive integer")
 
-    proc_name = str(raw.get("process_name") or "").strip()
-    title_contains = str(raw.get("title_contains") or "").strip()
+    proc_name = ""
+    if "process_name" in raw:
+        proc_raw = raw["process_name"]
+        proc_name = proc_raw.strip() if type(proc_raw) is str else (str(proc_raw).strip() if proc_raw else "")
+
+    title_contains = ""
+    if "title_contains" in raw:
+        title_raw = raw["title_contains"]
+        title_contains = title_raw.strip() if type(title_raw) is str else (str(title_raw).strip() if title_raw else "")
+
     if hwnd is None and not proc_name and not title_contains:
         raise ValueError(
-            f"Validation failed at '{prefix}': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
+            f"Validation failed at 'actions[{index}]': provide at least one of 'hwnd', 'process_name', or 'title_contains'"
         )
 
-    mon_raw = raw.get("monitor_index")
     mon_idx: int | None = None
-    if mon_raw is not None:
-        if not isinstance(mon_raw, int) or isinstance(mon_raw, bool) or mon_raw < 0 or mon_raw > 16:
-            raise ValueError(f"Validation failed at '{prefix}.monitor_index': must be integer in [0, 16]")
-        mon_idx = int(mon_raw)
+    if "monitor_index" in raw:
+        mon_raw = raw["monitor_index"]
+        if mon_raw is not None:
+            if (
+                (type(mon_raw) is int or (isinstance(mon_raw, int) and not isinstance(mon_raw, bool)))
+                and 0 <= mon_raw <= 16
+            ):
+                mon_idx = mon_raw if type(mon_raw) is int else int(mon_raw)
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].monitor_index': must be integer in [0, 16]")
 
-    rect_raw = raw.get("rect_norm")
     rect_norm: tuple[int, int, int, int] | None = None
     if layout == "move_resize":
+        rect_raw = raw.get("rect_norm")
         if (
             not isinstance(rect_raw, (list, tuple))
             or len(rect_raw) != 4
-            or any(not isinstance(v, int) or isinstance(v, bool) or v < 0 or v > 1000 for v in rect_raw)
+            or any(
+                (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 1000
+                for v in rect_raw
+            )
         ):
             raise ValueError(
-                f"Validation failed at '{prefix}.rect_norm': move_resize requires [x1, y1, x2, y2] ints in [0, 1000]"
+                f"Validation failed at 'actions[{index}].rect_norm': move_resize requires [x1, y1, x2, y2] ints in [0, 1000]"
             )
-        x1, y1, x2, y2 = (int(v) for v in rect_raw)
+        x1, y1, x2, y2 = int(rect_raw[0]), int(rect_raw[1]), int(rect_raw[2]), int(rect_raw[3])
         if x2 <= x1 + 20 or y2 <= y1 + 20:
-            raise ValueError(f"Validation failed at '{prefix}.rect_norm': width and height must exceed 20 norm units")
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].rect_norm': width and height must exceed 20 norm units"
+            )
         rect_norm = (x1, y1, x2, y2)
-    elif rect_raw is not None:
-        raise ValueError(f"Validation failed at '{prefix}.rect_norm': only valid when layout='move_resize'")
+    elif "rect_norm" in raw and raw["rect_norm"] is not None:
+        raise ValueError(f"Validation failed at 'actions[{index}].rect_norm': only valid when layout='move_resize'")
 
-    return WindowArrangeSpec(
-        layout=layout,
-        hwnd=hwnd,
-        process_name=proc_name,
-        title_contains=title_contains,
-        monitor_index=mon_idx,
-        rect_norm=rect_norm,
-    )
+    return WindowArrangeSpec(layout, hwnd, proc_name, title_contains, mon_idx, rect_norm)
 
 
 def _default_win32_arrange(
@@ -1682,7 +1738,7 @@ async def execute_window_arrange(
 # ---- 25th Zero-Coordinate Semantic Primitive: `read_window_list` (Read-Only Safe!) ----
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadWindowListSpec:
     process_name: str = ""
     title_contains: str = ""
@@ -1717,13 +1773,8 @@ class ReadWindowListOutcome:
         }
 
 
-def parse_read_window_list_spec(raw: dict[str, Any], *, index: int = 0) -> ReadWindowListSpec:
-    """Strictly validates a `read_window_list` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
-
-    allowed = {
+_READ_WINDOW_LIST_ALLOWED = frozenset(
+    (
         "kind",
         "process_name",
         "title_contains",
@@ -1731,44 +1782,76 @@ def parse_read_window_list_spec(raw: dict[str, Any], *, index: int = 0) -> ReadW
         "monitor_index",
         "max_windows",
         "require_match",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
-
-    def _opt_str(name: str) -> str:
-        v = raw.get(name, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{name}': string required")
-        return v.strip()
-
-    inc_min = raw.get("include_minimized", True)
-    if not isinstance(inc_min, bool):
-        raise ValueError(f"Validation failed at '{prefix}.include_minimized': boolean required")
-
-    mon_idx = raw.get("monitor_index")
-    if mon_idx is not None:
-        if not isinstance(mon_idx, int) or isinstance(mon_idx, bool) or mon_idx < 0 or mon_idx > 15:
-            raise ValueError(f"Validation failed at '{prefix}.monitor_index': integer in [0, 15] required")
-
-    max_w = raw.get("max_windows", 40)
-    if not isinstance(max_w, int) or isinstance(max_w, bool) or max_w < 1 or max_w > 100:
-        raise ValueError(f"Validation failed at '{prefix}.max_windows': integer in [1, 100] required")
-
-    req_m = raw.get("require_match", False)
-    if not isinstance(req_m, bool):
-        raise ValueError(f"Validation failed at '{prefix}.require_match': boolean required")
-
-    return ReadWindowListSpec(
-        process_name=_opt_str("process_name"),
-        title_contains=_opt_str("title_contains"),
-        include_minimized=inc_min,
-        monitor_index=int(mon_idx) if mon_idx is not None else None,
-        max_windows=int(max_w),
-        require_match=req_m,
     )
+)
+
+
+def parse_read_window_list_spec(raw: dict[str, Any], *, index: int = 0) -> ReadWindowListSpec:
+    """Strictly validates a `read_window_list` action dict before batch step 1 executes."""
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+
+    if not (raw.keys() <= _READ_WINDOW_LIST_ALLOWED):
+        extra = sorted(raw.keys() - _READ_WINDOW_LIST_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
+
+    if len(raw) <= 1:
+        return ReadWindowListSpec()
+
+    proc_name = ""
+    if "process_name" in raw:
+        proc_raw = raw["process_name"]
+        if proc_raw is not None:
+            if type(proc_raw) is str or isinstance(proc_raw, str):
+                proc_name = proc_raw.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].process_name': string required")
+
+    title_contains = ""
+    if "title_contains" in raw:
+        title_raw = raw["title_contains"]
+        if title_raw is not None:
+            if type(title_raw) is str or isinstance(title_raw, str):
+                title_contains = title_raw.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].title_contains': string required")
+
+    inc_min = True
+    if "include_minimized" in raw:
+        inc_min = raw["include_minimized"]
+        if type(inc_min) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_minimized': boolean required")
+
+    mon_idx: int | None = None
+    if "monitor_index" in raw:
+        mon_raw = raw["monitor_index"]
+        if mon_raw is not None:
+            if (
+                (type(mon_raw) is not int and (isinstance(mon_raw, bool) or not isinstance(mon_raw, int)))
+                or mon_raw < 0
+                or mon_raw > 15
+            ):
+                raise ValueError(f"Validation failed at 'actions[{index}].monitor_index': integer in [0, 15] required")
+            mon_idx = mon_raw if type(mon_raw) is int else int(mon_raw)
+
+    max_w = 40
+    if "max_windows" in raw:
+        mw_raw = raw["max_windows"]
+        if (
+            (type(mw_raw) is not int and (isinstance(mw_raw, bool) or not isinstance(mw_raw, int)))
+            or mw_raw < 1
+            or mw_raw > 100
+        ):
+            raise ValueError(f"Validation failed at 'actions[{index}].max_windows': integer in [1, 100] required")
+        max_w = mw_raw if type(mw_raw) is int else int(mw_raw)
+
+    req_m = False
+    if "require_match" in raw:
+        req_m = raw["require_match"]
+        if type(req_m) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_match': boolean required")
+
+    return ReadWindowListSpec(proc_name, title_contains, inc_min, mon_idx, max_w, req_m)
 
 
 def filter_window_entries(
@@ -1875,7 +1958,7 @@ async def execute_read_window_list(
     )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadMonitorsSpec:
     include_cursor: bool = True
     primary_only: bool = False
@@ -1910,26 +1993,31 @@ class ReadMonitorsOutcome:
         }
 
 
+_READ_MONITORS_ALLOWED = frozenset(("kind", "include_cursor", "primary_only"))
+
+
 def parse_read_monitors_spec(raw: dict[str, Any], *, index: int = 0) -> ReadMonitorsSpec:
     """Strictly validates a `read_monitors` action dict before batch step 1 executes."""
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
 
-    allowed = {"kind", "include_cursor", "primary_only"}
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if not (raw.keys() <= _READ_MONITORS_ALLOWED):
+        extra = sorted(raw.keys() - _READ_MONITORS_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    inc_cur = raw.get("include_cursor", True)
-    if not isinstance(inc_cur, bool):
-        raise ValueError(f"Validation failed at '{prefix}.include_cursor': boolean required")
+    inc_cur = True
+    if "include_cursor" in raw:
+        inc_cur = raw["include_cursor"]
+        if type(inc_cur) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_cursor': boolean required")
 
-    prim_only = raw.get("primary_only", False)
-    if not isinstance(prim_only, bool):
-        raise ValueError(f"Validation failed at '{prefix}.primary_only': boolean required")
+    prim_only = False
+    if "primary_only" in raw:
+        prim_only = raw["primary_only"]
+        if type(prim_only) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].primary_only': boolean required")
 
-    return ReadMonitorsSpec(include_cursor=inc_cur, primary_only=prim_only)
+    return ReadMonitorsSpec(inc_cur, prim_only)
 
 
 _WM_TLS = threading.local()
