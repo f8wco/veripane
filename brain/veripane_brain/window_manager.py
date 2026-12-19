@@ -662,13 +662,10 @@ def _default_win32_focus(hwnd: int) -> bool:
 
 
 def _default_win32_get_fg_hwnd() -> int:
-    if not IS_WINDOWS:
+    if not IS_WINDOWS or _WM_USER32 is None:
         return 0
     try:
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        u32.GetForegroundWindow.argtypes = []
-        u32.GetForegroundWindow.restype = wintypes.HWND
-        return int(u32.GetForegroundWindow() or 0)
+        return int(_WM_USER32.GetForegroundWindow() or 0)
     except Exception:
         return 0
 

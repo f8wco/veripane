@@ -3314,6 +3314,31 @@ def _read_safearray_doubles(sa_ptr: ctypes.c_void_p) -> list[float]:
             pass
 
 
+_CARET_U32_LOCK = threading.Lock()
+_CARET_U32: Any = None
+_CARET_TLS = threading.local()
+
+
+def _get_caret_u32() -> Any:
+    global _CARET_U32
+    if _CARET_U32 is not None:
+        return _CARET_U32
+    with _CARET_U32_LOCK:
+        if _CARET_U32 is not None:
+            return _CARET_U32
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindow.argtypes = [wintypes.HWND]
+        u32.IsWindow.restype = wintypes.BOOL
+        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
+        u32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
+        u32.GetGUIThreadInfo.restype = wintypes.BOOL
+        u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
+        u32.ClientToScreen.restype = wintypes.BOOL
+        _CARET_U32 = u32
+        return u32
+
+
 def read_com_uia_caret_position(
     fg_hwnd: int,
     monitor: MonitorInfo | None = None,
@@ -3337,17 +3362,9 @@ def read_com_uia_caret_position(
 
     to_release: list[ctypes.c_void_p] = []
     try:
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        u32.IsWindow.argtypes = [wintypes.HWND]
-        u32.IsWindow.restype = wintypes.BOOL
-        u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
-        u32.GetWindowThreadProcessId.restype = wintypes.DWORD
-        u32.GetGUIThreadInfo.argtypes = [wintypes.DWORD, ctypes.POINTER(_GUITHREADINFO)]
-        u32.GetGUIThreadInfo.restype = wintypes.BOOL
-        u32.ClientToScreen.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.POINT)]
-        u32.ClientToScreen.restype = wintypes.BOOL
-
-        if not u32.IsWindow(int(fg_hwnd)):
+        u32 = _get_caret_u32()
+        fg_i = int(fg_hwnd)
+        if not u32.IsWindow(fg_i):
             return None
 
         mon = monitor
@@ -3356,10 +3373,25 @@ def read_com_uia_caret_position(
 
             mon = query_monitors()[0]
 
-        tid = int(u32.GetWindowThreadProcessId(int(fg_hwnd), None) or 0)
-        gti = _GUITHREADINFO()
-        gti.cbSize = ctypes.sizeof(_GUITHREADINFO)
-        gti_ok = bool(tid and u32.GetGUIThreadInfo(tid, ctypes.byref(gti)))
+        sc = getattr(_CARET_TLS, "sc", None)
+        if sc is None:
+            gti = _GUITHREADINFO()
+            gti.cbSize = ctypes.sizeof(_GUITHREADINFO)
+            p1 = wintypes.POINT(0, 0)
+            p2 = wintypes.POINT(0, 0)
+            sc = (gti, ctypes.byref(gti), p1, ctypes.byref(p1), p2, ctypes.byref(p2))
+            _CARET_TLS.sc = sc
+        gti, p_gti, p1, pp1, p2, pp2 = sc
+
+        tid = int(u32.GetWindowThreadProcessId(fg_i, None) or 0)
+        gti.flags = 0
+        gti.hwndActive = None
+        gti.hwndFocus = None
+        gti.hwndCapture = None
+        gti.hwndMenuOwner = None
+        gti.hwndMoveSize = None
+        gti.hwndCaret = None
+        gti_ok = bool(tid and u32.GetGUIThreadInfo(tid, p_gti))
 
         flags = int(gti.flags) if gti_ok else 0
         hwnd_active = int(gti.hwndActive or 0) if gti_ok else 0
@@ -3368,7 +3400,7 @@ def read_com_uia_caret_position(
         hwnd_menu_owner = int(gti.hwndMenuOwner or 0) if gti_ok else 0
         hwnd_movesize = int(gti.hwndMoveSize or 0) if gti_ok else 0
         hwnd_caret = int(gti.hwndCaret or 0) if gti_ok else 0
-        focused_class = _get_class_name(hwnd_focus) if hwnd_focus else _get_class_name(int(fg_hwnd))
+        focused_class = _get_class_name(hwnd_focus) if hwnd_focus else _get_class_name(fg_i)
 
         has_caret = False
         caret_blinking = bool(flags & _GUI_CARETBLINKING)
@@ -3381,9 +3413,11 @@ def read_com_uia_caret_position(
         if gti_ok and hwnd_caret:
             rc = gti.rcCaret
             if (rc.right != rc.left) or (rc.bottom != rc.top) or (rc.left != 0 or rc.top != 0):
-                p1 = wintypes.POINT(int(rc.left), int(rc.top))
-                p2 = wintypes.POINT(int(rc.right), int(rc.bottom))
-                if u32.ClientToScreen(hwnd_caret, ctypes.byref(p1)) and u32.ClientToScreen(hwnd_caret, ctypes.byref(p2)):
+                p1.x = int(rc.left)
+                p1.y = int(rc.top)
+                p2.x = int(rc.right)
+                p2.y = int(rc.bottom)
+                if u32.ClientToScreen(hwnd_caret, pp1) and u32.ClientToScreen(hwnd_caret, pp2):
                     x1 = int(p1.x)
                     y1 = int(p1.y)
                     x2 = int(p2.x) if int(p2.x) > x1 else x1 + 1
@@ -4034,12 +4068,18 @@ class _PBRANGE(ctypes.Structure):
 _PCT_TEXT_RX = re.compile(r"(\d+(?:\.\d+)?)\s*%")
 
 
-def _enum_win32_progress_bars(fg_hwnd: int, mon: MonitorInfo) -> list[dict[str, Any]]:
-    """Collects native Win32 `msctls_progress32` child progress bars (including `PBS_MARQUEE` detection)."""
-    if not IS_WINDOWS or user32 is None or not fg_hwnd:
-        return []
-    found: list[dict[str, Any]] = []
-    try:
+_PROG_U32_LOCK = threading.Lock()
+_PROG_U32: Any = None
+_PROG_TLS = threading.local()
+
+
+def _get_prog_u32() -> Any:
+    global _PROG_U32
+    if _PROG_U32 is not None:
+        return _PROG_U32
+    with _PROG_U32_LOCK:
+        if _PROG_U32 is not None:
+            return _PROG_U32
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         u32.IsWindowVisible.argtypes = [wintypes.HWND]
         u32.IsWindowVisible.restype = wintypes.BOOL
@@ -4057,6 +4097,40 @@ def _enum_win32_progress_bars(fg_hwnd: int, mon: MonitorInfo) -> list[dict[str, 
             ctypes.POINTER(ctypes.c_size_t),
         ]
         u32.SendMessageTimeoutW.restype = ctypes.c_ssize_t
+        _PROG_U32 = u32
+        return u32
+
+
+def _enum_win32_progress_bars(fg_hwnd: int, mon: MonitorInfo) -> list[dict[str, Any]]:
+    """Collects native Win32 `msctls_progress32` child progress bars (including `PBS_MARQUEE` detection)."""
+    if not IS_WINDOWS or user32 is None or not fg_hwnd:
+        return []
+    found: list[dict[str, Any]] = []
+    try:
+        u32 = _get_prog_u32()
+        sc = getattr(_PROG_TLS, "sc", None)
+        if sc is None:
+            rc = RECT()
+            pos_out = ctypes.c_size_t(0)
+            low_out = ctypes.c_size_t(0)
+            high_out = ctypes.c_size_t(0)
+            sc = (
+                rc,
+                ctypes.byref(rc),
+                pos_out,
+                ctypes.byref(pos_out),
+                low_out,
+                ctypes.byref(low_out),
+                high_out,
+                ctypes.byref(high_out),
+            )
+            _PROG_TLS.sc = sc
+        rc, p_rc, pos_out, p_pos, low_out, p_low, high_out, p_high = sc
+        is_vis = u32.IsWindowVisible
+        is_ena = u32.IsWindowEnabled
+        get_wl = u32.GetWindowLongW
+        send_mt = u32.SendMessageTimeoutW
+        get_wr = user32.GetWindowRect
 
         GWL_STYLE = -16
         PBS_MARQUEE = 0x0008
@@ -4069,24 +4143,23 @@ def _enum_win32_progress_bars(fg_hwnd: int, mon: MonitorInfo) -> list[dict[str, 
             if len(found) >= 32:
                 return False
             ch = int(child_hwnd)
-            if not u32.IsWindowVisible(ch):
+            if not is_vis(ch):
                 return True
             cls_low = _get_class_name(ch).lower()
             if "msctls_progress" not in cls_low:
                 return True
-            rc = RECT()
-            if not user32.GetWindowRect(ch, ctypes.byref(rc)):
+            if not get_wr(ch, p_rc):
                 return True
             if (rc.right - rc.left) < 2 or (rc.bottom - rc.top) < 2:
                 return True
-            style = int(u32.GetWindowLongW(ch, GWL_STYLE))
+            style = int(get_wl(ch, GWL_STYLE))
             is_marquee = bool(style & PBS_MARQUEE)
-            pos_out = ctypes.c_size_t(0)
-            low_out = ctypes.c_size_t(0)
-            high_out = ctypes.c_size_t(0)
-            ok_pos = bool(u32.SendMessageTimeoutW(ch, PBM_GETPOS, 0, 0, SMTO_ABORTIFHUNG, 60, ctypes.byref(pos_out)))
-            ok_lo = bool(u32.SendMessageTimeoutW(ch, PBM_GETRANGE, 1, 0, SMTO_ABORTIFHUNG, 60, ctypes.byref(low_out)))
-            ok_hi = bool(u32.SendMessageTimeoutW(ch, PBM_GETRANGE, 0, 0, SMTO_ABORTIFHUNG, 60, ctypes.byref(high_out)))
+            pos_out.value = 0
+            low_out.value = 0
+            high_out.value = 0
+            ok_pos = bool(send_mt(ch, PBM_GETPOS, 0, 0, SMTO_ABORTIFHUNG, 60, p_pos))
+            ok_lo = bool(send_mt(ch, PBM_GETRANGE, 1, 0, SMTO_ABORTIFHUNG, 60, p_low))
+            ok_hi = bool(send_mt(ch, PBM_GETRANGE, 0, 0, SMTO_ABORTIFHUNG, 60, p_high))
             val = float(ctypes.c_long(pos_out.value).value) if ok_pos else None
             lo = float(ctypes.c_long(low_out.value).value) if ok_lo else 0.0
             hi = float(ctypes.c_long(high_out.value).value) if ok_hi else 100.0
@@ -4101,7 +4174,7 @@ def _enum_win32_progress_bars(fg_hwnd: int, mon: MonitorInfo) -> list[dict[str, 
                     "name": _get_window_text(ch)[:120],
                     "rect_px": (int(rc.left), int(rc.top), int(rc.right), int(rc.bottom)),
                     "bbox_norm": [x1n, y1n, x2n, y2n],
-                    "is_enabled": bool(u32.IsWindowEnabled(ch)),
+                    "is_enabled": bool(is_ena(ch)),
                     "is_marquee": is_marquee,
                     "value": val if not is_marquee else None,
                     "minimum": lo,
@@ -4618,16 +4691,46 @@ class _SCROLLINFO(ctypes.Structure):
     ]
 
 
-def _read_win32_scroll_info(fg_hwnd: int, mon: MonitorInfo) -> dict[str, Any] | None:
-    """Fallback native Win32 `GetScrollInfo(SB_VERT/SB_HORZ)` across foreground & visible child editors."""
-    if not IS_WINDOWS or user32 is None or not fg_hwnd:
-        return None
-    try:
+_SCROLL_U32_LOCK = threading.Lock()
+_SCROLL_U32: Any = None
+_SCROLL_TLS = threading.local()
+
+
+def _get_scroll_u32() -> Any:
+    global _SCROLL_U32
+    if _SCROLL_U32 is not None:
+        return _SCROLL_U32
+    with _SCROLL_U32_LOCK:
+        if _SCROLL_U32 is not None:
+            return _SCROLL_U32
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         u32.IsWindowVisible.argtypes = [wintypes.HWND]
         u32.IsWindowVisible.restype = wintypes.BOOL
         u32.GetScrollInfo.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.POINTER(_SCROLLINFO)]
         u32.GetScrollInfo.restype = wintypes.BOOL
+        _SCROLL_U32 = u32
+        return u32
+
+
+def _read_win32_scroll_info(fg_hwnd: int, mon: MonitorInfo) -> dict[str, Any] | None:
+    """Fallback native Win32 `GetScrollInfo(SB_VERT/SB_HORZ)` across foreground & visible child editors."""
+    if not IS_WINDOWS or user32 is None or not fg_hwnd:
+        return None
+    try:
+        u32 = _get_scroll_u32()
+        sc = getattr(_SCROLL_TLS, "sc", None)
+        if sc is None:
+            si_v = _SCROLLINFO()
+            si_v.cbSize = ctypes.sizeof(_SCROLLINFO)
+            si_h = _SCROLLINFO()
+            si_h.cbSize = ctypes.sizeof(_SCROLLINFO)
+            rc = RECT()
+            sc = (si_v, ctypes.byref(si_v), si_h, ctypes.byref(si_h), rc, ctypes.byref(rc))
+            _SCROLL_TLS.sc = sc
+        si_v, p_si_v, si_h, p_si_h, rc, p_rc = sc
+        is_vis = u32.IsWindowVisible
+        get_si = u32.GetScrollInfo
+        get_wr = user32.GetWindowRect
 
         SB_HORZ = 0
         SB_VERT = 1
@@ -4639,7 +4742,7 @@ def _read_win32_scroll_info(fg_hwnd: int, mon: MonitorInfo) -> dict[str, Any] | 
             if len(candidates) >= 40:
                 return False
             ch = int(ch_h)
-            if u32.IsWindowVisible(ch):
+            if is_vis(ch):
                 candidates.append(ch)
             return True
 
@@ -4647,25 +4750,20 @@ def _read_win32_scroll_info(fg_hwnd: int, mon: MonitorInfo) -> dict[str, Any] | 
 
         best: tuple[int, dict[str, Any]] | None = None
         for h in candidates:
-            si_v = _SCROLLINFO()
-            si_v.cbSize = ctypes.sizeof(_SCROLLINFO)
             si_v.fMask = SIF_ALL
-            ok_v = bool(u32.GetScrollInfo(h, SB_VERT, ctypes.byref(si_v)))
+            ok_v = bool(get_si(h, SB_VERT, p_si_v))
             v_span = max(0, (si_v.nMax - si_v.nMin + 1) - int(si_v.nPage)) if ok_v else 0
             v_scroll = bool(ok_v and si_v.nMax > si_v.nMin and v_span > 0)
 
-            si_h = _SCROLLINFO()
-            si_h.cbSize = ctypes.sizeof(_SCROLLINFO)
             si_h.fMask = SIF_ALL
-            ok_h = bool(u32.GetScrollInfo(h, SB_HORZ, ctypes.byref(si_h)))
+            ok_h = bool(get_si(h, SB_HORZ, p_si_h))
             h_span = max(0, (si_h.nMax - si_h.nMin + 1) - int(si_h.nPage)) if ok_h else 0
             h_scroll = bool(ok_h and si_h.nMax > si_h.nMin and h_span > 0)
 
             if not (v_scroll or h_scroll):
                 continue
 
-            rc = RECT()
-            if not user32.GetWindowRect(h, ctypes.byref(rc)):
+            if not get_wr(h, p_rc):
                 continue
             area = max(0, int(rc.right - rc.left)) * max(0, int(rc.bottom - rc.top))
             if area < 400:
@@ -9575,6 +9673,31 @@ def query_com_uia_menu_bar_items(
                 _com_release(p)
 
 
+_POPUP_U32_LOCK = threading.Lock()
+_POPUP_U32: Any = None
+_POPUP_TLS = threading.local()
+
+
+def _get_popup_u32() -> Any:
+    global _POPUP_U32
+    if _POPUP_U32 is not None:
+        return _POPUP_U32
+    with _POPUP_U32_LOCK:
+        if _POPUP_U32 is not None:
+            return _POPUP_U32
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.IsWindowVisible.argtypes = [wintypes.HWND]
+        u32.IsWindowVisible.restype = wintypes.BOOL
+        u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
+        u32.GetClassNameW.restype = ctypes.c_int
+        u32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
+        u32.GetWindow.restype = wintypes.HWND
+        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
+        u32.GetWindowRect.restype = wintypes.BOOL
+        _POPUP_U32 = u32
+        return u32
+
+
 def query_popup_menu_elements(
     monitor: MonitorInfo,
     *,
@@ -9590,35 +9713,38 @@ def query_popup_menu_elements(
     if not IS_WINDOWS or user32 is None:
         return []
     try:
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        u32.IsWindowVisible.argtypes = [wintypes.HWND]
-        u32.IsWindowVisible.restype = wintypes.BOOL
-        u32.GetClassNameW.argtypes = [wintypes.HWND, wintypes.LPWSTR, ctypes.c_int]
-        u32.GetClassNameW.restype = ctypes.c_int
-        u32.GetWindow.argtypes = [wintypes.HWND, ctypes.c_uint]
-        u32.GetWindow.restype = wintypes.HWND
-        u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(RECT)]
-        u32.GetWindowRect.restype = wintypes.BOOL
+        u32 = _get_popup_u32()
+        sc = getattr(_POPUP_TLS, "sc", None)
+        if sc is None:
+            cbuf = ctypes.create_unicode_buffer(128)
+            rc = RECT()
+            sc = (cbuf, rc, ctypes.byref(rc))
+            _POPUP_TLS.sc = sc
+        cbuf, rc, p_rc = sc
+        is_vis = u32.IsWindowVisible
+        get_cls = u32.GetClassNameW
+        get_win = u32.GetWindow
+        get_wr = u32.GetWindowRect
+        fg_i = int(fg_hwnd) if fg_hwnd else 0
+        popup_classes = _POPUP_MENU_CLASSES
 
         GW_OWNER = 4
         popup_hwnds: list[int] = []
-        cbuf = ctypes.create_unicode_buffer(128)
-        rc = RECT()
-
-        WNDENUMPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 
         def _enum_cb(hwnd: int, _lparam: int) -> bool:
-            if not u32.IsWindowVisible(hwnd):
+            if not is_vis(hwnd):
                 return True
-            ln = u32.GetClassNameW(hwnd, cbuf, 128)
-            cls = cbuf.value[:ln].lower() if ln > 0 else ""
+            ln = get_cls(hwnd, cbuf, 128)
+            if ln <= 0:
+                return True
+            cls = cbuf.value[:ln].lower()
             if cls == "tooltips_class32":
                 return True
-            is_popup_cls = cls in _POPUP_MENU_CLASSES or ("popup" in cls and "host" in cls)
+            is_popup_cls = cls in popup_classes or ("popup" in cls and "host" in cls)
             is_owned_menu = False
-            if not is_popup_cls and fg_hwnd and cls.startswith("chrome_widgetwin"):
-                owner = int(u32.GetWindow(hwnd, GW_OWNER) or 0)
-                if owner == int(fg_hwnd) and u32.GetWindowRect(hwnd, ctypes.byref(rc)):
+            if not is_popup_cls and fg_i and cls.startswith("chrome_widgetwin"):
+                owner = int(get_win(hwnd, GW_OWNER) or 0)
+                if owner == fg_i and get_wr(hwnd, p_rc):
                     w = int(rc.right - rc.left)
                     h = int(rc.bottom - rc.top)
                     if 40 <= w <= 640 and 24 <= h <= 900:
@@ -9627,7 +9753,7 @@ def query_popup_menu_elements(
                 popup_hwnds.append(int(hwnd))
             return True
 
-        u32.EnumWindows(WNDENUMPROC(_enum_cb), 0)
+        u32.EnumWindows(_MENU_ENUM_PROC_T(_enum_cb), 0)
         if not popup_hwnds:
             return []
 
@@ -13577,6 +13703,45 @@ _GUID_LIDCLOSE_ACTION = _GUID(
 _WAKE_TIMER_MODES = {0: "disabled", 1: "enabled", 2: "important_only"}
 _LID_CLOSE_ACTIONS = {0: "do_nothing", 1: "sleep", 2: "hibernate", 3: "shutdown"}
 
+class _SYSTEM_POWER_CAPABILITIES(ctypes.Structure):
+    _fields_ = [
+        ("PowerButtonPresent", ctypes.c_ubyte),
+        ("SleepButtonPresent", ctypes.c_ubyte),
+        ("LidPresent", ctypes.c_ubyte),
+        ("SystemS1", ctypes.c_ubyte),
+        ("SystemS2", ctypes.c_ubyte),
+        ("SystemS3", ctypes.c_ubyte),
+        ("SystemS4", ctypes.c_ubyte),
+        ("SystemS5", ctypes.c_ubyte),
+        ("HiberFilePresent", ctypes.c_ubyte),
+        ("FullWake", ctypes.c_ubyte),
+        ("VideoDimPresent", ctypes.c_ubyte),
+        ("ApmPresent", ctypes.c_ubyte),
+        ("UpsPresent", ctypes.c_ubyte),
+        ("ThermalControl", ctypes.c_ubyte),
+        ("ProcessorThrottle", ctypes.c_ubyte),
+        ("ProcessorMinThrottle", ctypes.c_ubyte),
+        ("ProcessorMaxThrottle", ctypes.c_ubyte),
+        ("FastSystemS4", ctypes.c_ubyte),
+        ("Hiberboot", ctypes.c_ubyte),
+        ("WakeAlarmPresent", ctypes.c_ubyte),
+        ("AoAc", ctypes.c_ubyte),
+        ("DiskSpinDown", ctypes.c_ubyte),
+        ("HiberFileType", ctypes.c_ubyte),
+        ("AoAcConnectivitySupported", ctypes.c_ubyte),
+        ("spare3", ctypes.c_ubyte * 6),
+        ("SystemBatteriesPresent", ctypes.c_ubyte),
+        ("BatteriesAreShortTerm", ctypes.c_ubyte),
+        ("BatteryScale", ctypes.c_ubyte * 36),
+        ("AcOnLineWake", wintypes.DWORD),
+        ("SoftLidWake", wintypes.DWORD),
+        ("RtcWake", wintypes.DWORD),
+        ("MinDeviceWakeState", wintypes.DWORD),
+        ("DefaultLowLatencyWake", wintypes.DWORD),
+    ]
+
+
+_SPC_SIZE = ctypes.sizeof(_SYSTEM_POWER_CAPABILITIES)
 _SLEEP_TO_LOCK = threading.Lock()
 _SLEEP_TO_DLLS: tuple[Any, Any, Any] | None = None
 _SLEEP_TO_TLS = threading.local()
@@ -13602,6 +13767,14 @@ def _get_sleep_timeout_dlls() -> tuple[Any, Any, Any]:
         pp.PowerReadACValueIndex.restype = wintypes.DWORD
         pp.PowerReadDCValueIndex.argtypes = pp.PowerReadACValueIndex.argtypes
         pp.PowerReadDCValueIndex.restype = wintypes.DWORD
+        pp.CallNtPowerInformation.argtypes = [
+            wintypes.LONG,
+            ctypes.c_void_p,
+            wintypes.ULONG,
+            ctypes.c_void_p,
+            wintypes.ULONG,
+        ]
+        pp.CallNtPowerInformation.restype = ctypes.c_long
         pp.IsPwrHibernateAllowed.argtypes = []
         pp.IsPwrHibernateAllowed.restype = ctypes.c_ubyte
         pp.IsPwrSuspendAllowed.argtypes = []
@@ -13625,8 +13798,8 @@ def read_win32_sleep_and_display_timeouts() -> dict[str, Any] | None:
     """Zero-screenshot, zero-PII Windows display-off, sleep, hibernate, lid & screensaver timeout sentinel.
 
     Uses only Microsoft-signed `powrprof.dll` (`PowerGetActiveScheme`, `PowerReadACValueIndex`,
-    `PowerReadDCValueIndex`, `IsPwrHibernateAllowed`, `IsPwrSuspendAllowed`), `kernel32.dll`
-    (`GetSystemPowerStatus`), and `user32.dll` (`SystemParametersInfoW` screensaver queries).
+    `PowerReadDCValueIndex`, single-syscall `CallNtPowerInformation(SystemPowerCapabilities)`),
+    `kernel32.dll` (`GetSystemPowerStatus`), and `user32.dll` (`SystemParametersInfoW`).
     Never exposes raw power-scheme GUIDs, custom plan names, device serials, or host/user PII.
     """
     if not IS_WINDOWS:
@@ -13638,6 +13811,7 @@ def read_win32_sleep_and_display_timeouts() -> dict[str, Any] | None:
             p_sch = ctypes.c_void_p()
             val = wintypes.DWORD(0)
             sps = _SYSTEM_POWER_STATUS()
+            spc = _SYSTEM_POWER_CAPABILITIES()
             ss_act = wintypes.BOOL(0)
             ss_to = wintypes.UINT(0)
             ss_sec = wintypes.BOOL(0)
@@ -13648,6 +13822,8 @@ def read_win32_sleep_and_display_timeouts() -> dict[str, Any] | None:
                 ctypes.byref(val),
                 sps,
                 ctypes.byref(sps),
+                spc,
+                ctypes.byref(spc),
                 ss_act,
                 ctypes.byref(ss_act),
                 ss_to,
@@ -13671,6 +13847,8 @@ def read_win32_sleep_and_display_timeouts() -> dict[str, Any] | None:
             p_val,
             sps,
             p_sps,
+            spc,
+            p_spc,
             ss_act,
             p_ss_act,
             ss_to,
@@ -13720,6 +13898,13 @@ def read_win32_sleep_and_display_timeouts() -> dict[str, Any] | None:
         active_slp = slp_ac if (on_ac is not False) else slp_dc
         active_hib = hib_ac if (on_ac is not False) else hib_dc
 
+        if int(pp.CallNtPowerInformation(4, None, 0, p_spc, _SPC_SIZE)) == 0:
+            hib_ok = bool(spc.SystemS4 and spc.HiberFilePresent)
+            susp_ok = bool(spc.SystemS1 or spc.SystemS2 or spc.SystemS3 or spc.AoAc)
+        else:
+            hib_ok = bool(pp.IsPwrHibernateAllowed())
+            susp_ok = bool(pp.IsPwrSuspendAllowed())
+
         ss_act.value = 0
         ss_to.value = 0
         ss_sec.value = 0
@@ -13751,8 +13936,8 @@ def read_win32_sleep_and_display_timeouts() -> dict[str, Any] | None:
             "wake_timers_dc": _WAKE_TIMER_MODES.get(wak_dc, "unknown") if wak_dc is not None else "unknown",
             "lid_close_ac_action": _LID_CLOSE_ACTIONS.get(lid_ac, "unknown") if lid_ac is not None else "unknown",
             "lid_close_dc_action": _LID_CLOSE_ACTIONS.get(lid_dc, "unknown") if lid_dc is not None else "unknown",
-            "hibernation_supported": bool(pp.IsPwrHibernateAllowed()),
-            "suspend_supported": bool(pp.IsPwrSuspendAllowed()),
+            "hibernation_supported": hib_ok,
+            "suspend_supported": susp_ok,
             "screensaver_active": screensaver_active,
             "screensaver_timeout_sec": screensaver_timeout,
             "screensaver_locks_session": screensaver_locks,
@@ -13762,4 +13947,207 @@ def read_win32_sleep_and_display_timeouts() -> dict[str, Any] | None:
         }
     except Exception as exc:
         logger.debug("read_win32_sleep_and_display_timeouts failed: %s", exc)
+        return None
+
+
+class _DXGI_LUID(ctypes.Structure):
+    _fields_ = [("LowPart", wintypes.DWORD), ("HighPart", wintypes.LONG)]
+
+
+class _DXGI_ADAPTER_DESC1(ctypes.Structure):
+    _fields_ = [
+        ("Description", ctypes.c_wchar * 128),
+        ("VendorId", wintypes.UINT),
+        ("DeviceId", wintypes.UINT),
+        ("SubSysId", wintypes.UINT),
+        ("Revision", wintypes.UINT),
+        ("DedicatedVideoMemory", ctypes.c_size_t),
+        ("DedicatedSystemMemory", ctypes.c_size_t),
+        ("SharedSystemMemory", ctypes.c_size_t),
+        ("AdapterLuid", _DXGI_LUID),
+        ("Flags", wintypes.UINT),
+    ]
+
+
+_IID_IDXGIFACTORY1 = _GUID(
+    0x770AAE78, 0xF26F, 0x4DBA, (ctypes.c_ubyte * 8)(0xA8, 0x29, 0x25, 0x3C, 0x83, 0xD1, 0xB3, 0x87)
+)
+_DXGI_VENDOR_NAMES = {
+    0x10DE: "nvidia",
+    0x1002: "amd",
+    0x1022: "amd",
+    0x8086: "intel",
+    0x1414: "microsoft_warp",
+    0x5143: "qualcomm",
+    0x4D4F: "qualcomm",
+    0x15AD: "vmware",
+    0x1AB8: "parallels",
+    0x1AF4: "virtio_qemu",
+    0x1234: "virtio_qemu",
+}
+_DXGI_GPU_LOCK = threading.Lock()
+_DXGI_GPU_DLL: Any = None
+_DXGI_GPU_TLS = threading.local()
+
+
+def _get_dxgi_gpu_dll() -> Any:
+    global _DXGI_GPU_DLL
+    if _DXGI_GPU_DLL is not None:
+        return _DXGI_GPU_DLL
+    with _DXGI_GPU_LOCK:
+        if _DXGI_GPU_DLL is not None:
+            return _DXGI_GPU_DLL
+        dll = ctypes.WinDLL("dxgi", use_last_error=True)
+        dll.CreateDXGIFactory1.argtypes = [ctypes.POINTER(_GUID), ctypes.POINTER(ctypes.c_void_p)]
+        dll.CreateDXGIFactory1.restype = ctypes.c_long
+        _DXGI_GPU_DLL = dll
+        return dll
+
+
+def _get_dxgi_tls_factory(dll: Any) -> tuple[ctypes.c_void_p | None, Any, Any]:
+    """Returns per-thread (IDXGIFactory1, bound EnumAdapters1, bound IsCurrent); auto-recreates if stale."""
+    cached = getattr(_DXGI_GPU_TLS, "fac", None)
+    if cached is not None:
+        fac, fn_enum, fn_cur = cached
+        if fac.value and bool(fn_cur(fac)):
+            return cached
+        if fac.value:
+            try:
+                _com_release(fac)
+            except Exception:
+                pass
+        _DXGI_GPU_TLS.fac = None
+    fac = ctypes.c_void_p()
+    hr = int(dll.CreateDXGIFactory1(ctypes.byref(_IID_IDXGIFACTORY1), ctypes.byref(fac)))
+    if hr != 0 or not fac.value:
+        return (None, None, None)
+    fn_enum = _bind_vfn(fac, 12, ctypes.c_long, [wintypes.UINT, ctypes.POINTER(ctypes.c_void_p)])
+    fn_cur = _bind_vfn(fac, 13, wintypes.BOOL, [])
+    cached = (fac, fn_enum, fn_cur)
+    _DXGI_GPU_TLS.fac = cached
+    return cached
+
+
+def read_win32_gpu_and_graphics_adapters(*, include_software: bool = True) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows DXGI GPU, VRAM, WARP-fallback & capture-readiness sentinel.
+
+    Uses only Microsoft-signed `dxgi.dll` (`CreateDXGIFactory1` -> `EnumAdapters1` -> `GetDesc1`
+    + `EnumOutputs`) with a self-refreshing TLS `IDXGIFactory1` (`IsCurrent()` check).
+    Never exposes adapter LUIDs, PCI DeviceId/SubSysId, serial numbers, or driver paths.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        dll = _get_dxgi_gpu_dll()
+        fac, fn_enum, _fn_cur = _get_dxgi_tls_factory(dll)
+        if fac is None or fn_enum is None:
+            return None
+
+        sc = getattr(_DXGI_GPU_TLS, "sc", None)
+        if sc is None:
+            adp = ctypes.c_void_p()
+            desc = _DXGI_ADAPTER_DESC1()
+            out_p = ctypes.c_void_p()
+            sc = (adp, ctypes.byref(adp), desc, ctypes.byref(desc), out_p, ctypes.byref(out_p))
+            _DXGI_GPU_TLS.sc = sc
+        adp, p_adp, desc, p_desc, out_p, p_out = sc
+
+        adapters_all: list[dict[str, Any]] = []
+        hw_count = 0
+        sw_count = 0
+        total_vram_mb = 0.0
+        total_outputs = 0
+        dxgi_capture_ready = False
+
+        idx = 0
+        while idx < 16:
+            adp.value = None
+            if int(fn_enum(fac, idx, p_adp)) != 0 or not adp.value:
+                break
+            try:
+                if (
+                    _vcall(adp, 10, ctypes.c_long, [ctypes.POINTER(_DXGI_ADAPTER_DESC1)], p_desc)
+                    == 0
+                ):
+                    flags = int(desc.Flags)
+                    is_sw = bool(flags & 0x2) or (int(desc.VendorId) == 0x1414)
+                    name = str(desc.Description or "").strip()[:120]
+                    vendor = _DXGI_VENDOR_NAMES.get(int(desc.VendorId), "other")
+                    vram_mb = round(float(desc.DedicatedVideoMemory) / (1024.0 * 1024.0), 1)
+                    vram_gb = round(float(desc.DedicatedVideoMemory) / (1024.0 * 1024.0 * 1024.0), 2)
+                    shared_mb = round(float(desc.SharedSystemMemory) / (1024.0 * 1024.0), 1)
+                    shared_gb = round(float(desc.SharedSystemMemory) / (1024.0 * 1024.0 * 1024.0), 2)
+
+                    outs = 0
+                    for oi in range(16):
+                        out_p.value = None
+                        if (
+                            _vcall(adp, 7, ctypes.c_long, [wintypes.UINT, ctypes.POINTER(ctypes.c_void_p)], oi, p_out)
+                            == 0
+                            and out_p.value
+                        ):
+                            outs += 1
+                            _com_release(out_p)
+                        else:
+                            break
+
+                    if is_sw:
+                        sw_count += 1
+                    else:
+                        hw_count += 1
+                        total_vram_mb += vram_mb
+                        if outs > 0:
+                            dxgi_capture_ready = True
+                    total_outputs += outs
+
+                    if include_software or not is_sw:
+                        adapters_all.append(
+                            {
+                                "name": name,
+                                "vendor": vendor,
+                                "dedicated_vram_mb": vram_mb,
+                                "dedicated_vram_gb": vram_gb,
+                                "shared_ram_mb": shared_mb,
+                                "shared_ram_gb": shared_gb,
+                                "is_software_warp": is_sw,
+                                "attached_output_count": outs,
+                                "is_primary": False,
+                            }
+                        )
+            finally:
+                _com_release(adp)
+            idx += 1
+
+        primary_rec: dict[str, Any] | None = None
+        for a in adapters_all:
+            if (not a["is_software_warp"]) and a["attached_output_count"] > 0:
+                primary_rec = a
+                break
+        if primary_rec is None:
+            for a in adapters_all:
+                if not a["is_software_warp"]:
+                    primary_rec = a
+                    break
+        if primary_rec is None and adapters_all:
+            primary_rec = adapters_all[0]
+        if primary_rec is not None:
+            primary_rec["is_primary"] = True
+
+        return {
+            "adapter_count": len(adapters_all),
+            "hardware_gpu_count": hw_count,
+            "software_adapter_count": sw_count,
+            "hardware_gpu_present": hw_count > 0,
+            "software_warp_only": (hw_count == 0 and sw_count > 0),
+            "dxgi_capture_ready": dxgi_capture_ready,
+            "total_attached_outputs": total_outputs,
+            "primary_gpu_name": str(primary_rec["name"]) if primary_rec else "",
+            "primary_gpu_vendor": str(primary_rec["vendor"]) if primary_rec else "unknown",
+            "primary_gpu_vram_mb": float(primary_rec["dedicated_vram_mb"]) if primary_rec else 0.0,
+            "primary_gpu_vram_gb": float(primary_rec["dedicated_vram_gb"]) if primary_rec else 0.0,
+            "total_dedicated_vram_gb": round(total_vram_mb / 1024.0, 2),
+            "adapters": adapters_all,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_gpu_and_graphics_adapters failed: %s", exc)
         return None

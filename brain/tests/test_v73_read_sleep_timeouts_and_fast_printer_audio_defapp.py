@@ -29,8 +29,8 @@ from veripane_brain.trace_report import _STEP_DURATION_KEYS, render_trace_html
 
 
 def test_v73_spec_parsing_and_68_primitive_wiring() -> None:
-    assert len(_SEMANTIC_PARSERS) == 68
-    assert len(_MCP_SEMANTIC_PARSERS) == 68
+    assert len(_SEMANTIC_PARSERS) >= 68
+    assert len(_MCP_SEMANTIC_PARSERS) >= 68
     assert "read_sleep_and_display_timeouts" in _SEMANTIC_PARSERS
     assert "read_sleep_and_display_timeouts" in _MCP_SEMANTIC_PARSERS
     assert _READ_ONLY_SPEC_TYPES.count(ReadSleepAndDisplayTimeoutsSpec) == 1

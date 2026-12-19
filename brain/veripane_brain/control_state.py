@@ -12812,3 +12812,336 @@ async def execute_read_sleep_and_display_timeouts(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 69th Zero-Coordinate Primitive: `read_gpu_and_graphics_adapters` (Read-Only Safe!)
+# ---------------------------------------------------------------------------
+
+_READ_GPU_ADAPTERS_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "include_software",
+        "expect_hardware_gpu",
+        "expect_dxgi_capture_ready",
+        "expect_not_warp_only",
+        "expect_vendor",
+        "min_vram_gb",
+        "min_attached_outputs",
+    }
+)
+
+_VALID_GPU_VENDORS = frozenset(
+    {
+        "",
+        "nvidia",
+        "amd",
+        "intel",
+        "microsoft_warp",
+        "qualcomm",
+        "vmware",
+        "parallels",
+        "virtio_qemu",
+        "other",
+    }
+)
+
+
+@dataclass(frozen=True)
+class ReadGpuAndGraphicsAdaptersSpec:
+    include_software: bool = True
+    expect_hardware_gpu: bool | None = None
+    expect_dxgi_capture_ready: bool | None = None
+    expect_not_warp_only: bool | None = None
+    expect_vendor: str = ""
+    min_vram_gb: float | None = None
+    min_attached_outputs: int | None = None
+
+
+@dataclass
+class ReadGpuAndGraphicsAdaptersOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    adapter_count: int = 0
+    hardware_gpu_count: int = 0
+    software_adapter_count: int = 0
+    hardware_gpu_present: bool = False
+    software_warp_only: bool = False
+    dxgi_capture_ready: bool = False
+    total_attached_outputs: int = 0
+    primary_gpu_name: str = ""
+    primary_gpu_vendor: str = "unknown"
+    primary_gpu_vram_mb: float = 0.0
+    primary_gpu_vram_gb: float = 0.0
+    total_dedicated_vram_gb: float = 0.0
+    adapters: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    blocked_by_emergency_stop: bool = False
+    elapsed_ms: float = 0.0
+    last_uia: UiaSnapshotMessage | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "adapter_count": self.adapter_count,
+            "hardware_gpu_count": self.hardware_gpu_count,
+            "software_adapter_count": self.software_adapter_count,
+            "hardware_gpu_present": self.hardware_gpu_present,
+            "software_warp_only": self.software_warp_only,
+            "dxgi_capture_ready": self.dxgi_capture_ready,
+            "total_attached_outputs": self.total_attached_outputs,
+            "primary_gpu_name": self.primary_gpu_name,
+            "primary_gpu_vendor": self.primary_gpu_vendor,
+            "primary_gpu_vram_mb": self.primary_gpu_vram_mb,
+            "primary_gpu_vram_gb": self.primary_gpu_vram_gb,
+            "total_dedicated_vram_gb": self.total_dedicated_vram_gb,
+            "adapters": self.adapters,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_gpu_and_graphics_adapters_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadGpuAndGraphicsAdaptersSpec:
+    """Validates a `kind: 'read_gpu_and_graphics_adapters'` action dictionary."""
+    _ = index
+    if not isinstance(raw, dict):
+        raise ValueError("read_gpu_and_graphics_adapters action must be an object")
+    if str(raw.get("kind") or "").strip().lower() != "read_gpu_and_graphics_adapters":
+        raise ValueError("action kind must be 'read_gpu_and_graphics_adapters'")
+    unknown = set(raw.keys()) - _READ_GPU_ADAPTERS_ALLOWED_FIELDS
+    if unknown:
+        raise ValueError(
+            f"read_gpu_and_graphics_adapters has unsupported fields: {', '.join(sorted(unknown))}"
+        )
+
+    inc_sw = raw.get("include_software", True)
+    if not isinstance(inc_sw, bool):
+        raise ValueError("read_gpu_and_graphics_adapters.include_software must be a boolean")
+
+    def _opt_bool(name: str) -> bool | None:
+        v = raw.get(name)
+        if v is None:
+            return None
+        if not isinstance(v, bool):
+            raise ValueError(f"read_gpu_and_graphics_adapters.{name} must be a boolean")
+        return v
+
+    exp_vendor_raw = raw.get("expect_vendor", "")
+    if exp_vendor_raw is None:
+        exp_vendor_raw = ""
+    if not isinstance(exp_vendor_raw, str):
+        raise ValueError("read_gpu_and_graphics_adapters.expect_vendor must be a string")
+    exp_vendor = exp_vendor_raw.strip().lower()
+    if exp_vendor not in _VALID_GPU_VENDORS:
+        raise ValueError(
+            f"read_gpu_and_graphics_adapters.expect_vendor must be one of {sorted(v for v in _VALID_GPU_VENDORS if v)}"
+        )
+
+    min_vram_raw = raw.get("min_vram_gb")
+    min_vram: float | None = None
+    if min_vram_raw is not None:
+        if isinstance(min_vram_raw, bool) or not isinstance(min_vram_raw, (int, float)) or float(min_vram_raw) < 0.0 or float(min_vram_raw) > 2048.0:
+            raise ValueError("read_gpu_and_graphics_adapters.min_vram_gb must be a number in [0, 2048]")
+        min_vram = float(min_vram_raw)
+
+    min_out_raw = raw.get("min_attached_outputs")
+    min_out: int | None = None
+    if min_out_raw is not None:
+        if isinstance(min_out_raw, bool) or not isinstance(min_out_raw, int) or min_out_raw < 0 or min_out_raw > 32:
+            raise ValueError("read_gpu_and_graphics_adapters.min_attached_outputs must be an integer in [0, 32]")
+        min_out = int(min_out_raw)
+
+    return ReadGpuAndGraphicsAdaptersSpec(
+        include_software=inc_sw,
+        expect_hardware_gpu=_opt_bool("expect_hardware_gpu"),
+        expect_dxgi_capture_ready=_opt_bool("expect_dxgi_capture_ready"),
+        expect_not_warp_only=_opt_bool("expect_not_warp_only"),
+        expect_vendor=exp_vendor,
+        min_vram_gb=min_vram,
+        min_attached_outputs=min_out,
+    )
+
+
+def _default_native_gpu_and_graphics_adapters(include_software: bool = True) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_gpu_and_graphics_adapters
+
+        return read_win32_gpu_and_graphics_adapters(include_software=include_software)
+    except Exception:
+        return None
+
+
+async def execute_read_gpu_and_graphics_adapters(
+    spec: ReadGpuAndGraphicsAdaptersSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_gpu_adapters_fn: Callable[[bool], dict[str, Any] | None] | None = None,
+) -> ReadGpuAndGraphicsAdaptersOutcome:
+    """Executes `kind: 'read_gpu_and_graphics_adapters'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadGpuAndGraphicsAdaptersOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_gpu_and_graphics_adapters",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadGpuAndGraphicsAdaptersOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_gpu_and_graphics_adapters blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_gpu_adapters_fn
+        if native_gpu_adapters_fn is not None
+        else _default_native_gpu_and_graphics_adapters
+    )
+    raw = await asyncio.to_thread(reader, spec.include_software)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadGpuAndGraphicsAdaptersOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="gpu_adapters_unavailable",
+            reason=f"read_gpu_and_graphics_adapters: DXGI factory unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    adapters = list(raw.get("adapters") or [])
+    adp_cnt = max(0, int(raw.get("adapter_count") or len(adapters)))
+    hw_cnt = max(0, int(raw.get("hardware_gpu_count") or 0))
+    sw_cnt = max(0, int(raw.get("software_adapter_count") or 0))
+    hw_present = bool(raw.get("hardware_gpu_present", hw_cnt > 0))
+    warp_only = bool(raw.get("software_warp_only", hw_cnt == 0 and sw_cnt > 0))
+    dxgi_ready = bool(raw.get("dxgi_capture_ready", False))
+    tot_outs = max(0, int(raw.get("total_attached_outputs") or 0))
+    pri_name = str(raw.get("primary_gpu_name") or "")[:120]
+    pri_vendor = str(raw.get("primary_gpu_vendor") or "unknown").lower()
+    pri_vram_mb = float(raw.get("primary_gpu_vram_mb") or 0.0)
+    pri_vram_gb = float(raw.get("primary_gpu_vram_gb") or 0.0)
+    tot_vram_gb = float(raw.get("total_dedicated_vram_gb") or 0.0)
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "adapter_count": adp_cnt,
+        "hardware_gpu_count": hw_cnt,
+        "software_adapter_count": sw_cnt,
+        "hardware_gpu_present": hw_present,
+        "software_warp_only": warp_only,
+        "dxgi_capture_ready": dxgi_ready,
+        "total_attached_outputs": tot_outs,
+        "primary_gpu_name": pri_name,
+        "primary_gpu_vendor": pri_vendor,
+        "primary_gpu_vram_mb": pri_vram_mb,
+        "primary_gpu_vram_gb": pri_vram_gb,
+        "total_dedicated_vram_gb": tot_vram_gb,
+        "adapters": adapters,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_hardware_gpu, hw_present, "hardware_gpu_present", "hardware_gpu_mismatch"),
+        (spec.expect_dxgi_capture_ready, dxgi_ready, "dxgi_capture_ready", "dxgi_capture_readiness_mismatch"),
+        (spec.expect_not_warp_only, not warp_only, "not_warp_only", "software_warp_only_detected"),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadGpuAndGraphicsAdaptersOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=f"read_gpu_and_graphics_adapters expected {fname}={exp_v}, got {got_v} ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    if spec.expect_vendor and pri_vendor != spec.expect_vendor:
+        return ReadGpuAndGraphicsAdaptersOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="gpu_vendor_mismatch",
+            reason=(
+                f"read_gpu_and_graphics_adapters expected primary_gpu_vendor={spec.expect_vendor!r}, "
+                f"got {pri_vendor!r} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.min_vram_gb is not None and pri_vram_gb < spec.min_vram_gb:
+        return ReadGpuAndGraphicsAdaptersOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="gpu_vram_below_min",
+            reason=(
+                f"read_gpu_and_graphics_adapters expected primary_gpu_vram_gb >= {spec.min_vram_gb}, "
+                f"got {pri_vram_gb} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.min_attached_outputs is not None and tot_outs < spec.min_attached_outputs:
+        return ReadGpuAndGraphicsAdaptersOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="gpu_outputs_below_min",
+            reason=(
+                f"read_gpu_and_graphics_adapters expected total_attached_outputs >= {spec.min_attached_outputs}, "
+                f"got {tot_outs} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadGpuAndGraphicsAdaptersOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_gpu_and_graphics_adapters: primary={pri_name or 'none'} ({pri_vendor}, {pri_vram_gb} GiB), "
+            f"hw_gpus={hw_cnt}, outputs={tot_outs}, dxgi_ready={dxgi_ready} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
