@@ -23240,6 +23240,403 @@ async def execute_read_windows_network_firewall_and_dns_posture(
     )
 
 
+# ---------------------------------------------------------------------------
+# 91st Zero-Coordinate Primitive: `read_windows_certificate_store_and_trust_posture`
+# ---------------------------------------------------------------------------
+
+_READ_CERT_STORE_TRUST_ALLOWED_FIELDS = frozenset(
+    {
+        "kind",
+        "expect_trust_store_healthy",
+        "expect_cryptsvc_running",
+        "expect_root_auto_update_enabled",
+        "expect_no_user_custom_root_cas",
+        "expect_min_lm_root_ca_count",
+        "expect_max_disallowed_certs",
+        "expect_strict_padding_check",
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsCertificateStoreAndTrustPostureSpec:
+    expect_trust_store_healthy: bool | None = None
+    expect_cryptsvc_running: bool | None = None
+    expect_root_auto_update_enabled: bool | None = None
+    expect_no_user_custom_root_cas: bool | None = None
+    expect_min_lm_root_ca_count: int | None = None
+    expect_max_disallowed_certs: int | None = None
+    expect_strict_padding_check: bool | None = None
+
+
+_RCS_S0 = ReadWindowsCertificateStoreAndTrustPostureSpec.expect_trust_store_healthy.__set__
+_RCS_S1 = ReadWindowsCertificateStoreAndTrustPostureSpec.expect_cryptsvc_running.__set__
+_RCS_S2 = ReadWindowsCertificateStoreAndTrustPostureSpec.expect_root_auto_update_enabled.__set__
+_RCS_S3 = ReadWindowsCertificateStoreAndTrustPostureSpec.expect_no_user_custom_root_cas.__set__
+_RCS_S4 = ReadWindowsCertificateStoreAndTrustPostureSpec.expect_min_lm_root_ca_count.__set__
+_RCS_S5 = ReadWindowsCertificateStoreAndTrustPostureSpec.expect_max_disallowed_certs.__set__
+_RCS_S6 = ReadWindowsCertificateStoreAndTrustPostureSpec.expect_strict_padding_check.__set__
+
+
+def _new_read_windows_certificate_store_and_trust_posture_spec(
+    expect_trust_store_healthy: bool | None = None,
+    expect_cryptsvc_running: bool | None = None,
+    expect_root_auto_update_enabled: bool | None = None,
+    expect_no_user_custom_root_cas: bool | None = None,
+    expect_min_lm_root_ca_count: int | None = None,
+    expect_max_disallowed_certs: int | None = None,
+    expect_strict_padding_check: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsCertificateStoreAndTrustPostureSpec,
+    _s0: Any = _RCS_S0,
+    _s1: Any = _RCS_S1,
+    _s2: Any = _RCS_S2,
+    _s3: Any = _RCS_S3,
+    _s4: Any = _RCS_S4,
+    _s5: Any = _RCS_S5,
+    _s6: Any = _RCS_S6,
+) -> ReadWindowsCertificateStoreAndTrustPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_trust_store_healthy)
+    _s1(obj, expect_cryptsvc_running)
+    _s2(obj, expect_root_auto_update_enabled)
+    _s3(obj, expect_no_user_custom_root_cas)
+    _s4(obj, expect_min_lm_root_ca_count)
+    _s5(obj, expect_max_disallowed_certs)
+    _s6(obj, expect_strict_padding_check)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsCertificateStoreAndTrustPostureOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    cryptsvc_service_state: str = "unknown"
+    cryptsvc_start_type: str = "unknown"
+    lm_root_ca_count: int = 0
+    lm_intermediate_ca_count: int = 0
+    lm_trusted_publisher_count: int = 0
+    lm_disallowed_cert_count: int = 0
+    user_custom_root_ca_count: int = 0
+    user_personal_cert_count: int = 0
+    root_auto_update_enabled: bool = True
+    disallowed_cert_auto_update_enabled: bool = True
+    strict_authenticode_padding_check_enabled: bool = False
+    has_user_custom_root_cas: bool = False
+    has_disallowed_certs: bool = False
+    has_trusted_publishers: bool = False
+    trust_store_healthy: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "cryptsvc_service_state": self.cryptsvc_service_state,
+            "cryptsvc_start_type": self.cryptsvc_start_type,
+            "lm_root_ca_count": self.lm_root_ca_count,
+            "lm_intermediate_ca_count": self.lm_intermediate_ca_count,
+            "lm_trusted_publisher_count": self.lm_trusted_publisher_count,
+            "lm_disallowed_cert_count": self.lm_disallowed_cert_count,
+            "user_custom_root_ca_count": self.user_custom_root_ca_count,
+            "user_personal_cert_count": self.user_personal_cert_count,
+            "root_auto_update_enabled": self.root_auto_update_enabled,
+            "disallowed_cert_auto_update_enabled": self.disallowed_cert_auto_update_enabled,
+            "strict_authenticode_padding_check_enabled": self.strict_authenticode_padding_check_enabled,
+            "has_user_custom_root_cas": self.has_user_custom_root_cas,
+            "has_disallowed_certs": self.has_disallowed_certs,
+            "has_trusted_publishers": self.has_trusted_publishers,
+            "trust_store_healthy": self.trust_store_healthy,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_certificate_store_and_trust_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsCertificateStoreAndTrustPostureSpec:
+    """Validates a `kind: 'read_windows_certificate_store_and_trust_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_certificate_store_and_trust_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_certificate_store_and_trust_posture"
+        and kind_v.strip().lower() != "read_windows_certificate_store_and_trust_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_certificate_store_and_trust_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_certificate_store_and_trust_posture_spec()
+    if not (raw.keys() <= _READ_CERT_STORE_TRUST_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_CERT_STORE_TRUST_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_certificate_store_and_trust_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_hlth: bool | None = None
+    if "expect_trust_store_healthy" in raw:
+        exp_hlth = raw["expect_trust_store_healthy"]
+        if exp_hlth is not None and type(exp_hlth) is not bool:
+            raise ValueError(
+                "read_windows_certificate_store_and_trust_posture.expect_trust_store_healthy must be a boolean"
+            )
+
+    exp_svc: bool | None = None
+    if "expect_cryptsvc_running" in raw:
+        exp_svc = raw["expect_cryptsvc_running"]
+        if exp_svc is not None and type(exp_svc) is not bool:
+            raise ValueError(
+                "read_windows_certificate_store_and_trust_posture.expect_cryptsvc_running must be a boolean"
+            )
+
+    exp_auto: bool | None = None
+    if "expect_root_auto_update_enabled" in raw:
+        exp_auto = raw["expect_root_auto_update_enabled"]
+        if exp_auto is not None and type(exp_auto) is not bool:
+            raise ValueError(
+                "read_windows_certificate_store_and_trust_posture.expect_root_auto_update_enabled must be a boolean"
+            )
+
+    exp_no_user: bool | None = None
+    if "expect_no_user_custom_root_cas" in raw:
+        exp_no_user = raw["expect_no_user_custom_root_cas"]
+        if exp_no_user is not None and type(exp_no_user) is not bool:
+            raise ValueError(
+                "read_windows_certificate_store_and_trust_posture.expect_no_user_custom_root_cas must be a boolean"
+            )
+
+    exp_min_root: int | None = None
+    if "expect_min_lm_root_ca_count" in raw:
+        v = raw["expect_min_lm_root_ca_count"]
+        if v is not None:
+            if type(v) is not int or v < 0 or v > 10000:
+                raise ValueError(
+                    "read_windows_certificate_store_and_trust_posture.expect_min_lm_root_ca_count must be an integer in [0, 10000]"
+                )
+            exp_min_root = v
+
+    exp_max_dis: int | None = None
+    if "expect_max_disallowed_certs" in raw:
+        v = raw["expect_max_disallowed_certs"]
+        if v is not None:
+            if type(v) is not int or v < 0 or v > 10000:
+                raise ValueError(
+                    "read_windows_certificate_store_and_trust_posture.expect_max_disallowed_certs must be an integer in [0, 10000]"
+                )
+            exp_max_dis = v
+
+    exp_pad: bool | None = None
+    if "expect_strict_padding_check" in raw:
+        exp_pad = raw["expect_strict_padding_check"]
+        if exp_pad is not None and type(exp_pad) is not bool:
+            raise ValueError(
+                "read_windows_certificate_store_and_trust_posture.expect_strict_padding_check must be a boolean"
+            )
+
+    return _new_read_windows_certificate_store_and_trust_posture_spec(
+        exp_hlth, exp_svc, exp_auto, exp_no_user, exp_min_root, exp_max_dis, exp_pad
+    )
+
+
+def _default_native_windows_certificate_store_and_trust_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_certificate_store_and_trust_posture
+
+        return read_win32_windows_certificate_store_and_trust_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_certificate_store_and_trust_posture(
+    spec: ReadWindowsCertificateStoreAndTrustPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_cert_trust_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsCertificateStoreAndTrustPostureOutcome:
+    """Zero-screenshot, zero-elevation, zero-PII Windows Root/Intermediate CA & Code-Signing Trust Store sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsCertificateStoreAndTrustPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_certificate_store_and_trust_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsCertificateStoreAndTrustPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_certificate_store_and_trust_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_cert_trust_fn
+        if native_cert_trust_fn is not None
+        else _default_native_windows_certificate_store_and_trust_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsCertificateStoreAndTrustPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="certificate_trust_posture_unavailable",
+            reason=(
+                f"read_windows_certificate_store_and_trust_posture: Windows certificate store posture unavailable "
+                f"({elapsed:.2f} ms)"
+            ),
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    crypt_st = str(raw.get("cryptsvc_service_state") or "unknown").strip().lower()
+    crypt_start = str(raw.get("cryptsvc_start_type") or "unknown").strip().lower()
+    lm_root = max(0, int(raw.get("lm_root_ca_count") or 0))
+    lm_ca = max(0, int(raw.get("lm_intermediate_ca_count") or 0))
+    lm_pub = max(0, int(raw.get("lm_trusted_publisher_count") or 0))
+    lm_dis = max(0, int(raw.get("lm_disallowed_cert_count") or 0))
+    cu_root = max(0, int(raw.get("user_custom_root_ca_count") or 0))
+    cu_my = max(0, int(raw.get("user_personal_cert_count") or 0))
+    root_auto = bool(raw.get("root_auto_update_enabled", True))
+    dis_auto = bool(raw.get("disallowed_cert_auto_update_enabled", True))
+    strict_pad = bool(raw.get("strict_authenticode_padding_check_enabled", False))
+    has_cu_root = bool(raw.get("has_user_custom_root_cas", cu_root > 0))
+    has_dis = bool(raw.get("has_disallowed_certs", lm_dis > 0))
+    has_pub = bool(raw.get("has_trusted_publishers", lm_pub > 0))
+    hlth = bool(raw.get("trust_store_healthy", lm_root >= 10 and crypt_st == "running" and root_auto))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "cryptsvc_service_state": crypt_st,
+        "cryptsvc_start_type": crypt_start,
+        "lm_root_ca_count": lm_root,
+        "lm_intermediate_ca_count": lm_ca,
+        "lm_trusted_publisher_count": lm_pub,
+        "lm_disallowed_cert_count": lm_dis,
+        "user_custom_root_ca_count": cu_root,
+        "user_personal_cert_count": cu_my,
+        "root_auto_update_enabled": root_auto,
+        "disallowed_cert_auto_update_enabled": dis_auto,
+        "strict_authenticode_padding_check_enabled": strict_pad,
+        "has_user_custom_root_cas": has_cu_root,
+        "has_disallowed_certs": has_dis,
+        "has_trusted_publishers": has_pub,
+        "trust_store_healthy": hlth,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_v, got_v, fname, err_code in (
+        (spec.expect_trust_store_healthy, hlth, "trust_store_healthy", "trust_store_healthy_mismatch"),
+        (spec.expect_cryptsvc_running, crypt_st == "running", "cryptsvc_running", "cryptsvc_running_mismatch"),
+        (
+            spec.expect_root_auto_update_enabled,
+            root_auto,
+            "root_auto_update_enabled",
+            "root_auto_update_mismatch",
+        ),
+        (
+            spec.expect_no_user_custom_root_cas,
+            not has_cu_root,
+            "no_user_custom_root_cas",
+            "user_custom_root_cas_present",
+        ),
+        (
+            spec.expect_strict_padding_check,
+            strict_pad,
+            "strict_authenticode_padding_check_enabled",
+            "strict_padding_check_mismatch",
+        ),
+    ):
+        if exp_v is not None and got_v != exp_v:
+            return ReadWindowsCertificateStoreAndTrustPostureOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=(
+                    f"read_windows_certificate_store_and_trust_posture expected {fname}={exp_v}, "
+                    f"got {got_v} ({elapsed:.2f} ms)"
+                ),
+                **common,
+            )
+
+    if spec.expect_min_lm_root_ca_count is not None and lm_root < spec.expect_min_lm_root_ca_count:
+        return ReadWindowsCertificateStoreAndTrustPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="lm_root_ca_count_below_min",
+            reason=(
+                f"read_windows_certificate_store_and_trust_posture expected lm_root_ca_count>="
+                f"{spec.expect_min_lm_root_ca_count}, got {lm_root} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    if spec.expect_max_disallowed_certs is not None and lm_dis > spec.expect_max_disallowed_certs:
+        return ReadWindowsCertificateStoreAndTrustPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="disallowed_certs_above_max",
+            reason=(
+                f"read_windows_certificate_store_and_trust_posture expected lm_disallowed_cert_count<="
+                f"{spec.expect_max_disallowed_certs}, got {lm_dis} ({elapsed:.2f} ms)"
+            ),
+            **common,
+        )
+
+    return ReadWindowsCertificateStoreAndTrustPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_certificate_store_and_trust_posture: cryptsvc={crypt_st}, lm_root={lm_root}, "
+            f"lm_ca={lm_ca}, user_custom_roots={cu_root}, healthy={hlth} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
 
 
 

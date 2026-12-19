@@ -12,6 +12,7 @@ from websockets.asyncio.client import ClientConnection
 from veripane_brain.config import IpcConfig
 from veripane_brain.protocol import (
     CORE_EVENT_ADAPTER,
+    CORE_EVENT_VALIDATOR,
     AckEvent,
     Action,
     ActionResultEvent,
@@ -118,7 +119,7 @@ class CoreIpcClient:
                 if not isinstance(raw, str):
                     continue
                 try:
-                    event = CORE_EVENT_ADAPTER.validate_json(raw)
+                    event = CORE_EVENT_VALIDATOR(raw)
                 except Exception as exc:
                     logger.warning("Failed to parse CoreEvent: %s", exc)
                     continue

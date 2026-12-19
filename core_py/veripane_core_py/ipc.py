@@ -65,9 +65,12 @@ def _serialize_uia_snapshot(request_id: str | None, fg: Any, elements: list[Any]
     return f'{{"type":"uia_snapshot","request_id":{rid_json},"foreground":{fg_json},"elements":{el_json}}}'
 
 
+_BRAIN_CMD_VALIDATE_JSON = BRAIN_COMMAND_ADAPTER.validator.validate_json
+
+
 def _parse_brain_command(raw_json: str) -> Any:
-    """Single-pass Rust pydantic_core JSON parser (eliminates double json.loads + validate_json)."""
-    return BRAIN_COMMAND_ADAPTER.validate_json(raw_json)
+    """Single-pass Rust pydantic_core JSON parser (bypasses TypeAdapter Python wrapper)."""
+    return _BRAIN_CMD_VALIDATE_JSON(raw_json)
 
 
 def validate_token(path: str, headers: Any, expected_token: str) -> bool:

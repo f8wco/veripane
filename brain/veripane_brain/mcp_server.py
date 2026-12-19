@@ -53,14 +53,18 @@ from veripane_brain.memory import ActionMemoryStore
 from veripane_brain.models.factory import create_model_adapter
 from veripane_brain.protocol import (
     ACTION_ADAPTER,
+    ACTION_VALIDATOR,
     Action,
     ClickAction,
     DragAction,
     ForegroundWindowInfo,
     HotkeyAction,
+    KeyPressAction,
     MoveAction,
     OverlayState,
+    ScrollAction,
     TypeTextAction,
+    WaitAction,
 )
 from veripane_brain.context_menu import (
     ContextMenuSpec,
@@ -148,6 +152,7 @@ from veripane_brain.control_state import (
     ReadWindowsEventLogAndReliabilityPostureSpec,
     ReadWindowsSpeechAndDictationPostureSpec,
     ReadWindowsNetworkFirewallAndDnsPostureSpec,
+    ReadWindowsCertificateStoreAndTrustPostureSpec,
     execute_read_accessibility_settings,
     execute_read_active_dialog,
     execute_read_active_menu,
@@ -208,6 +213,7 @@ from veripane_brain.control_state import (
     execute_read_windows_event_log_and_reliability_posture,
     execute_read_windows_speech_and_dictation_posture,
     execute_read_windows_network_firewall_and_dns_posture,
+    execute_read_windows_certificate_store_and_trust_posture,
     parse_read_accessibility_settings_spec,
     parse_read_active_dialog_spec,
     parse_read_active_menu_spec,
@@ -268,6 +274,7 @@ from veripane_brain.control_state import (
     parse_read_windows_event_log_and_reliability_posture_spec,
     parse_read_windows_speech_and_dictation_posture_spec,
     parse_read_windows_network_firewall_and_dns_posture_spec,
+    parse_read_windows_certificate_store_and_trust_posture_spec,
 )
 from veripane_brain.form_filler import (
     FillFormSpec,
@@ -439,6 +446,7 @@ _MCP_SEMANTIC_PARSERS: dict[str, Callable[..., Any]] = {
     "read_windows_event_log_and_reliability_posture": parse_read_windows_event_log_and_reliability_posture_spec,
     "read_windows_speech_and_dictation_posture": parse_read_windows_speech_and_dictation_posture_spec,
     "read_windows_network_firewall_and_dns_posture": parse_read_windows_network_firewall_and_dns_posture_spec,
+    "read_windows_certificate_store_and_trust_posture": parse_read_windows_certificate_store_and_trust_posture_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -524,6 +532,7 @@ _READ_ONLY_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowsEventLogAndReliabilityPostureSpec,
     ReadWindowsSpeechAndDictationPostureSpec,
     ReadWindowsNetworkFirewallAndDnsPostureSpec,
+    ReadWindowsCertificateStoreAndTrustPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
 )
@@ -595,6 +604,7 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
     ReadWindowsEventLogAndReliabilityPostureSpec,
     ReadWindowsSpeechAndDictationPostureSpec,
     ReadWindowsNetworkFirewallAndDnsPostureSpec,
+    ReadWindowsCertificateStoreAndTrustPostureSpec,
     ReadWindowListSpec,
     ReadMonitorsSpec,
     FillFormSpec,
@@ -623,6 +633,18 @@ _SELF_GROUNDING_SPEC_TYPES: tuple[type, ...] = (
 # O(1) exact-type frozenset caches (all Spec classes are frozen, slotted leaf dataclasses).
 _READ_ONLY_SPEC_TYPE_SET: frozenset[type] = frozenset(_READ_ONLY_SPEC_TYPES)
 _SELF_GROUNDING_SPEC_TYPE_SET: frozenset[type] = frozenset(_SELF_GROUNDING_SPEC_TYPES)
+_LOW_LEVEL_ACTION_TYPES: frozenset[type] = frozenset(
+    {
+        ClickAction,
+        MoveAction,
+        DragAction,
+        ScrollAction,
+        TypeTextAction,
+        HotkeyAction,
+        KeyPressAction,
+        WaitAction,
+    }
+)
 
 
 def _is_read_only_spec(act: Any, _s: frozenset[type] = _READ_ONLY_SPEC_TYPE_SET) -> bool:
@@ -696,6 +718,7 @@ _UNIFORM_READ_DISPATCH: dict[type, tuple[Callable[..., Any], str, str, bool]] = 
     ReadWindowsEventLogAndReliabilityPostureSpec: (execute_read_windows_event_log_and_reliability_posture, "event_log_reliability_result", "read_windows_event_log_and_reliability_posture", False),
     ReadWindowsSpeechAndDictationPostureSpec: (execute_read_windows_speech_and_dictation_posture, "speech_dictation_posture_result", "read_windows_speech_and_dictation_posture", False),
     ReadWindowsNetworkFirewallAndDnsPostureSpec: (execute_read_windows_network_firewall_and_dns_posture, "dns_firewall_posture_result", "read_windows_network_firewall_and_dns_posture", False),
+    ReadWindowsCertificateStoreAndTrustPostureSpec: (execute_read_windows_certificate_store_and_trust_posture, "certificate_trust_posture_result", "read_windows_certificate_store_and_trust_posture", False),
 }
 
 # O(1) dispatch table for all 11 uniform interactive UIA/control semantic primitives:
@@ -2229,6 +2252,21 @@ _ACTION_ITEM_JSON_SCHEMA: dict[str, Any] = {
                 "expect_hosts_file_clean": {"type": "boolean", "description": "Optional assertion that the Windows hosts file contains zero custom active entries."},
                 "expect_llmnr_disabled": {"type": "boolean", "description": "Optional assertion on whether LLMNR multicast name resolution is disabled by policy."},
                 "expect_dns_and_firewall_healthy": {"type": "boolean", "description": "Optional assertion that both Dnscache and mpssvc services are running."},
+            },
+        },
+        {
+            "title": "ReadWindowsCertificateStoreAndTrustPostureAction",
+            "type": "object",
+            "required": ["kind"],
+            "properties": {
+                "kind": {"const": "read_windows_certificate_store_and_trust_posture"},
+                "expect_trust_store_healthy": {"type": "boolean", "description": "Optional assertion that LocalMachine Root CA store (>=10 roots), CryptSvc, and Root Auto-Update are healthy."},
+                "expect_cryptsvc_running": {"type": "boolean", "description": "Optional assertion on whether Windows Cryptographic Services (CryptSvc) is running."},
+                "expect_root_auto_update_enabled": {"type": "boolean", "description": "Optional assertion on whether automatic Root Certificate Update is enabled."},
+                "expect_no_user_custom_root_cas": {"type": "boolean", "description": "Optional assertion that no custom HKCU user-level Root CAs are installed."},
+                "expect_min_lm_root_ca_count": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Optional minimum count of LocalMachine trusted Root CA certificates."},
+                "expect_max_disallowed_certs": {"type": "integer", "minimum": 0, "maximum": 10000, "description": "Optional maximum allowed count of LocalMachine Disallowed certificates."},
+                "expect_strict_padding_check": {"type": "boolean", "description": "Optional assertion on WinTrust strict Authenticode padding check (EnableCertPaddingCheck)."},
             },
         },
     ]
@@ -3956,7 +3994,7 @@ class VeriPanePluginRuntime:
                 raw_for_parse["y"] = som_match.center_norm[1]
 
             try:
-                parsed_actions.append(ACTION_ADAPTER.validate_python(raw_for_parse))
+                parsed_actions.append(ACTION_VALIDATOR(raw_for_parse))
                 resolved_som_meta.append(som_match)
             except ValidationError as exc:
                 field_path, reason = _format_pydantic_validation_error(exc, index=idx)
@@ -4115,6 +4153,7 @@ class VeriPanePluginRuntime:
 
         _read_dispatch_get = _UNIFORM_READ_DISPATCH.get
         _ctrl_dispatch_get = _UNIFORM_CONTROL_DISPATCH.get
+        _low_level_types = _LOW_LEVEL_ACTION_TYPES
         _is_estop_cb = lambda: bool(self._current_emergency_stop() or ipc.emergency_stop)
 
         def _ctrl_ocr_cb(b64: str, fg_h: int, mon_i: Any) -> Any:
@@ -4125,60 +4164,843 @@ class VeriPanePluginRuntime:
         for idx, (raw, act, som_el) in enumerate(zip(actions, parsed_actions, resolved_som_meta)):
             checked_count += 1
             _act_type = type(act)
-            _read_entry = _read_dispatch_get(_act_type)
-            if _read_entry is not None:
-                _exec_fn, _res_key, _kind_name, _upd_uia = _read_entry
-                dispatched_count += 1
-                _rd_out = await _exec_fn(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    is_emergency_stopped=_is_estop_cb,
-                )
-                if _upd_uia and _rd_out.last_uia is not None:
-                    uia = _rd_out.last_uia
-                step_rec_rd: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": _rd_out.ok,
-                    "executed": _rd_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": _rd_out.blocked_by_emergency_stop,
-                    "tier": _rd_out.tier,
-                    "rule_id": _rd_out.rule_id,
-                    "message": _rd_out.reason,
-                    _res_key: _rd_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"{_kind_name}_{_rd_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_rd)
-                if not _rd_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "gatekeeper" if _rd_out.status == "denied" else _kind_name
-                    failed_tier = _rd_out.tier
-                    failed_rule_id = _rd_out.rule_id
-                    top_status = _rd_out.status
-                    top_error_code = _rd_out.error_code
-                    top_reason = _rd_out.reason
-                    if _rd_out.blocked_by_emergency_stop or _rd_out.status == "denied":
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                continue
+            resolved_text_meta: dict[str, Any] | None = None
+            hover_dwell_ms = 0
+            if _act_type not in _low_level_types:
+                _read_entry = _read_dispatch_get(_act_type)
+                if _read_entry is not None:
+                    _exec_fn, _res_key, _kind_name, _upd_uia = _read_entry
+                    dispatched_count += 1
+                    _rd_out = await _exec_fn(
+                        act,
+                        ipc=ipc,
+                        gatekeeper=self.gatekeeper,
+                        is_emergency_stopped=_is_estop_cb,
+                    )
+                    if _upd_uia and _rd_out.last_uia is not None:
+                        uia = _rd_out.last_uia
+                    step_rec_rd: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": _rd_out.ok,
+                        "executed": _rd_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": _rd_out.blocked_by_emergency_stop,
+                        "tier": _rd_out.tier,
+                        "rule_id": _rd_out.rule_id,
+                        "message": _rd_out.reason,
+                        _res_key: _rd_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"{_kind_name}_{_rd_out.status}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    results.append(step_rec_rd)
+                    if not _rd_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "gatekeeper" if _rd_out.status == "denied" else _kind_name
+                        failed_tier = _rd_out.tier
+                        failed_rule_id = _rd_out.rule_id
+                        top_status = _rd_out.status
+                        top_error_code = _rd_out.error_code
+                        top_reason = _rd_out.reason
+                        if _rd_out.blocked_by_emergency_stop or _rd_out.status == "denied":
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    continue
 
-            _ctrl_entry = _ctrl_dispatch_get(_act_type)
-            if _ctrl_entry is not None:
-                _c_exec, _c_res_key, _c_kind, _c_ocr, _c_danger, _c_clear_uia = _ctrl_entry
-                dispatched_count += 1
-                if _c_ocr:
-                    _c_out = await _c_exec(
+                _ctrl_entry = _ctrl_dispatch_get(_act_type)
+                if _ctrl_entry is not None:
+                    _c_exec, _c_res_key, _c_kind, _c_ocr, _c_danger, _c_clear_uia = _ctrl_entry
+                    dispatched_count += 1
+                    if _c_ocr:
+                        _c_out = await _c_exec(
+                            act,
+                            ipc=ipc,
+                            gatekeeper=self.gatekeeper,
+                            session_id=session_id,
+                            is_live=is_live,
+                            is_emergency_stopped=_is_estop_cb,
+                            ocr_fn=_ctrl_ocr_cb,
+                        )
+                    else:
+                        _c_out = await _c_exec(
+                            act,
+                            ipc=ipc,
+                            gatekeeper=self.gatekeeper,
+                            session_id=session_id,
+                            is_live=is_live,
+                            is_emergency_stopped=_is_estop_cb,
+                        )
+                    if _c_out.last_uia is not None:
+                        uia = _c_out.last_uia
+                    step_rec_c: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": _c_out.ok,
+                        "executed": _c_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": _c_out.blocked_by_emergency_stop,
+                        "tier": _c_out.tier,
+                        "rule_id": _c_out.rule_id,
+                        "message": _c_out.reason,
+                        _c_res_key: _c_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"{_c_kind}_{_c_out.status}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    if _c_danger:
+                        step_rec_c["danger_category"] = _c_out.danger_category
+                    results.append(step_rec_c)
+                    if not _c_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = (
+                            "gatekeeper"
+                            if _c_out.status in ("denied", "confirmation_required")
+                            else _c_kind
+                        )
+                        failed_tier = _c_out.tier
+                        failed_rule_id = _c_out.rule_id
+                        top_status = _c_out.status
+                        top_error_code = _c_out.error_code
+                        top_reason = _c_out.reason
+                        if _c_out.blocked_by_emergency_stop or _c_out.status in (
+                            "denied",
+                            "confirmation_required",
+                        ):
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    if _c_clear_uia:
+                        uia = None
+                    continue
+
+                if _act_type is WaitUntilSpec:
+                    dispatched_count += 1
+                    if uia is None and act.condition == "ocr_text":
+                        uia = await ipc.request_uia(max_elements=0)
+                    fg_hwnd_wait = int(uia.foreground.hwnd) if (uia is not None and uia.foreground) else 0
+                    mon_wait = ipc.hello.monitor if ipc.hello else None
+
+                    def _run_wait_ocr(b64: str) -> Any:
+                        if hasattr(self._win_ocr, "recognize_window_or_frame"):
+                            return self._win_ocr.recognize_window_or_frame(
+                                b64, hwnd=fg_hwnd_wait, monitor=mon_wait
+                            )
+                        return self._win_ocr.recognize_base64(b64)
+
+                    wait_outcome = await execute_wait_until(
+                        act,
+                        ipc=ipc,
+                        is_emergency_stopped=_is_estop_cb,
+                        ocr_fn=_run_wait_ocr,
+                    )
+                    step_record_w: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": wait_outcome.matched,
+                        "executed": wait_outcome.matched,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": wait_outcome.blocked_by_emergency_stop,
+                        "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                        "message": wait_outcome.reason,
+                        "wait_result": wait_outcome.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": "wait_until_condition_checked",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    results.append(step_record_w)
+                    if not wait_outcome.matched:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "wait_until"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_reason = wait_outcome.reason
+                        if wait_outcome.blocked_by_emergency_stop:
+                            blocked_count += 1
+                            top_status = "blocked_by_emergency_stop"
+                            top_error_code = "emergency_stop_active"
+                        else:
+                            top_status = "wait_timeout"
+                            top_error_code = "wait_until_timeout"
+                        break
+                    executed_count += 1
+                    # Refresh UIA so any subsequent action in the batch is gated against the latest window!
+                    next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                    if wait_outcome.last_uia is not None and act.condition == "uia_text":
+                        uia = wait_outcome.last_uia
+                    elif next_act is not None and not isinstance(
+                        next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
+                    ):
+                        uia = await ipc.request_uia(max_elements=60)
+                    continue
+
+                if _act_type is AssertScreenSpec:
+                    dispatched_count += 1
+                    mon_info_a = ipc.hello.monitor if ipc.hello else None
+
+                    async def _list_wins_for_assert() -> list[WindowEntry]:
+                        return await self._list_open_windows(mon_info_a, max_windows=50)
+
+                    as_out = await execute_assert_screen(
+                        act,
+                        ipc=ipc,
+                        gatekeeper=self.gatekeeper,
+                        is_emergency_stopped=_is_estop_cb,
+                        ocr_fn=_ctrl_ocr_cb,
+                        list_windows_fn=_list_wins_for_assert,
+                    )
+                    if as_out.last_uia is not None:
+                        uia = as_out.last_uia
+                    step_rec_a: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": as_out.passed,
+                        "executed": as_out.passed,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": as_out.blocked_by_emergency_stop,
+                        "tier": AuthTier.TIER_3_NEVER_TOUCH.value
+                        if as_out.denied_by_tier3
+                        else AuthTier.TIER_0_DEFAULT_OPEN.value,
+                        "rule_id": as_out.rule_id,
+                        "message": as_out.reason,
+                        "assert_result": as_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": "assert_screen_evaluated",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    results.append(step_rec_a)
+                    if not as_out.passed:
+                        all_ok = False
+                        failed_step = idx + 1
+                        top_reason = as_out.reason
+                        if as_out.blocked_by_emergency_stop:
+                            blocked_count += 1
+                            failed_phase = "assert_screen"
+                            failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                            top_status = "blocked_by_emergency_stop"
+                            top_error_code = "emergency_stop_active"
+                        elif as_out.denied_by_tier3:
+                            blocked_count += 1
+                            failed_phase = "gatekeeper"
+                            failed_tier = AuthTier.TIER_3_NEVER_TOUCH.value
+                            failed_rule_id = as_out.rule_id
+                            top_status = "denied"
+                            top_error_code = as_out.rule_id or "tier3_blocked"
+                        else:
+                            failed_phase = "assert_screen"
+                            failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                            top_status = "assertion_failed"
+                            top_error_code = "assertion_failed"
+                        break
+                    executed_count += 1
+                    continue
+
+                if _act_type is LaunchAppSpec:
+                    dispatched_count += 1
+                    mon_info_l = ipc.hello.monitor if ipc.hello else None
+
+                    async def _list_wins_for_launch() -> list[WindowEntry]:
+                        return await self._list_open_windows(mon_info_l, max_windows=50)
+
+                    launch_out = await execute_launch_app(
+                        act,
+                        list_windows_fn=_list_wins_for_launch,
+                        gatekeeper=self.gatekeeper,
+                        session_id=session_id,
+                        is_live=is_live,
+                        is_emergency_stopped=_is_estop_cb,
+                        spawn_fn=self._app_spawner,
+                        focus_fn=self._window_focuser,
+                    )
+                    step_rec_l: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": launch_out.ok,
+                        "executed": launch_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": launch_out.blocked_by_emergency_stop,
+                        "tier": launch_out.tier,
+                        "rule_id": launch_out.rule_id,
+                        "message": launch_out.reason,
+                        "launch_result": launch_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": "launch_app_window_verified" if launch_out.ok else launch_out.status,
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    if launch_out.status == "confirmation_required":
+                        approved_l, l_meta = await self._maybe_confirm_danger_action(
+                            danger_category=launch_out.danger_category or "system_security",
+                            reason=launch_out.reason,
+                            action_summary=f"launch_app({act.app!r}, args={list(act.args)!r})",
+                            foreground_app=act.app,
+                        )
+                        confirmation_required = True
+                        confirmation_status = str(
+                            l_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                        )
+                        confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                        confirmation_countdown_ms = launch_out.countdown_ms
+                        step_rec_l["danger_category"] = launch_out.danger_category
+                        step_rec_l["confirmation_required"] = True
+                        step_rec_l["confirmation_status"] = confirmation_status
+                        step_rec_l["confirmation_id"] = confirmation_id
+                        step_rec_l["countdown_ms"] = confirmation_countdown_ms
+                        if "dialog_shown" in l_meta:
+                            step_rec_l["dialog_shown"] = l_meta["dialog_shown"]
+                        if not approved_l and l_meta.get("reason"):
+                            step_rec_l["message"] = l_meta["reason"]
+                            launch_out.reason = l_meta["reason"]
+                    results.append(step_rec_l)
+                    if not launch_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = (
+                            "gatekeeper"
+                            if launch_out.status in ("denied", "confirmation_required")
+                            else "launch_app"
+                        )
+                        failed_tier = launch_out.tier
+                        failed_rule_id = launch_out.rule_id
+                        top_status = launch_out.status
+                        top_error_code = launch_out.error_code
+                        top_reason = launch_out.reason
+                        if launch_out.blocked_by_emergency_stop or launch_out.status in ("denied", "confirmation_required"):
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                    if next_act is not None and type(next_act) not in _sg_set:
+                        uia = await ipc.request_uia(max_elements=60)
+                    else:
+                        uia = None
+                    continue
+
+                if _act_type is CloseWindowSpec:
+                    dispatched_count += 1
+                    mon_info_c = ipc.hello.monitor if ipc.hello else None
+                    wins_close = await self._list_open_windows(mon_info_c, max_windows=50)
+                    close_out = await execute_close_window(
+                        act,
+                        windows=wins_close,
+                        gatekeeper=self.gatekeeper,
+                        session_id=session_id,
+                        is_live=is_live,
+                        is_emergency_stopped=_is_estop_cb,
+                        close_fn=self._window_closer,
+                        is_alive_fn=self._window_alive_fn,
+                    )
+                    step_rec_c: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": close_out.ok,
+                        "executed": close_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": close_out.blocked_by_emergency_stop,
+                        "tier": close_out.tier,
+                        "rule_id": close_out.rule_id,
+                        "message": close_out.reason,
+                        "close_result": close_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": "close_window_verified_gone" if close_out.ok else close_out.status,
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    if close_out.status == "confirmation_required":
+                        confirmation_required = True
+                        confirmation_status = "confirmation_required_not_prompted"
+                        confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                        confirmation_countdown_ms = close_out.countdown_ms
+                        step_rec_c["confirmation_required"] = True
+                        step_rec_c["confirmation_status"] = confirmation_status
+                        step_rec_c["confirmation_id"] = confirmation_id
+                        step_rec_c["countdown_ms"] = confirmation_countdown_ms
+                    results.append(step_rec_c)
+                    if not close_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = (
+                            "gatekeeper"
+                            if close_out.status in ("denied", "confirmation_required")
+                            else "close_window"
+                        )
+                        failed_tier = close_out.tier
+                        failed_rule_id = close_out.rule_id
+                        top_status = close_out.status
+                        top_error_code = close_out.error_code
+                        top_reason = close_out.reason
+                        if close_out.blocked_by_emergency_stop or close_out.status in ("denied", "confirmation_required"):
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                    if next_act is not None and type(next_act) not in _sg_set:
+                        uia = await ipc.request_uia(max_elements=60)
+                    else:
+                        uia = None
+                    continue
+
+                if _act_type is FocusWindowSpec:
+                    dispatched_count += 1
+                    mon_info_f = ipc.hello.monitor if ipc.hello else None
+                    wins_now = await self._list_open_windows(mon_info_f, max_windows=50)
+                    focus_outcome = await execute_focus_window(
+                        act,
+                        windows=wins_now,
+                        gatekeeper=self.gatekeeper,
+                        session_id=session_id,
+                        is_live=is_live,
+                        is_emergency_stopped=_is_estop_cb,
+                        focus_fn=self._window_focuser,
+                    )
+                    step_record_f: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": focus_outcome.ok,
+                        "executed": focus_outcome.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": focus_outcome.blocked_by_emergency_stop,
+                        "tier": focus_outcome.tier,
+                        "rule_id": focus_outcome.rule_id,
+                        "message": focus_outcome.reason,
+                        "focus_result": {
+                            "status": focus_outcome.status,
+                            "elapsed_ms": focus_outcome.elapsed_ms,
+                            "target": focus_outcome.target,
+                        },
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": "focus_window_verified_foreground",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    results.append(step_record_f)
+                    if not focus_outcome.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "gatekeeper" if focus_outcome.status == "denied" else "focus_window"
+                        failed_tier = focus_outcome.tier
+                        failed_rule_id = focus_outcome.rule_id
+                        top_status = focus_outcome.status
+                        top_error_code = focus_outcome.error_code
+                        top_reason = focus_outcome.reason
+                        if focus_outcome.blocked_by_emergency_stop or focus_outcome.status == "denied":
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                    if next_act is not None and type(next_act) not in _sg_set:
+                        uia = await ipc.request_uia(max_elements=60)
+                    else:
+                        uia = None
+                    continue
+
+                if _act_type is WindowArrangeSpec:
+                    dispatched_count += 1
+                    mon_info_wa = ipc.hello.monitor if ipc.hello else None
+                    wins_arr = await self._list_open_windows(mon_info_wa, max_windows=50)
+                    arr_out = await execute_window_arrange(
+                        act,
+                        windows=wins_arr,
+                        gatekeeper=self.gatekeeper,
+                        session_id=session_id,
+                        is_live=is_live,
+                        is_emergency_stopped=_is_estop_cb,
+                        arrange_fn=self._window_arranger,
+                    )
+                    step_rec_wa: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": arr_out.ok,
+                        "executed": arr_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": arr_out.blocked_by_emergency_stop,
+                        "tier": arr_out.tier,
+                        "rule_id": arr_out.rule_id,
+                        "message": arr_out.reason,
+                        "arrange_result": arr_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": "window_arrange_applied" if arr_out.ok else arr_out.status,
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    if arr_out.status == "confirmation_required":
+                        approved_wa, wa_meta = await self._maybe_confirm_danger_action(
+                            danger_category=arr_out.danger_category or "system_security",
+                            reason=arr_out.reason,
+                            action_summary=f"window_arrange(layout={act.layout!r}, process={act.process_name!r}, hwnd={act.hwnd!r})",
+                            foreground_app=str((arr_out.target or {}).get("process_name", act.process_name)),
+                        )
+                        confirmation_required = True
+                        confirmation_status = str(
+                            wa_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                        )
+                        confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                        confirmation_countdown_ms = arr_out.countdown_ms
+                        step_rec_wa["danger_category"] = arr_out.danger_category
+                        step_rec_wa["confirmation_required"] = True
+                        step_rec_wa["confirmation_status"] = confirmation_status
+                        step_rec_wa["confirmation_id"] = confirmation_id
+                        step_rec_wa["countdown_ms"] = confirmation_countdown_ms
+                        if "dialog_shown" in wa_meta:
+                            step_rec_wa["dialog_shown"] = wa_meta["dialog_shown"]
+                        if not approved_wa and wa_meta.get("reason"):
+                            step_rec_wa["message"] = wa_meta["reason"]
+                            arr_out.reason = wa_meta["reason"]
+                    results.append(step_rec_wa)
+                    if not arr_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = (
+                            "gatekeeper"
+                            if arr_out.status in ("denied", "confirmation_required")
+                            else "window_arrange"
+                        )
+                        failed_tier = arr_out.tier
+                        failed_rule_id = arr_out.rule_id
+                        top_status = arr_out.status
+                        top_error_code = arr_out.error_code
+                        top_reason = arr_out.reason
+                        if arr_out.blocked_by_emergency_stop or arr_out.status in ("denied", "confirmation_required"):
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                    if next_act is not None and type(next_act) not in _sg_set:
+                        uia = await ipc.request_uia(max_elements=60)
+                    else:
+                        uia = None
+                    continue
+
+                if _act_type is ClipboardOpsSpec:
+                    dispatched_count += 1
+                    fg_clip = uia.foreground if (uia is not None and uia.foreground is not None) else None
+                    clip_out = await execute_clipboard_ops(
+                        act,
+                        ipc=ipc,
+                        foreground=fg_clip,
+                        gatekeeper=self.gatekeeper,
+                        session_id=session_id,
+                        is_live=is_live,
+                        is_emergency_stopped=_is_estop_cb,
+                        read_fn=self._clipboard_reader,
+                        write_fn=self._clipboard_writer,
+                        clear_fn=self._clipboard_clearer,
+                        seq_fn=self._clipboard_seq_fn,
+                    )
+                    step_rec_cl: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": clip_out.ok,
+                        "executed": clip_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": clip_out.blocked_by_emergency_stop,
+                        "tier": clip_out.tier,
+                        "rule_id": clip_out.rule_id,
+                        "message": clip_out.reason,
+                        "clipboard_result": clip_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"clipboard_ops_{clip_out.status}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    if clip_out.status == "confirmation_required":
+                        approved_cl, cl_meta = await self._maybe_confirm_danger_action(
+                            danger_category=clip_out.danger_category or "system_security",
+                            reason=clip_out.reason,
+                            action_summary=f"clipboard_ops(op={act.op!r})",
+                            foreground_app=fg_clip.process_name if fg_clip else "",
+                        )
+                        confirmation_required = True
+                        confirmation_status = str(
+                            cl_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                        )
+                        confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                        confirmation_countdown_ms = clip_out.countdown_ms
+                        step_rec_cl["danger_category"] = clip_out.danger_category
+                        step_rec_cl["confirmation_required"] = True
+                        step_rec_cl["confirmation_status"] = confirmation_status
+                        step_rec_cl["confirmation_id"] = confirmation_id
+                        step_rec_cl["countdown_ms"] = confirmation_countdown_ms
+                        if "dialog_shown" in cl_meta:
+                            step_rec_cl["dialog_shown"] = cl_meta["dialog_shown"]
+                        if not approved_cl and cl_meta.get("reason"):
+                            step_rec_cl["message"] = cl_meta["reason"]
+                            clip_out.reason = cl_meta["reason"]
+                    results.append(step_rec_cl)
+                    if not clip_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = (
+                            "gatekeeper"
+                            if clip_out.status in ("denied", "confirmation_required")
+                            else "clipboard_ops"
+                        )
+                        failed_tier = clip_out.tier
+                        failed_rule_id = clip_out.rule_id
+                        top_status = clip_out.status
+                        top_error_code = clip_out.error_code
+                        top_reason = clip_out.reason
+                        if clip_out.blocked_by_emergency_stop or clip_out.status in ("denied", "confirmation_required"):
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    continue
+
+                if _act_type is FileDialogSpec:
+                    dispatched_count += 1
+                    fd_out = await execute_file_dialog(
+                        act,
+                        ipc=ipc,
+                        gatekeeper=self.gatekeeper,
+                        session_id=session_id,
+                        is_live=is_live,
+                        is_emergency_stopped=_is_estop_cb,
+                    )
+                    step_rec_fd: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": fd_out.ok,
+                        "executed": fd_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": fd_out.blocked_by_emergency_stop,
+                        "tier": fd_out.tier,
+                        "rule_id": fd_out.rule_id,
+                        "message": fd_out.reason,
+                        "file_dialog_result": fd_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"file_dialog_{fd_out.status}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    if fd_out.status == "confirmation_required":
+                        approved_fd, fd_meta = await self._maybe_confirm_danger_action(
+                            danger_category=fd_out.danger_category or "delete_format",
+                            reason=fd_out.reason,
+                            action_summary=f"file_dialog(mode={act.mode!r}, path={fd_out.resolved_path!r})",
+                            foreground_app="file_dialog",
+                        )
+                        confirmation_required = True
+                        confirmation_status = str(
+                            fd_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                        )
+                        confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                        confirmation_countdown_ms = fd_out.countdown_ms
+                        step_rec_fd["danger_category"] = fd_out.danger_category
+                        step_rec_fd["confirmation_required"] = True
+                        step_rec_fd["confirmation_status"] = confirmation_status
+                        step_rec_fd["confirmation_id"] = confirmation_id
+                        step_rec_fd["countdown_ms"] = confirmation_countdown_ms
+                        if "dialog_shown" in fd_meta:
+                            step_rec_fd["dialog_shown"] = fd_meta["dialog_shown"]
+                        if not approved_fd and fd_meta.get("reason"):
+                            step_rec_fd["message"] = fd_meta["reason"]
+                            fd_out.reason = fd_meta["reason"]
+                    results.append(step_rec_fd)
+                    if not fd_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = (
+                            "gatekeeper"
+                            if fd_out.status in ("denied", "confirmation_required")
+                            else "file_dialog"
+                        )
+                        failed_tier = fd_out.tier
+                        failed_rule_id = fd_out.rule_id
+                        top_status = fd_out.status
+                        top_error_code = fd_out.error_code
+                        top_reason = fd_out.reason
+                        if fd_out.blocked_by_emergency_stop or fd_out.status in ("denied", "confirmation_required"):
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    uia = None
+                    continue
+
+                if _act_type is ReadTableSpec:
+                    dispatched_count += 1
+
+                    tbl_out = await execute_read_table(
+                        act,
+                        ipc=ipc,
+                        gatekeeper=self.gatekeeper,
+                        is_emergency_stopped=_is_estop_cb,
+                        ocr_fn=_ctrl_ocr_cb,
+                    )
+                    if tbl_out.last_uia is not None:
+                        uia = tbl_out.last_uia
+                    step_rec_tb: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": tbl_out.ok,
+                        "executed": tbl_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": tbl_out.blocked_by_emergency_stop,
+                        "tier": tbl_out.tier,
+                        "rule_id": tbl_out.rule_id,
+                        "message": tbl_out.reason,
+                        "table_result": tbl_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"read_table_{tbl_out.status}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    results.append(step_rec_tb)
+                    if not tbl_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "gatekeeper" if tbl_out.status == "denied" else "read_table"
+                        failed_tier = tbl_out.tier
+                        failed_rule_id = tbl_out.rule_id
+                        top_status = tbl_out.status
+                        top_error_code = tbl_out.error_code
+                        top_reason = tbl_out.reason
+                        if tbl_out.blocked_by_emergency_stop or tbl_out.status == "denied":
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    continue
+
+                if _act_type is ReadWindowListSpec:
+                    dispatched_count += 1
+                    mon_i = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
+                    wl_out = await execute_read_window_list(
+                        act,
+                        monitor=mon_i,
+                        gatekeeper=self.gatekeeper,
+                        auth_manager=self.auth,
+                        is_emergency_stopped=_is_estop_cb,
+                    )
+                    step_rec_wl: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": wl_out.ok,
+                        "executed": wl_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": wl_out.blocked_by_emergency_stop,
+                        "tier": wl_out.tier,
+                        "rule_id": "",
+                        "message": wl_out.reason,
+                        "window_list_result": wl_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"read_window_list_{wl_out.status}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    results.append(step_rec_wl)
+                    if not wl_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "read_window_list"
+                        failed_tier = wl_out.tier
+                        top_status = wl_out.status
+                        top_error_code = wl_out.error_code
+                        top_reason = wl_out.reason
+                        if wl_out.blocked_by_emergency_stop:
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    continue
+
+                if _act_type is ReadMonitorsSpec:
+                    dispatched_count += 1
+                    rm_out = await execute_read_monitors(
+                        act,
+                        is_emergency_stopped=_is_estop_cb,
+                    )
+                    step_rec_rm: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": rm_out.ok,
+                        "executed": rm_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": rm_out.blocked_by_emergency_stop,
+                        "tier": rm_out.tier,
+                        "rule_id": "",
+                        "message": rm_out.reason,
+                        "monitors_result": rm_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"read_monitors_{rm_out.status}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    results.append(step_rec_rm)
+                    if not rm_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "read_monitors"
+                        failed_tier = rm_out.tier
+                        top_status = rm_out.status
+                        top_error_code = rm_out.error_code
+                        top_reason = rm_out.reason
+                        if rm_out.blocked_by_emergency_stop:
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    continue
+
+                if _act_type is ScrollUntilSpec:
+                    dispatched_count += 1
+
+                    scr_out = await execute_scroll_until(
                         act,
                         ipc=ipc,
                         gatekeeper=self.gatekeeper,
@@ -4187,8 +5009,63 @@ class VeriPanePluginRuntime:
                         is_emergency_stopped=_is_estop_cb,
                         ocr_fn=_ctrl_ocr_cb,
                     )
-                else:
-                    _c_out = await _c_exec(
+                    if scr_out.last_uia is not None:
+                        uia = scr_out.last_uia
+                    step_rec_s: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": scr_out.matched,
+                        "executed": scr_out.matched,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": scr_out.blocked_by_emergency_stop,
+                        "tier": scr_out.gate_tier or AuthTier.TIER_0_DEFAULT_OPEN.value,
+                        "rule_id": scr_out.gate_rule_id,
+                        "message": scr_out.reason,
+                        "scroll_result": scr_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": "scroll_until_condition_checked",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    results.append(step_rec_s)
+                    if not scr_out.matched:
+                        all_ok = False
+                        failed_step = idx + 1
+                        top_reason = scr_out.reason
+                        if scr_out.blocked_by_emergency_stop:
+                            blocked_count += 1
+                            failed_phase = "scroll_until"
+                            failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                            top_status = "blocked_by_emergency_stop"
+                            top_error_code = "emergency_stop_active"
+                        elif scr_out.denied_by_gatekeeper:
+                            blocked_count += 1
+                            failed_phase = "gatekeeper"
+                            failed_tier = scr_out.gate_tier
+                            failed_rule_id = scr_out.gate_rule_id
+                            top_status = "denied"
+                            top_error_code = scr_out.gate_rule_id or "gatekeeper_denied"
+                        elif scr_out.reached_end:
+                            failed_phase = "scroll_until"
+                            failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                            top_status = "reached_scroll_end"
+                            top_error_code = "scroll_until_reached_end"
+                        else:
+                            failed_phase = "scroll_until"
+                            failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                            top_status = "target_text_not_found"
+                            top_error_code = "scroll_until_not_found"
+                        break
+                    executed_count += 1
+                    continue
+
+                if _act_type is SetToggleSpec:
+                    dispatched_count += 1
+                    tog_out = await execute_set_toggle(
                         act,
                         ipc=ipc,
                         gatekeeper=self.gatekeeper,
@@ -4196,1536 +5073,621 @@ class VeriPanePluginRuntime:
                         is_live=is_live,
                         is_emergency_stopped=_is_estop_cb,
                     )
-                if _c_out.last_uia is not None:
-                    uia = _c_out.last_uia
-                step_rec_c: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": _c_out.ok,
-                    "executed": _c_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": _c_out.blocked_by_emergency_stop,
-                    "tier": _c_out.tier,
-                    "rule_id": _c_out.rule_id,
-                    "message": _c_out.reason,
-                    _c_res_key: _c_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"{_c_kind}_{_c_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                if _c_danger:
-                    step_rec_c["danger_category"] = _c_out.danger_category
-                results.append(step_rec_c)
-                if not _c_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if _c_out.status in ("denied", "confirmation_required")
-                        else _c_kind
-                    )
-                    failed_tier = _c_out.tier
-                    failed_rule_id = _c_out.rule_id
-                    top_status = _c_out.status
-                    top_error_code = _c_out.error_code
-                    top_reason = _c_out.reason
-                    if _c_out.blocked_by_emergency_stop or _c_out.status in (
-                        "denied",
-                        "confirmation_required",
-                    ):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                if _c_clear_uia:
-                    uia = None
-                continue
-
-            if isinstance(act, WaitUntilSpec):
-                dispatched_count += 1
-                if uia is None and act.condition == "ocr_text":
-                    uia = await ipc.request_uia(max_elements=0)
-                fg_hwnd_wait = int(uia.foreground.hwnd) if (uia is not None and uia.foreground) else 0
-                mon_wait = ipc.hello.monitor if ipc.hello else None
-
-                def _run_wait_ocr(b64: str) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(
-                            b64, hwnd=fg_hwnd_wait, monitor=mon_wait
+                    if tog_out.last_uia is not None:
+                        uia = tog_out.last_uia
+                    step_rec_tog: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": tog_out.ok,
+                        "executed": tog_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": tog_out.blocked_by_emergency_stop,
+                        "tier": tog_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value,
+                        "rule_id": tog_out.rule_id,
+                        "message": tog_out.reason,
+                        "toggle_result": tog_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"set_toggle_{tog_out.status}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    if tog_out.status == "confirmation_required":
+                        confirmation_required = True
+                        confirmation_status = "confirmation_required_not_prompted"
+                        confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                        confirmation_countdown_ms = tog_out.countdown_ms
+                        step_rec_tog["confirmation_required"] = True
+                        step_rec_tog["confirmation_status"] = confirmation_status
+                        step_rec_tog["confirmation_id"] = confirmation_id
+                        step_rec_tog["countdown_ms"] = confirmation_countdown_ms
+                    results.append(step_rec_tog)
+                    if not tog_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = (
+                            "gatekeeper"
+                            if tog_out.status in ("denied", "confirmation_required")
+                            else "set_toggle"
                         )
-                    return self._win_ocr.recognize_base64(b64)
+                        failed_tier = tog_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value
+                        failed_rule_id = tog_out.rule_id
+                        top_status = tog_out.status
+                        top_error_code = tog_out.error_code
+                        top_reason = tog_out.reason
+                        if tog_out.blocked_by_emergency_stop or tog_out.status in ("denied", "confirmation_required"):
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    continue
 
-                wait_outcome = await execute_wait_until(
-                    act,
-                    ipc=ipc,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_run_wait_ocr,
-                )
-                step_record_w: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": wait_outcome.matched,
-                    "executed": wait_outcome.matched,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": wait_outcome.blocked_by_emergency_stop,
-                    "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
-                    "message": wait_outcome.reason,
-                    "wait_result": wait_outcome.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": "wait_until_condition_checked",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_record_w)
-                if not wait_outcome.matched:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "wait_until"
-                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                    top_reason = wait_outcome.reason
-                    if wait_outcome.blocked_by_emergency_stop:
-                        blocked_count += 1
-                        top_status = "blocked_by_emergency_stop"
-                        top_error_code = "emergency_stop_active"
-                    else:
-                        top_status = "wait_timeout"
-                        top_error_code = "wait_until_timeout"
-                    break
-                executed_count += 1
-                # Refresh UIA so any subsequent action in the batch is gated against the latest window!
-                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
-                if wait_outcome.last_uia is not None and act.condition == "uia_text":
-                    uia = wait_outcome.last_uia
-                elif next_act is not None and not isinstance(
-                    next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
-                ):
-                    uia = await ipc.request_uia(max_elements=60)
-                continue
+                if _act_type is SelectOptionSpec:
+                    dispatched_count += 1
+                    sel_out = await execute_select_option(
+                        act,
+                        ipc=ipc,
+                        gatekeeper=self.gatekeeper,
+                        session_id=session_id,
+                        is_live=is_live,
+                        is_emergency_stopped=_is_estop_cb,
+                    )
+                    if sel_out.last_uia is not None:
+                        uia = sel_out.last_uia
+                    step_rec_sel: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": sel_out.ok,
+                        "executed": sel_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": sel_out.blocked_by_emergency_stop,
+                        "tier": sel_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value,
+                        "rule_id": sel_out.rule_id,
+                        "danger_category": sel_out.danger_category,
+                        "message": sel_out.reason,
+                        "select_result": sel_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": f"select_option_{sel_out.status}",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    if sel_out.status == "confirmation_required":
+                        _, s_meta = await self._maybe_confirm_danger_action(
+                            danger_category=sel_out.danger_category or "system_security",
+                            reason=sel_out.reason,
+                            action_summary=f"select_option({act.target!r} -> {act.option!r})",
+                            foreground_app=uia.foreground.process_name if (uia and uia.foreground) else "",
+                        )
+                        confirmation_required = True
+                        confirmation_status = str(
+                            s_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                        )
+                        confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                        confirmation_countdown_ms = sel_out.countdown_ms
+                        step_rec_sel["confirmation_required"] = True
+                        step_rec_sel["confirmation_status"] = confirmation_status
+                        step_rec_sel["confirmation_id"] = confirmation_id
+                        step_rec_sel["countdown_ms"] = confirmation_countdown_ms
+                    results.append(step_rec_sel)
+                    if not sel_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = (
+                            "gatekeeper"
+                            if sel_out.status in ("denied", "confirmation_required")
+                            else "select_option"
+                        )
+                        failed_tier = sel_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value
+                        failed_rule_id = sel_out.rule_id
+                        top_status = sel_out.status
+                        top_error_code = sel_out.error_code
+                        top_reason = sel_out.reason
+                        if sel_out.blocked_by_emergency_stop or sel_out.status in ("denied", "confirmation_required"):
+                            blocked_count += 1
+                        break
+                    executed_count += 1
+                    continue
 
-            if isinstance(act, AssertScreenSpec):
-                dispatched_count += 1
-                mon_info_a = ipc.hello.monitor if ipc.hello else None
+                if _act_type is ReadTextSpec:
+                    dispatched_count += 1
 
-                async def _list_wins_for_assert() -> list[WindowEntry]:
-                    return await self._list_open_windows(mon_info_a, max_windows=50)
+                    rd_out = await execute_read_text(
+                        act,
+                        ipc=ipc,
+                        gatekeeper=self.gatekeeper,
+                        is_emergency_stopped=_is_estop_cb,
+                        ocr_fn=_ctrl_ocr_cb,
+                    )
+                    if rd_out.last_uia is not None:
+                        uia = rd_out.last_uia
+                    step_rec_r: dict[str, Any] = {
+                        "step": idx + 1,
+                        "action": raw,
+                        "ok": rd_out.ok,
+                        "executed": rd_out.ok,
+                        "dry_run": not is_live,
+                        "blocked_by_emergency_stop": rd_out.blocked_by_emergency_stop,
+                        "tier": AuthTier.TIER_3_NEVER_TOUCH.value
+                        if rd_out.denied_by_tier3
+                        else AuthTier.TIER_0_DEFAULT_OPEN.value,
+                        "rule_id": rd_out.rule_id,
+                        "message": rd_out.reason,
+                        "read_result": rd_out.to_public_dict(),
+                        "verification": {
+                            "applicable": False,
+                            "ok": None,
+                            "status": "skipped",
+                            "skip_reason": "read_text_readonly_capture",
+                            "deviation_kind": "",
+                            "metrics": {},
+                        },
+                    }
+                    results.append(step_rec_r)
+                    if not rd_out.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        top_reason = rd_out.reason
+                        if rd_out.blocked_by_emergency_stop:
+                            blocked_count += 1
+                            failed_phase = "read_text"
+                            failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                            top_status = "blocked_by_emergency_stop"
+                            top_error_code = "emergency_stop_active"
+                        elif rd_out.denied_by_tier3:
+                            blocked_count += 1
+                            failed_phase = "gatekeeper"
+                            failed_tier = AuthTier.TIER_3_NEVER_TOUCH.value
+                            failed_rule_id = rd_out.rule_id
+                            top_status = "denied"
+                            top_error_code = rd_out.rule_id or "tier3_redacted"
+                        else:
+                            failed_phase = "read_text"
+                            failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                            top_status = "read_text_no_match"
+                            top_error_code = "read_text_no_match"
+                        break
+                    executed_count += 1
+                    continue
 
-                def _assert_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                as_out = await execute_assert_screen(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_assert_ocr,
-                    list_windows_fn=_list_wins_for_assert,
-                )
-                if as_out.last_uia is not None:
-                    uia = as_out.last_uia
-                step_rec_a: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": as_out.passed,
-                    "executed": as_out.passed,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": as_out.blocked_by_emergency_stop,
-                    "tier": AuthTier.TIER_3_NEVER_TOUCH.value
-                    if as_out.denied_by_tier3
-                    else AuthTier.TIER_0_DEFAULT_OPEN.value,
-                    "rule_id": as_out.rule_id,
-                    "message": as_out.reason,
-                    "assert_result": as_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": "assert_screen_evaluated",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_a)
-                if not as_out.passed:
-                    all_ok = False
-                    failed_step = idx + 1
-                    top_reason = as_out.reason
-                    if as_out.blocked_by_emergency_stop:
-                        blocked_count += 1
-                        failed_phase = "assert_screen"
+                if _act_type is TypeIntoSpec:
+                    ground_t = await resolve_type_into_target(
+                        act,
+                        ipc=ipc,
+                        is_emergency_stopped=_is_estop_cb,
+                        ocr_fn=_ctrl_ocr_cb,
+                    )
+                    if ground_t.last_uia is not None:
+                        uia = ground_t.last_uia
+                    if not ground_t.matched:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "text_grounding"
                         failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                        top_status = "blocked_by_emergency_stop"
-                        top_error_code = "emergency_stop_active"
-                    elif as_out.denied_by_tier3:
-                        blocked_count += 1
-                        failed_phase = "gatekeeper"
-                        failed_tier = AuthTier.TIER_3_NEVER_TOUCH.value
-                        failed_rule_id = as_out.rule_id
-                        top_status = "denied"
-                        top_error_code = as_out.rule_id or "tier3_blocked"
-                    else:
-                        failed_phase = "assert_screen"
-                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                        top_status = "assertion_failed"
-                        top_error_code = "assertion_failed"
-                    break
-                executed_count += 1
-                continue
+                        top_reason = ground_t.reason
+                        if ground_t.blocked_by_emergency_stop:
+                            blocked_count += 1
+                            top_status = "blocked_by_emergency_stop"
+                            top_error_code = "emergency_stop_active"
+                        else:
+                            top_status = "target_text_not_found"
+                            top_error_code = "type_into_target_not_found"
+                        results.append(
+                            {
+                                "step": idx + 1,
+                                "action": raw,
+                                "ok": False,
+                                "executed": False,
+                                "blocked_by_emergency_stop": ground_t.blocked_by_emergency_stop,
+                                "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                                "message": ground_t.reason,
+                                "grounding": {
+                                    "matched": False,
+                                    "elapsed_ms": ground_t.elapsed_ms,
+                                    "polls": ground_t.polls,
+                                    "match_count": ground_t.match_count,
+                                },
+                                "verification": {
+                                    "applicable": False,
+                                    "ok": None,
+                                    "status": "skipped",
+                                    "skip_reason": top_error_code,
+                                    "deviation_kind": "",
+                                    "metrics": {},
+                                },
+                            }
+                        )
+                        break
 
-            if isinstance(act, LaunchAppSpec):
-                dispatched_count += 1
-                mon_info_l = ipc.hello.monitor if ipc.hello else None
-
-                async def _list_wins_for_launch() -> list[WindowEntry]:
-                    return await self._list_open_windows(mon_info_l, max_windows=50)
-
-                launch_out = await execute_launch_app(
-                    act,
-                    list_windows_fn=_list_wins_for_launch,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    spawn_fn=self._app_spawner,
-                    focus_fn=self._window_focuser,
-                )
-                step_rec_l: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": launch_out.ok,
-                    "executed": launch_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": launch_out.blocked_by_emergency_stop,
-                    "tier": launch_out.tier,
-                    "rule_id": launch_out.rule_id,
-                    "message": launch_out.reason,
-                    "launch_result": launch_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": "launch_app_window_verified" if launch_out.ok else launch_out.status,
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                if launch_out.status == "confirmation_required":
-                    approved_l, l_meta = await self._maybe_confirm_danger_action(
-                        danger_category=launch_out.danger_category or "system_security",
-                        reason=launch_out.reason,
-                        action_summary=f"launch_app({act.app!r}, args={list(act.args)!r})",
-                        foreground_app=act.app,
+                    click_sub = ClickAction(
+                        x=ground_t.center_norm[0],
+                        y=ground_t.center_norm[1],
+                        button="left",
+                        clicks=1,
                     )
-                    confirmation_required = True
-                    confirmation_status = str(
-                        l_meta.get("confirmation_status") or "confirmation_required_not_prompted"
+                    type_sub = TypeTextAction(text=act.text)
+                    eff_target_t = " ".join(
+                        part for part in (target_text, act.target, ground_t.label_text, ground_t.name) if part
                     )
-                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
-                    confirmation_countdown_ms = launch_out.countdown_ms
-                    step_rec_l["danger_category"] = launch_out.danger_category
-                    step_rec_l["confirmation_required"] = True
-                    step_rec_l["confirmation_status"] = confirmation_status
-                    step_rec_l["confirmation_id"] = confirmation_id
-                    step_rec_l["countdown_ms"] = confirmation_countdown_ms
-                    if "dialog_shown" in l_meta:
-                        step_rec_l["dialog_shown"] = l_meta["dialog_shown"]
-                    if not approved_l and l_meta.get("reason"):
-                        step_rec_l["message"] = l_meta["reason"]
-                        launch_out.reason = l_meta["reason"]
-                results.append(step_rec_l)
-                if not launch_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if launch_out.status in ("denied", "confirmation_required")
-                        else "launch_app"
-                    )
-                    failed_tier = launch_out.tier
-                    failed_rule_id = launch_out.rule_id
-                    top_status = launch_out.status
-                    top_error_code = launch_out.error_code
-                    top_reason = launch_out.reason
-                    if launch_out.blocked_by_emergency_stop or launch_out.status in ("denied", "confirmation_required"):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
-                if next_act is not None and type(next_act) not in _sg_set:
-                    uia = await ipc.request_uia(max_elements=60)
-                else:
-                    uia = None
-                continue
+                    fg_now = uia.foreground if uia is not None else None
+                    els_now = uia.elements if uia is not None else []
 
-            if isinstance(act, CloseWindowSpec):
-                dispatched_count += 1
-                mon_info_c = ipc.hello.monitor if ipc.hello else None
-                wins_close = await self._list_open_windows(mon_info_c, max_windows=50)
-                close_out = await execute_close_window(
-                    act,
-                    windows=wins_close,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    close_fn=self._window_closer,
-                    is_alive_fn=self._window_alive_fn,
-                )
-                step_rec_c: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": close_out.ok,
-                    "executed": close_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": close_out.blocked_by_emergency_stop,
-                    "tier": close_out.tier,
-                    "rule_id": close_out.rule_id,
-                    "message": close_out.reason,
-                    "close_result": close_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": "close_window_verified_gone" if close_out.ok else close_out.status,
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                if close_out.status == "confirmation_required":
-                    confirmation_required = True
-                    confirmation_status = "confirmation_required_not_prompted"
-                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
-                    confirmation_countdown_ms = close_out.countdown_ms
-                    step_rec_c["confirmation_required"] = True
-                    step_rec_c["confirmation_status"] = confirmation_status
-                    step_rec_c["confirmation_id"] = confirmation_id
-                    step_rec_c["countdown_ms"] = confirmation_countdown_ms
-                results.append(step_rec_c)
-                if not close_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if close_out.status in ("denied", "confirmation_required")
-                        else "close_window"
-                    )
-                    failed_tier = close_out.tier
-                    failed_rule_id = close_out.rule_id
-                    top_status = close_out.status
-                    top_error_code = close_out.error_code
-                    top_reason = close_out.reason
-                    if close_out.blocked_by_emergency_stop or close_out.status in ("denied", "confirmation_required"):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
-                if next_act is not None and type(next_act) not in _sg_set:
-                    uia = await ipc.request_uia(max_elements=60)
-                else:
-                    uia = None
-                continue
-
-            if isinstance(act, FocusWindowSpec):
-                dispatched_count += 1
-                mon_info_f = ipc.hello.monitor if ipc.hello else None
-                wins_now = await self._list_open_windows(mon_info_f, max_windows=50)
-                focus_outcome = await execute_focus_window(
-                    act,
-                    windows=wins_now,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    focus_fn=self._window_focuser,
-                )
-                step_record_f: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": focus_outcome.ok,
-                    "executed": focus_outcome.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": focus_outcome.blocked_by_emergency_stop,
-                    "tier": focus_outcome.tier,
-                    "rule_id": focus_outcome.rule_id,
-                    "message": focus_outcome.reason,
-                    "focus_result": {
-                        "status": focus_outcome.status,
-                        "elapsed_ms": focus_outcome.elapsed_ms,
-                        "target": focus_outcome.target,
-                    },
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": "focus_window_verified_foreground",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_record_f)
-                if not focus_outcome.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "gatekeeper" if focus_outcome.status == "denied" else "focus_window"
-                    failed_tier = focus_outcome.tier
-                    failed_rule_id = focus_outcome.rule_id
-                    top_status = focus_outcome.status
-                    top_error_code = focus_outcome.error_code
-                    top_reason = focus_outcome.reason
-                    if focus_outcome.blocked_by_emergency_stop or focus_outcome.status == "denied":
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
-                if next_act is not None and type(next_act) not in _sg_set:
-                    uia = await ipc.request_uia(max_elements=60)
-                else:
-                    uia = None
-                continue
-
-            if isinstance(act, WindowArrangeSpec):
-                dispatched_count += 1
-                mon_info_wa = ipc.hello.monitor if ipc.hello else None
-                wins_arr = await self._list_open_windows(mon_info_wa, max_windows=50)
-                arr_out = await execute_window_arrange(
-                    act,
-                    windows=wins_arr,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    arrange_fn=self._window_arranger,
-                )
-                step_rec_wa: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": arr_out.ok,
-                    "executed": arr_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": arr_out.blocked_by_emergency_stop,
-                    "tier": arr_out.tier,
-                    "rule_id": arr_out.rule_id,
-                    "message": arr_out.reason,
-                    "arrange_result": arr_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": "window_arrange_applied" if arr_out.ok else arr_out.status,
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                if arr_out.status == "confirmation_required":
-                    approved_wa, wa_meta = await self._maybe_confirm_danger_action(
-                        danger_category=arr_out.danger_category or "system_security",
-                        reason=arr_out.reason,
-                        action_summary=f"window_arrange(layout={act.layout!r}, process={act.process_name!r}, hwnd={act.hwnd!r})",
-                        foreground_app=str((arr_out.target or {}).get("process_name", act.process_name)),
-                    )
-                    confirmation_required = True
-                    confirmation_status = str(
-                        wa_meta.get("confirmation_status") or "confirmation_required_not_prompted"
-                    )
-                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
-                    confirmation_countdown_ms = arr_out.countdown_ms
-                    step_rec_wa["danger_category"] = arr_out.danger_category
-                    step_rec_wa["confirmation_required"] = True
-                    step_rec_wa["confirmation_status"] = confirmation_status
-                    step_rec_wa["confirmation_id"] = confirmation_id
-                    step_rec_wa["countdown_ms"] = confirmation_countdown_ms
-                    if "dialog_shown" in wa_meta:
-                        step_rec_wa["dialog_shown"] = wa_meta["dialog_shown"]
-                    if not approved_wa and wa_meta.get("reason"):
-                        step_rec_wa["message"] = wa_meta["reason"]
-                        arr_out.reason = wa_meta["reason"]
-                results.append(step_rec_wa)
-                if not arr_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if arr_out.status in ("denied", "confirmation_required")
-                        else "window_arrange"
-                    )
-                    failed_tier = arr_out.tier
-                    failed_rule_id = arr_out.rule_id
-                    top_status = arr_out.status
-                    top_error_code = arr_out.error_code
-                    top_reason = arr_out.reason
-                    if arr_out.blocked_by_emergency_stop or arr_out.status in ("denied", "confirmation_required"):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
-                if next_act is not None and type(next_act) not in _sg_set:
-                    uia = await ipc.request_uia(max_elements=60)
-                else:
-                    uia = None
-                continue
-
-            if isinstance(act, ClipboardOpsSpec):
-                dispatched_count += 1
-                fg_clip = uia.foreground if (uia is not None and uia.foreground is not None) else None
-                clip_out = await execute_clipboard_ops(
-                    act,
-                    ipc=ipc,
-                    foreground=fg_clip,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    read_fn=self._clipboard_reader,
-                    write_fn=self._clipboard_writer,
-                    clear_fn=self._clipboard_clearer,
-                    seq_fn=self._clipboard_seq_fn,
-                )
-                step_rec_cl: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": clip_out.ok,
-                    "executed": clip_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": clip_out.blocked_by_emergency_stop,
-                    "tier": clip_out.tier,
-                    "rule_id": clip_out.rule_id,
-                    "message": clip_out.reason,
-                    "clipboard_result": clip_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"clipboard_ops_{clip_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                if clip_out.status == "confirmation_required":
-                    approved_cl, cl_meta = await self._maybe_confirm_danger_action(
-                        danger_category=clip_out.danger_category or "system_security",
-                        reason=clip_out.reason,
-                        action_summary=f"clipboard_ops(op={act.op!r})",
-                        foreground_app=fg_clip.process_name if fg_clip else "",
-                    )
-                    confirmation_required = True
-                    confirmation_status = str(
-                        cl_meta.get("confirmation_status") or "confirmation_required_not_prompted"
-                    )
-                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
-                    confirmation_countdown_ms = clip_out.countdown_ms
-                    step_rec_cl["danger_category"] = clip_out.danger_category
-                    step_rec_cl["confirmation_required"] = True
-                    step_rec_cl["confirmation_status"] = confirmation_status
-                    step_rec_cl["confirmation_id"] = confirmation_id
-                    step_rec_cl["countdown_ms"] = confirmation_countdown_ms
-                    if "dialog_shown" in cl_meta:
-                        step_rec_cl["dialog_shown"] = cl_meta["dialog_shown"]
-                    if not approved_cl and cl_meta.get("reason"):
-                        step_rec_cl["message"] = cl_meta["reason"]
-                        clip_out.reason = cl_meta["reason"]
-                results.append(step_rec_cl)
-                if not clip_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if clip_out.status in ("denied", "confirmation_required")
-                        else "clipboard_ops"
-                    )
-                    failed_tier = clip_out.tier
-                    failed_rule_id = clip_out.rule_id
-                    top_status = clip_out.status
-                    top_error_code = clip_out.error_code
-                    top_reason = clip_out.reason
-                    if clip_out.blocked_by_emergency_stop or clip_out.status in ("denied", "confirmation_required"):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                continue
-
-            if isinstance(act, FileDialogSpec):
-                dispatched_count += 1
-                fd_out = await execute_file_dialog(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                step_rec_fd: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": fd_out.ok,
-                    "executed": fd_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": fd_out.blocked_by_emergency_stop,
-                    "tier": fd_out.tier,
-                    "rule_id": fd_out.rule_id,
-                    "message": fd_out.reason,
-                    "file_dialog_result": fd_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"file_dialog_{fd_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                if fd_out.status == "confirmation_required":
-                    approved_fd, fd_meta = await self._maybe_confirm_danger_action(
-                        danger_category=fd_out.danger_category or "delete_format",
-                        reason=fd_out.reason,
-                        action_summary=f"file_dialog(mode={act.mode!r}, path={fd_out.resolved_path!r})",
-                        foreground_app="file_dialog",
-                    )
-                    confirmation_required = True
-                    confirmation_status = str(
-                        fd_meta.get("confirmation_status") or "confirmation_required_not_prompted"
-                    )
-                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
-                    confirmation_countdown_ms = fd_out.countdown_ms
-                    step_rec_fd["danger_category"] = fd_out.danger_category
-                    step_rec_fd["confirmation_required"] = True
-                    step_rec_fd["confirmation_status"] = confirmation_status
-                    step_rec_fd["confirmation_id"] = confirmation_id
-                    step_rec_fd["countdown_ms"] = confirmation_countdown_ms
-                    if "dialog_shown" in fd_meta:
-                        step_rec_fd["dialog_shown"] = fd_meta["dialog_shown"]
-                    if not approved_fd and fd_meta.get("reason"):
-                        step_rec_fd["message"] = fd_meta["reason"]
-                        fd_out.reason = fd_meta["reason"]
-                results.append(step_rec_fd)
-                if not fd_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if fd_out.status in ("denied", "confirmation_required")
-                        else "file_dialog"
-                    )
-                    failed_tier = fd_out.tier
-                    failed_rule_id = fd_out.rule_id
-                    top_status = fd_out.status
-                    top_error_code = fd_out.error_code
-                    top_reason = fd_out.reason
-                    if fd_out.blocked_by_emergency_stop or fd_out.status in ("denied", "confirmation_required"):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                uia = None
-                continue
-
-            if isinstance(act, ReadTableSpec):
-                dispatched_count += 1
-
-                def _tbl_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                tbl_out = await execute_read_table(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_tbl_ocr,
-                )
-                if tbl_out.last_uia is not None:
-                    uia = tbl_out.last_uia
-                step_rec_tb: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": tbl_out.ok,
-                    "executed": tbl_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": tbl_out.blocked_by_emergency_stop,
-                    "tier": tbl_out.tier,
-                    "rule_id": tbl_out.rule_id,
-                    "message": tbl_out.reason,
-                    "table_result": tbl_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"read_table_{tbl_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_tb)
-                if not tbl_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "gatekeeper" if tbl_out.status == "denied" else "read_table"
-                    failed_tier = tbl_out.tier
-                    failed_rule_id = tbl_out.rule_id
-                    top_status = tbl_out.status
-                    top_error_code = tbl_out.error_code
-                    top_reason = tbl_out.reason
-                    if tbl_out.blocked_by_emergency_stop or tbl_out.status == "denied":
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                continue
-
-            if isinstance(act, ReadWindowListSpec):
-                dispatched_count += 1
-                mon_i = ipc.hello.monitor if getattr(ipc, "hello", None) is not None else None
-                wl_out = await execute_read_window_list(
-                    act,
-                    monitor=mon_i,
-                    gatekeeper=self.gatekeeper,
-                    auth_manager=self.auth,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                step_rec_wl: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": wl_out.ok,
-                    "executed": wl_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": wl_out.blocked_by_emergency_stop,
-                    "tier": wl_out.tier,
-                    "rule_id": "",
-                    "message": wl_out.reason,
-                    "window_list_result": wl_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"read_window_list_{wl_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_wl)
-                if not wl_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "read_window_list"
-                    failed_tier = wl_out.tier
-                    top_status = wl_out.status
-                    top_error_code = wl_out.error_code
-                    top_reason = wl_out.reason
-                    if wl_out.blocked_by_emergency_stop:
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                continue
-
-            if isinstance(act, ReadMonitorsSpec):
-                dispatched_count += 1
-                rm_out = await execute_read_monitors(
-                    act,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                step_rec_rm: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": rm_out.ok,
-                    "executed": rm_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": rm_out.blocked_by_emergency_stop,
-                    "tier": rm_out.tier,
-                    "rule_id": "",
-                    "message": rm_out.reason,
-                    "monitors_result": rm_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"read_monitors_{rm_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_rm)
-                if not rm_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "read_monitors"
-                    failed_tier = rm_out.tier
-                    top_status = rm_out.status
-                    top_error_code = rm_out.error_code
-                    top_reason = rm_out.reason
-                    if rm_out.blocked_by_emergency_stop:
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                continue
-
-            if isinstance(act, ScrollUntilSpec):
-                dispatched_count += 1
-
-                def _scroll_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                scr_out = await execute_scroll_until(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_scroll_ocr,
-                )
-                if scr_out.last_uia is not None:
-                    uia = scr_out.last_uia
-                step_rec_s: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": scr_out.matched,
-                    "executed": scr_out.matched,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": scr_out.blocked_by_emergency_stop,
-                    "tier": scr_out.gate_tier or AuthTier.TIER_0_DEFAULT_OPEN.value,
-                    "rule_id": scr_out.gate_rule_id,
-                    "message": scr_out.reason,
-                    "scroll_result": scr_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": "scroll_until_condition_checked",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_s)
-                if not scr_out.matched:
-                    all_ok = False
-                    failed_step = idx + 1
-                    top_reason = scr_out.reason
-                    if scr_out.blocked_by_emergency_stop:
-                        blocked_count += 1
-                        failed_phase = "scroll_until"
-                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                        top_status = "blocked_by_emergency_stop"
-                        top_error_code = "emergency_stop_active"
-                    elif scr_out.denied_by_gatekeeper:
-                        blocked_count += 1
-                        failed_phase = "gatekeeper"
-                        failed_tier = scr_out.gate_tier
-                        failed_rule_id = scr_out.gate_rule_id
-                        top_status = "denied"
-                        top_error_code = scr_out.gate_rule_id or "gatekeeper_denied"
-                    elif scr_out.reached_end:
-                        failed_phase = "scroll_until"
-                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                        top_status = "reached_scroll_end"
-                        top_error_code = "scroll_until_reached_end"
-                    else:
-                        failed_phase = "scroll_until"
-                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                        top_status = "target_text_not_found"
-                        top_error_code = "scroll_until_not_found"
-                    break
-                executed_count += 1
-                continue
-
-            if isinstance(act, SetToggleSpec):
-                dispatched_count += 1
-                tog_out = await execute_set_toggle(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if tog_out.last_uia is not None:
-                    uia = tog_out.last_uia
-                step_rec_tog: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": tog_out.ok,
-                    "executed": tog_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": tog_out.blocked_by_emergency_stop,
-                    "tier": tog_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value,
-                    "rule_id": tog_out.rule_id,
-                    "message": tog_out.reason,
-                    "toggle_result": tog_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"set_toggle_{tog_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                if tog_out.status == "confirmation_required":
-                    confirmation_required = True
-                    confirmation_status = "confirmation_required_not_prompted"
-                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
-                    confirmation_countdown_ms = tog_out.countdown_ms
-                    step_rec_tog["confirmation_required"] = True
-                    step_rec_tog["confirmation_status"] = confirmation_status
-                    step_rec_tog["confirmation_id"] = confirmation_id
-                    step_rec_tog["countdown_ms"] = confirmation_countdown_ms
-                results.append(step_rec_tog)
-                if not tog_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if tog_out.status in ("denied", "confirmation_required")
-                        else "set_toggle"
-                    )
-                    failed_tier = tog_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value
-                    failed_rule_id = tog_out.rule_id
-                    top_status = tog_out.status
-                    top_error_code = tog_out.error_code
-                    top_reason = tog_out.reason
-                    if tog_out.blocked_by_emergency_stop or tog_out.status in ("denied", "confirmation_required"):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                continue
-
-            if isinstance(act, SelectOptionSpec):
-                dispatched_count += 1
-                sel_out = await execute_select_option(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    session_id=session_id,
-                    is_live=is_live,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                )
-                if sel_out.last_uia is not None:
-                    uia = sel_out.last_uia
-                step_rec_sel: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": sel_out.ok,
-                    "executed": sel_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": sel_out.blocked_by_emergency_stop,
-                    "tier": sel_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value,
-                    "rule_id": sel_out.rule_id,
-                    "danger_category": sel_out.danger_category,
-                    "message": sel_out.reason,
-                    "select_result": sel_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": f"select_option_{sel_out.status}",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                if sel_out.status == "confirmation_required":
-                    _, s_meta = await self._maybe_confirm_danger_action(
-                        danger_category=sel_out.danger_category or "system_security",
-                        reason=sel_out.reason,
-                        action_summary=f"select_option({act.target!r} -> {act.option!r})",
-                        foreground_app=uia.foreground.process_name if (uia and uia.foreground) else "",
-                    )
-                    confirmation_required = True
-                    confirmation_status = str(
-                        s_meta.get("confirmation_status") or "confirmation_required_not_prompted"
-                    )
-                    confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
-                    confirmation_countdown_ms = sel_out.countdown_ms
-                    step_rec_sel["confirmation_required"] = True
-                    step_rec_sel["confirmation_status"] = confirmation_status
-                    step_rec_sel["confirmation_id"] = confirmation_id
-                    step_rec_sel["countdown_ms"] = confirmation_countdown_ms
-                results.append(step_rec_sel)
-                if not sel_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = (
-                        "gatekeeper"
-                        if sel_out.status in ("denied", "confirmation_required")
-                        else "select_option"
-                    )
-                    failed_tier = sel_out.tier or AuthTier.TIER_0_DEFAULT_OPEN.value
-                    failed_rule_id = sel_out.rule_id
-                    top_status = sel_out.status
-                    top_error_code = sel_out.error_code
-                    top_reason = sel_out.reason
-                    if sel_out.blocked_by_emergency_stop or sel_out.status in ("denied", "confirmation_required"):
-                        blocked_count += 1
-                    break
-                executed_count += 1
-                continue
-
-            if isinstance(act, ReadTextSpec):
-                dispatched_count += 1
-
-                def _read_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                rd_out = await execute_read_text(
-                    act,
-                    ipc=ipc,
-                    gatekeeper=self.gatekeeper,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_read_ocr,
-                )
-                if rd_out.last_uia is not None:
-                    uia = rd_out.last_uia
-                step_rec_r: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": rd_out.ok,
-                    "executed": rd_out.ok,
-                    "dry_run": not is_live,
-                    "blocked_by_emergency_stop": rd_out.blocked_by_emergency_stop,
-                    "tier": AuthTier.TIER_3_NEVER_TOUCH.value
-                    if rd_out.denied_by_tier3
-                    else AuthTier.TIER_0_DEFAULT_OPEN.value,
-                    "rule_id": rd_out.rule_id,
-                    "message": rd_out.reason,
-                    "read_result": rd_out.to_public_dict(),
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": "read_text_readonly_capture",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_r)
-                if not rd_out.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    top_reason = rd_out.reason
-                    if rd_out.blocked_by_emergency_stop:
-                        blocked_count += 1
-                        failed_phase = "read_text"
-                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                        top_status = "blocked_by_emergency_stop"
-                        top_error_code = "emergency_stop_active"
-                    elif rd_out.denied_by_tier3:
-                        blocked_count += 1
-                        failed_phase = "gatekeeper"
-                        failed_tier = AuthTier.TIER_3_NEVER_TOUCH.value
-                        failed_rule_id = rd_out.rule_id
-                        top_status = "denied"
-                        top_error_code = rd_out.rule_id or "tier3_redacted"
-                    else:
-                        failed_phase = "read_text"
-                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                        top_status = "read_text_no_match"
-                        top_error_code = "read_text_no_match"
-                    break
-                executed_count += 1
-                continue
-
-            if isinstance(act, TypeIntoSpec):
-                def _type_into_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                ground_t = await resolve_type_into_target(
-                    act,
-                    ipc=ipc,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_type_into_ocr,
-                )
-                if ground_t.last_uia is not None:
-                    uia = ground_t.last_uia
-                if not ground_t.matched:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "text_grounding"
-                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                    top_reason = ground_t.reason
-                    if ground_t.blocked_by_emergency_stop:
-                        blocked_count += 1
-                        top_status = "blocked_by_emergency_stop"
-                        top_error_code = "emergency_stop_active"
-                    else:
-                        top_status = "target_text_not_found"
-                        top_error_code = "type_into_target_not_found"
-                    results.append(
-                        {
-                            "step": idx + 1,
-                            "action": raw,
-                            "ok": False,
-                            "executed": False,
-                            "blocked_by_emergency_stop": ground_t.blocked_by_emergency_stop,
-                            "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
-                            "message": ground_t.reason,
-                            "grounding": {
-                                "matched": False,
-                                "elapsed_ms": ground_t.elapsed_ms,
-                                "polls": ground_t.polls,
-                                "match_count": ground_t.match_count,
-                            },
-                            "verification": {
-                                "applicable": False,
-                                "ok": None,
-                                "status": "skipped",
-                                "skip_reason": top_error_code,
-                                "deviation_kind": "",
-                                "metrics": {},
-                            },
-                        }
-                    )
-                    break
-
-                click_sub = ClickAction(
-                    x=ground_t.center_norm[0],
-                    y=ground_t.center_norm[1],
-                    button="left",
-                    clicks=1,
-                )
-                type_sub = TypeTextAction(text=act.text)
-                eff_target_t = " ".join(
-                    part for part in (target_text, act.target, ground_t.label_text, ground_t.name) if part
-                )
-                fg_now = uia.foreground if uia is not None else None
-                els_now = uia.elements if uia is not None else []
-
-                # Audit BOTH focus click and text payload through 4-tier Gatekeeper BEFORE any OS event!
-                dec_click = self.gatekeeper.evaluate(
-                    action=click_sub,
-                    foreground=fg_now,
-                    target_text=eff_target_t,
-                    session_id=session_id,
-                    screen_uia=els_now,
-                )
-                dec_type = (
-                    self.gatekeeper.evaluate(
-                        action=type_sub,
+                    # Audit BOTH focus click and text payload through 4-tier Gatekeeper BEFORE any OS event!
+                    dec_click = self.gatekeeper.evaluate(
+                        action=click_sub,
                         foreground=fg_now,
                         target_text=eff_target_t,
                         session_id=session_id,
                         screen_uia=els_now,
                     )
-                    if dec_click.verdict == GateVerdict.ALLOW
-                    else dec_click
-                )
-                decision_t = dec_click if dec_click.verdict != GateVerdict.ALLOW else dec_type
-                if decision_t.verdict == GateVerdict.REQUIRE_CONFIRMATION:
-                    approved_d, d_meta = await self._maybe_confirm_danger_action(
-                        danger_category=decision_t.danger_category,
-                        reason=decision_t.reason,
-                        action_summary=f"type_into({act.target!r}, {act.text[:60]!r})",
-                        foreground_app=fg_now.process_name if fg_now else "",
-                    )
-                    if approved_d:
-                        decision_t = type(decision_t)(
-                            verdict=GateVerdict.ALLOW,
-                            reason=f"Danger action approved by local user ({d_meta.get('danger_category', '')})",
-                            rule_id=decision_t.rule_id,
-                            tier=decision_t.tier,
-                            danger_category=decision_t.danger_category,
+                    dec_type = (
+                        self.gatekeeper.evaluate(
+                            action=type_sub,
+                            foreground=fg_now,
+                            target_text=eff_target_t,
+                            session_id=session_id,
+                            screen_uia=els_now,
                         )
-                if decision_t.verdict != GateVerdict.ALLOW:
-                    all_ok = False
-                    blocked_count += 1
-                    failed_step = idx + 1
-                    failed_phase = "gatekeeper"
-                    failed_tier = decision_t.tier.value
-                    failed_rule_id = decision_t.rule_id
-                    top_reason = decision_t.reason
-                    step_entry_t: dict[str, Any] = {
+                        if dec_click.verdict == GateVerdict.ALLOW
+                        else dec_click
+                    )
+                    decision_t = dec_click if dec_click.verdict != GateVerdict.ALLOW else dec_type
+                    if decision_t.verdict == GateVerdict.REQUIRE_CONFIRMATION:
+                        approved_d, d_meta = await self._maybe_confirm_danger_action(
+                            danger_category=decision_t.danger_category,
+                            reason=decision_t.reason,
+                            action_summary=f"type_into({act.target!r}, {act.text[:60]!r})",
+                            foreground_app=fg_now.process_name if fg_now else "",
+                        )
+                        if approved_d:
+                            decision_t = type(decision_t)(
+                                verdict=GateVerdict.ALLOW,
+                                reason=f"Danger action approved by local user ({d_meta.get('danger_category', '')})",
+                                rule_id=decision_t.rule_id,
+                                tier=decision_t.tier,
+                                danger_category=decision_t.danger_category,
+                            )
+                    if decision_t.verdict != GateVerdict.ALLOW:
+                        all_ok = False
+                        blocked_count += 1
+                        failed_step = idx + 1
+                        failed_phase = "gatekeeper"
+                        failed_tier = decision_t.tier.value
+                        failed_rule_id = decision_t.rule_id
+                        top_reason = decision_t.reason
+                        step_entry_t: dict[str, Any] = {
+                            "step": idx + 1,
+                            "action": raw,
+                            "ok": False,
+                            "executed": False,
+                            "verdict": decision_t.verdict.value,
+                            "tier": decision_t.tier.value,
+                            "rule_id": decision_t.rule_id,
+                            "danger_category": decision_t.danger_category,
+                            "message": decision_t.reason,
+                            "verification": {
+                                "applicable": False,
+                                "ok": None,
+                                "status": "skipped",
+                                "skip_reason": f"gatekeeper_{decision_t.verdict.value}",
+                                "deviation_kind": "",
+                                "metrics": {},
+                            },
+                        }
+                        if decision_t.verdict == GateVerdict.REQUIRE_CONFIRMATION:
+                            top_status = "confirmation_required"
+                            top_error_code = "tier2_confirmation_required"
+                            confirmation_required = True
+                            confirmation_status = "confirmation_required_not_prompted"
+                            confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
+                            confirmation_countdown_ms = decision_t.countdown_ms
+                            step_entry_t["confirmation_required"] = True
+                            step_entry_t["confirmation_status"] = confirmation_status
+                            step_entry_t["confirmation_id"] = confirmation_id
+                            step_entry_t["countdown_ms"] = confirmation_countdown_ms
+                        else:
+                            top_status = "denied"
+                            top_error_code = decision_t.rule_id or "gatekeeper_denied"
+                        results.append(step_entry_t)
+                        break
+
+                    dispatched_count += 1
+                    exec_sub = await ipc.execute_action(click_sub)
+                    if exec_sub.ok and not exec_sub.blocked_by_emergency_stop and act.clear_first and is_live:
+                        await asyncio.sleep(0.04)
+                        if self._current_emergency_stop() or ipc.emergency_stop:
+                            exec_sub = type(exec_sub)(
+                                ok=False,
+                                dry_run=not is_live,
+                                blocked_by_emergency_stop=True,
+                                message="Aborted type_into before clear: EMERGENCY_STOP active",
+                            )
+                        else:
+                            exec_sub = await ipc.execute_action(HotkeyAction(keys=["ctrl", "a"]))
+                            if exec_sub.ok and not exec_sub.blocked_by_emergency_stop:
+                                exec_sub = await ipc.execute_action(HotkeyAction(keys=["backspace"]))
+                    if exec_sub.ok and not exec_sub.blocked_by_emergency_stop and act.text:
+                        if is_live:
+                            await asyncio.sleep(0.03)
+                        exec_sub = await ipc.execute_action(type_sub)
+                    if exec_sub.ok and not exec_sub.blocked_by_emergency_stop and act.submit:
+                        if is_live:
+                            await asyncio.sleep(0.02)
+                        if self._current_emergency_stop() or ipc.emergency_stop:
+                            exec_sub = type(exec_sub)(
+                                ok=False,
+                                dry_run=not is_live,
+                                blocked_by_emergency_stop=True,
+                                message="Aborted type_into before submit: EMERGENCY_STOP active",
+                            )
+                        else:
+                            exec_sub = await ipc.execute_action(HotkeyAction(keys=["enter"]))
+
+                    actually_exec_t = bool(exec_sub.ok and not exec_sub.blocked_by_emergency_stop)
+                    if actually_exec_t:
+                        executed_count += 1
+                        if is_live and act.text:
+                            self._record_reversible_action(
+                                kind="type_into",
+                                foreground=fg_now,
+                                detail=f"{act.target}: {act.text[:60]}",
+                            )
+                    elif exec_sub.blocked_by_emergency_stop:
+                        blocked_count += 1
+
+                    step_rec_t: dict[str, Any] = {
                         "step": idx + 1,
                         "action": raw,
-                        "ok": False,
-                        "executed": False,
-                        "verdict": decision_t.verdict.value,
+                        "ok": exec_sub.ok,
+                        "executed": actually_exec_t,
+                        "dry_run": exec_sub.dry_run,
+                        "blocked_by_emergency_stop": exec_sub.blocked_by_emergency_stop,
                         "tier": decision_t.tier.value,
-                        "rule_id": decision_t.rule_id,
-                        "danger_category": decision_t.danger_category,
-                        "message": decision_t.reason,
+                        "message": exec_sub.message,
+                        "resolved_target": {
+                            "source": ground_t.source,
+                            "strategy": ground_t.strategy,
+                            "name": ground_t.name,
+                            "label_text": ground_t.label_text,
+                            "control_type": ground_t.control_type,
+                            "bbox_norm": list(ground_t.bbox_norm),
+                            "center_norm": list(ground_t.center_norm),
+                            "grounding_ms": ground_t.elapsed_ms,
+                            "polls": ground_t.polls,
+                            "clear_first": act.clear_first,
+                            "submit": act.submit,
+                        },
                         "verification": {
                             "applicable": False,
                             "ok": None,
                             "status": "skipped",
-                            "skip_reason": f"gatekeeper_{decision_t.verdict.value}",
+                            "skip_reason": "type_into_input_completed" if exec_sub.ok else "execution_failed",
                             "deviation_kind": "",
                             "metrics": {},
                         },
                     }
-                    if decision_t.verdict == GateVerdict.REQUIRE_CONFIRMATION:
-                        top_status = "confirmation_required"
-                        top_error_code = "tier2_confirmation_required"
-                        confirmation_required = True
-                        confirmation_status = "confirmation_required_not_prompted"
-                        confirmation_id = f"cfm-{uuid.uuid4().hex[:10]}"
-                        confirmation_countdown_ms = decision_t.countdown_ms
-                        step_entry_t["confirmation_required"] = True
-                        step_entry_t["confirmation_status"] = confirmation_status
-                        step_entry_t["confirmation_id"] = confirmation_id
-                        step_entry_t["countdown_ms"] = confirmation_countdown_ms
-                    else:
-                        top_status = "denied"
-                        top_error_code = decision_t.rule_id or "gatekeeper_denied"
-                    results.append(step_entry_t)
-                    break
+                    results.append(step_rec_t)
+                    if not exec_sub.ok:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "execution"
+                        failed_tier = decision_t.tier.value
+                        top_reason = exec_sub.message
+                        if exec_sub.blocked_by_emergency_stop:
+                            top_status = "blocked_by_emergency_stop"
+                            top_error_code = "emergency_stop_active"
+                        else:
+                            top_status = "execution_failed"
+                            top_error_code = "core_execution_failed"
+                        break
+                    next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
+                    if next_act is not None and not isinstance(
+                        next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
+                    ):
+                        uia = await ipc.request_uia(max_elements=60)
+                    continue
 
-                dispatched_count += 1
-                exec_sub = await ipc.execute_action(click_sub)
-                if exec_sub.ok and not exec_sub.blocked_by_emergency_stop and act.clear_first and is_live:
-                    await asyncio.sleep(0.04)
-                    if self._current_emergency_stop() or ipc.emergency_stop:
-                        exec_sub = type(exec_sub)(
-                            ok=False,
-                            dry_run=not is_live,
-                            blocked_by_emergency_stop=True,
-                            message="Aborted type_into before clear: EMERGENCY_STOP active",
-                        )
-                    else:
-                        exec_sub = await ipc.execute_action(HotkeyAction(keys=["ctrl", "a"]))
-                        if exec_sub.ok and not exec_sub.blocked_by_emergency_stop:
-                            exec_sub = await ipc.execute_action(HotkeyAction(keys=["backspace"]))
-                if exec_sub.ok and not exec_sub.blocked_by_emergency_stop and act.text:
-                    if is_live:
-                        await asyncio.sleep(0.03)
-                    exec_sub = await ipc.execute_action(type_sub)
-                if exec_sub.ok and not exec_sub.blocked_by_emergency_stop and act.submit:
-                    if is_live:
-                        await asyncio.sleep(0.02)
-                    if self._current_emergency_stop() or ipc.emergency_stop:
-                        exec_sub = type(exec_sub)(
-                            ok=False,
-                            dry_run=not is_live,
-                            blocked_by_emergency_stop=True,
-                            message="Aborted type_into before submit: EMERGENCY_STOP active",
-                        )
-                    else:
-                        exec_sub = await ipc.execute_action(HotkeyAction(keys=["enter"]))
-
-                actually_exec_t = bool(exec_sub.ok and not exec_sub.blocked_by_emergency_stop)
-                if actually_exec_t:
-                    executed_count += 1
-                    if is_live and act.text:
-                        self._record_reversible_action(
-                            kind="type_into",
-                            foreground=fg_now,
-                            detail=f"{act.target}: {act.text[:60]}",
-                        )
-                elif exec_sub.blocked_by_emergency_stop:
-                    blocked_count += 1
-
-                step_rec_t: dict[str, Any] = {
-                    "step": idx + 1,
-                    "action": raw,
-                    "ok": exec_sub.ok,
-                    "executed": actually_exec_t,
-                    "dry_run": exec_sub.dry_run,
-                    "blocked_by_emergency_stop": exec_sub.blocked_by_emergency_stop,
-                    "tier": decision_t.tier.value,
-                    "message": exec_sub.message,
-                    "resolved_target": {
-                        "source": ground_t.source,
-                        "strategy": ground_t.strategy,
-                        "name": ground_t.name,
-                        "label_text": ground_t.label_text,
-                        "control_type": ground_t.control_type,
-                        "bbox_norm": list(ground_t.bbox_norm),
-                        "center_norm": list(ground_t.center_norm),
-                        "grounding_ms": ground_t.elapsed_ms,
-                        "polls": ground_t.polls,
-                        "clear_first": act.clear_first,
-                        "submit": act.submit,
-                    },
-                    "verification": {
-                        "applicable": False,
-                        "ok": None,
-                        "status": "skipped",
-                        "skip_reason": "type_into_input_completed" if exec_sub.ok else "execution_failed",
-                        "deviation_kind": "",
-                        "metrics": {},
-                    },
-                }
-                results.append(step_rec_t)
-                if not exec_sub.ok:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "execution"
-                    failed_tier = decision_t.tier.value
-                    top_reason = exec_sub.message
-                    if exec_sub.blocked_by_emergency_stop:
-                        top_status = "blocked_by_emergency_stop"
-                        top_error_code = "emergency_stop_active"
-                    else:
-                        top_status = "execution_failed"
-                        top_error_code = "core_execution_failed"
-                    break
-                next_act = parsed_actions[idx + 1] if idx + 1 < len(parsed_actions) else None
-                if next_act is not None and not isinstance(
-                    next_act, (FocusWindowSpec, ClickTextSpec, TypeIntoSpec)
-                ):
-                    uia = await ipc.request_uia(max_elements=60)
-                continue
-
-            resolved_text_meta: dict[str, Any] | None = None
-            hover_dwell_ms = 0
-            if isinstance(act, HoverTextSpec):
-                def _hover_text_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                ground_h = await resolve_hover_text_target(
-                    act,
-                    ipc=ipc,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_hover_text_ocr,
-                )
-                if ground_h.last_uia is not None:
-                    uia = ground_h.last_uia
-                if not ground_h.matched:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "text_grounding"
-                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                    top_reason = ground_h.reason
-                    if ground_h.blocked_by_emergency_stop:
-                        blocked_count += 1
-                        top_status = "blocked_by_emergency_stop"
-                        top_error_code = "emergency_stop_active"
-                    else:
-                        top_status = "target_text_not_found"
-                        top_error_code = "hover_text_not_found"
-                    results.append(
-                        {
-                            "step": idx + 1,
-                            "action": raw,
-                            "ok": False,
-                            "executed": False,
-                            "blocked_by_emergency_stop": ground_h.blocked_by_emergency_stop,
-                            "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
-                            "message": ground_h.reason,
-                            "grounding": {
-                                "matched": False,
-                                "elapsed_ms": ground_h.elapsed_ms,
-                                "polls": ground_h.polls,
-                                "match_count": ground_h.match_count,
-                            },
-                            "verification": {
-                                "applicable": False,
-                                "ok": None,
-                                "status": "skipped",
-                                "skip_reason": top_error_code,
-                                "deviation_kind": "",
-                                "metrics": {},
-                            },
-                        }
+                if _act_type is HoverTextSpec:
+                    ground_h = await resolve_hover_text_target(
+                        act,
+                        ipc=ipc,
+                        is_emergency_stopped=_is_estop_cb,
+                        ocr_fn=_ctrl_ocr_cb,
                     )
-                    break
+                    if ground_h.last_uia is not None:
+                        uia = ground_h.last_uia
+                    if not ground_h.matched:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "text_grounding"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_reason = ground_h.reason
+                        if ground_h.blocked_by_emergency_stop:
+                            blocked_count += 1
+                            top_status = "blocked_by_emergency_stop"
+                            top_error_code = "emergency_stop_active"
+                        else:
+                            top_status = "target_text_not_found"
+                            top_error_code = "hover_text_not_found"
+                        results.append(
+                            {
+                                "step": idx + 1,
+                                "action": raw,
+                                "ok": False,
+                                "executed": False,
+                                "blocked_by_emergency_stop": ground_h.blocked_by_emergency_stop,
+                                "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                                "message": ground_h.reason,
+                                "grounding": {
+                                    "matched": False,
+                                    "elapsed_ms": ground_h.elapsed_ms,
+                                    "polls": ground_h.polls,
+                                    "match_count": ground_h.match_count,
+                                },
+                                "verification": {
+                                    "applicable": False,
+                                    "ok": None,
+                                    "status": "skipped",
+                                    "skip_reason": top_error_code,
+                                    "deviation_kind": "",
+                                    "metrics": {},
+                                },
+                            }
+                        )
+                        break
 
-                resolved_text_meta = {
-                    "source": ground_h.source,
-                    "name": ground_h.name,
-                    "control_type": ground_h.control_type,
-                    "bbox_norm": list(ground_h.bbox_norm),
-                    "center_norm": list(ground_h.center_norm),
-                    "grounding_ms": ground_h.elapsed_ms,
-                    "polls": ground_h.polls,
-                }
-                hover_dwell_ms = int(act.dwell_ms)
-                act = MoveAction(
-                    x=ground_h.center_norm[0],
-                    y=ground_h.center_norm[1],
-                )
-
-            if isinstance(act, DragTextSpec):
-                def _drag_text_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                ground_d = await resolve_drag_text_targets(
-                    act,
-                    ipc=ipc,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_drag_text_ocr,
-                )
-                if ground_d.last_uia is not None:
-                    uia = ground_d.last_uia
-                if not ground_d.matched:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "text_grounding"
-                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                    top_reason = ground_d.reason
-                    if ground_d.blocked_by_emergency_stop:
-                        blocked_count += 1
-                        top_status = "blocked_by_emergency_stop"
-                        top_error_code = "emergency_stop_active"
-                    else:
-                        top_status = "target_text_not_found"
-                        top_error_code = "drag_text_not_found"
-                    results.append(
-                        {
-                            "step": idx + 1,
-                            "action": raw,
-                            "ok": False,
-                            "executed": False,
-                            "blocked_by_emergency_stop": ground_d.blocked_by_emergency_stop,
-                            "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
-                            "message": ground_d.reason,
-                            "grounding": {
-                                "matched": False,
-                                "elapsed_ms": ground_d.elapsed_ms,
-                            },
-                            "verification": {
-                                "applicable": False,
-                                "ok": None,
-                                "status": "skipped",
-                                "skip_reason": top_error_code,
-                                "deviation_kind": "",
-                                "metrics": {},
-                            },
-                        }
+                    resolved_text_meta = {
+                        "source": ground_h.source,
+                        "name": ground_h.name,
+                        "control_type": ground_h.control_type,
+                        "bbox_norm": list(ground_h.bbox_norm),
+                        "center_norm": list(ground_h.center_norm),
+                        "grounding_ms": ground_h.elapsed_ms,
+                        "polls": ground_h.polls,
+                    }
+                    hover_dwell_ms = int(act.dwell_ms)
+                    act = MoveAction(
+                        x=ground_h.center_norm[0],
+                        y=ground_h.center_norm[1],
                     )
-                    break
 
-                resolved_text_meta = {
-                    "source": ground_d.from_source,
-                    "name": f"{ground_d.from_name} -> {ground_d.to_name}",
-                    "from_source": ground_d.from_source,
-                    "from_name": ground_d.from_name,
-                    "from_norm": list(ground_d.from_norm),
-                    "to_source": ground_d.to_source,
-                    "to_name": ground_d.to_name,
-                    "to_norm": list(ground_d.to_norm),
-                    "grounding_ms": ground_d.elapsed_ms,
-                }
-                act = DragAction(
-                    from_x=ground_d.from_norm[0],
-                    from_y=ground_d.from_norm[1],
-                    to_x=ground_d.to_norm[0],
-                    to_y=ground_d.to_norm[1],
-                    button=act.button,  # type: ignore[arg-type]
-                    duration_ms=act.duration_ms,
-                )
-
-            if isinstance(act, ClickTextSpec):
-                def _click_text_ocr(b64: str, fg_h: int, mon_i: Any) -> Any:
-                    if hasattr(self._win_ocr, "recognize_window_or_frame"):
-                        return self._win_ocr.recognize_window_or_frame(b64, hwnd=fg_h, monitor=mon_i)
-                    return self._win_ocr.recognize_base64(b64)
-
-                ground = await resolve_click_text_target(
-                    act,
-                    ipc=ipc,
-                    is_emergency_stopped=lambda: bool(
-                        self._current_emergency_stop() or ipc.emergency_stop
-                    ),
-                    ocr_fn=_click_text_ocr,
-                )
-                if ground.last_uia is not None:
-                    uia = ground.last_uia
-                if not ground.matched:
-                    all_ok = False
-                    failed_step = idx + 1
-                    failed_phase = "text_grounding"
-                    failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
-                    top_reason = ground.reason
-                    if ground.blocked_by_emergency_stop:
-                        blocked_count += 1
-                        top_status = "blocked_by_emergency_stop"
-                        top_error_code = "emergency_stop_active"
-                    else:
-                        top_status = "target_text_not_found"
-                        top_error_code = "click_text_not_found"
-                    results.append(
-                        {
-                            "step": idx + 1,
-                            "action": raw,
-                            "ok": False,
-                            "executed": False,
-                            "blocked_by_emergency_stop": ground.blocked_by_emergency_stop,
-                            "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
-                            "message": ground.reason,
-                            "grounding": {
-                                "matched": False,
-                                "elapsed_ms": ground.elapsed_ms,
-                                "polls": ground.polls,
-                                "match_count": ground.match_count,
-                            },
-                            "verification": {
-                                "applicable": False,
-                                "ok": None,
-                                "status": "skipped",
-                                "skip_reason": top_error_code,
-                                "deviation_kind": "",
-                                "metrics": {},
-                            },
-                        }
+                elif _act_type is DragTextSpec:
+                    ground_d = await resolve_drag_text_targets(
+                        act,
+                        ipc=ipc,
+                        is_emergency_stopped=_is_estop_cb,
+                        ocr_fn=_ctrl_ocr_cb,
                     )
-                    break
+                    if ground_d.last_uia is not None:
+                        uia = ground_d.last_uia
+                    if not ground_d.matched:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "text_grounding"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_reason = ground_d.reason
+                        if ground_d.blocked_by_emergency_stop:
+                            blocked_count += 1
+                            top_status = "blocked_by_emergency_stop"
+                            top_error_code = "emergency_stop_active"
+                        else:
+                            top_status = "target_text_not_found"
+                            top_error_code = "drag_text_not_found"
+                        results.append(
+                            {
+                                "step": idx + 1,
+                                "action": raw,
+                                "ok": False,
+                                "executed": False,
+                                "blocked_by_emergency_stop": ground_d.blocked_by_emergency_stop,
+                                "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                                "message": ground_d.reason,
+                                "grounding": {
+                                    "matched": False,
+                                    "elapsed_ms": ground_d.elapsed_ms,
+                                },
+                                "verification": {
+                                    "applicable": False,
+                                    "ok": None,
+                                    "status": "skipped",
+                                    "skip_reason": top_error_code,
+                                    "deviation_kind": "",
+                                    "metrics": {},
+                                },
+                            }
+                        )
+                        break
 
-                # Grounded! Convert to concrete ClickAction and route through full Gatekeeper + Verifier!
-                resolved_text_meta = {
-                    "source": ground.source,
-                    "name": ground.name,
-                    "control_type": ground.control_type,
-                    "bbox_norm": list(ground.bbox_norm),
-                    "center_norm": list(ground.center_norm),
-                    "grounding_ms": ground.elapsed_ms,
-                    "polls": ground.polls,
-                }
-                act = ClickAction(
-                    x=ground.center_norm[0],
-                    y=ground.center_norm[1],
-                    button=act.button,  # type: ignore[arg-type]
-                    clicks=act.clicks,
-                )
+                    resolved_text_meta = {
+                        "source": ground_d.from_source,
+                        "name": f"{ground_d.from_name} -> {ground_d.to_name}",
+                        "from_source": ground_d.from_source,
+                        "from_name": ground_d.from_name,
+                        "from_norm": list(ground_d.from_norm),
+                        "to_source": ground_d.to_source,
+                        "to_name": ground_d.to_name,
+                        "to_norm": list(ground_d.to_norm),
+                        "grounding_ms": ground_d.elapsed_ms,
+                    }
+                    act = DragAction(
+                        from_x=ground_d.from_norm[0],
+                        from_y=ground_d.from_norm[1],
+                        to_x=ground_d.to_norm[0],
+                        to_y=ground_d.to_norm[1],
+                        button=act.button,  # type: ignore[arg-type]
+                        duration_ms=act.duration_ms,
+                    )
+
+                elif _act_type is ClickTextSpec:
+                    ground = await resolve_click_text_target(
+                        act,
+                        ipc=ipc,
+                        is_emergency_stopped=_is_estop_cb,
+                        ocr_fn=_ctrl_ocr_cb,
+                    )
+                    if ground.last_uia is not None:
+                        uia = ground.last_uia
+                    if not ground.matched:
+                        all_ok = False
+                        failed_step = idx + 1
+                        failed_phase = "text_grounding"
+                        failed_tier = AuthTier.TIER_0_DEFAULT_OPEN.value
+                        top_reason = ground.reason
+                        if ground.blocked_by_emergency_stop:
+                            blocked_count += 1
+                            top_status = "blocked_by_emergency_stop"
+                            top_error_code = "emergency_stop_active"
+                        else:
+                            top_status = "target_text_not_found"
+                            top_error_code = "click_text_not_found"
+                        results.append(
+                            {
+                                "step": idx + 1,
+                                "action": raw,
+                                "ok": False,
+                                "executed": False,
+                                "blocked_by_emergency_stop": ground.blocked_by_emergency_stop,
+                                "tier": AuthTier.TIER_0_DEFAULT_OPEN.value,
+                                "message": ground.reason,
+                                "grounding": {
+                                    "matched": False,
+                                    "elapsed_ms": ground.elapsed_ms,
+                                    "polls": ground.polls,
+                                    "match_count": ground.match_count,
+                                },
+                                "verification": {
+                                    "applicable": False,
+                                    "ok": None,
+                                    "status": "skipped",
+                                    "skip_reason": top_error_code,
+                                    "deviation_kind": "",
+                                    "metrics": {},
+                                },
+                            }
+                        )
+                        break
+
+                    # Grounded! Convert to concrete ClickAction and route through full Gatekeeper + Verifier!
+                    resolved_text_meta = {
+                        "source": ground.source,
+                        "name": ground.name,
+                        "control_type": ground.control_type,
+                        "bbox_norm": list(ground.bbox_norm),
+                        "center_norm": list(ground.center_norm),
+                        "grounding_ms": ground.elapsed_ms,
+                        "polls": ground.polls,
+                    }
+                    act = ClickAction(
+                        x=ground.center_norm[0],
+                        y=ground.center_norm[1],
+                        button=act.button,  # type: ignore[arg-type]
+                        clicks=act.clicks,
+                    )
 
             if uia is None:
                 uia = await ipc.request_uia(max_elements=60)
@@ -6631,8 +6593,8 @@ def create_mcp_server(runtime: VeriPanePluginRuntime):
             list[dict[str, Any]],
             Field(
                 description=(
-                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/read_windows_filesystem_and_codepage_posture/read_windows_graphics_capture_and_dwm_composition/read_windows_tls_and_proxy_posture/read_windows_device_encryption_and_tpm_posture/read_windows_event_log_and_reliability_posture/read_windows_speech_and_dictation_posture/read_windows_network_firewall_and_dns_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
-                    "Supports 90 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `read_windows_filesystem_and_codepage_posture`, `read_windows_graphics_capture_and_dwm_composition`, `read_windows_tls_and_proxy_posture`, `read_windows_device_encryption_and_tpm_posture`, `read_windows_event_log_and_reliability_posture`, `read_windows_speech_and_dictation_posture`, `read_windows_network_firewall_and_dns_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
+                    "Non-empty list of normalized [0,1000] actions (launch_app/focus_window/window_arrange/close_window/clipboard_ops/file_dialog/read_table/context_menu/set_slider/select_tab/expand_tree/invoke_menu_bar/read_control_state/read_focused_control/read_text_selection/read_control_tree/read_active_dialog/read_caret_position/read_status_bar/read_pixel_color/read_progress_bar/read_tooltip/read_scroll_position/read_cursor_state/read_keyboard_state/read_system_metrics/read_active_menu/read_window_state/read_clipboard_meta/read_audio_state/read_tray_icons/read_network_state/read_process_list/read_disk_space/read_display_theme/read_system_locale/read_input_devices/read_screen_orientation/read_window_zorder/read_power_profile/read_virtual_desktop/read_notification_dnd/read_printer_status/read_accessibility_settings/read_display_hdr_and_nightlight/read_windows_services/read_os_and_hardware_profile/read_default_apps/read_media_and_camera_privacy/read_sleep_and_display_timeouts/read_gpu_and_graphics_adapters/read_security_and_defender_posture/read_windows_session_info/read_wireless_and_bluetooth_radios/read_font_and_cleartype_settings/read_taskbar_and_shell_settings/read_cpu_and_memory_load/read_startup_and_boot_performance/read_usb_and_storage_topology/read_display_dpi_and_scaling_profile/read_scheduled_maintenance_and_update_state/read_virtualization_and_sandbox_posture/read_display_color_and_icm_profile/read_windows_time_sync_and_clock_health/read_windows_clipboard_and_shell_history_policy/read_windows_filesystem_and_codepage_posture/read_windows_graphics_capture_and_dwm_composition/read_windows_tls_and_proxy_posture/read_windows_device_encryption_and_tpm_posture/read_windows_event_log_and_reliability_posture/read_windows_speech_and_dictation_posture/read_windows_network_firewall_and_dns_posture/read_windows_certificate_store_and_trust_posture/fill_form/read_window_list/read_monitors/invoke_control/focus_control/set_value/scroll_control/select_list_item/scroll_until/click_text/hover_text/drag_text/set_toggle/select_option/type_into/wait_until/assert_screen/read_text/click/drag/type_text/hotkey/scroll/wait). "
+                    "Supports 91 zero-coordinate semantic primitives (`launch_app`, `focus_window`, `window_arrange`, `close_window`, `clipboard_ops`, `file_dialog`, `read_table`, `context_menu`, `set_slider`, `select_tab`, `expand_tree`, `invoke_menu_bar`, `read_control_state`, `read_focused_control`, `read_text_selection`, `read_control_tree`, `read_active_dialog`, `read_caret_position`, `read_status_bar`, `read_pixel_color`, `read_progress_bar`, `read_tooltip`, `read_scroll_position`, `read_cursor_state`, `read_keyboard_state`, `read_system_metrics`, `read_active_menu`, `read_window_state`, `read_clipboard_meta`, `read_audio_state`, `read_tray_icons`, `read_network_state`, `read_process_list`, `read_disk_space`, `read_display_theme`, `read_system_locale`, `read_input_devices`, `read_screen_orientation`, `read_window_zorder`, `read_power_profile`, `read_virtual_desktop`, `read_notification_dnd`, `read_printer_status`, `read_accessibility_settings`, `read_display_hdr_and_nightlight`, `read_windows_services`, `read_os_and_hardware_profile`, `read_default_apps`, `read_media_and_camera_privacy`, `read_sleep_and_display_timeouts`, `read_gpu_and_graphics_adapters`, `read_security_and_defender_posture`, `read_windows_session_info`, `read_wireless_and_bluetooth_radios`, `read_font_and_cleartype_settings`, `read_taskbar_and_shell_settings`, `read_cpu_and_memory_load`, `read_startup_and_boot_performance`, `read_usb_and_storage_topology`, `read_display_dpi_and_scaling_profile`, `read_scheduled_maintenance_and_update_state`, `read_virtualization_and_sandbox_posture`, `read_display_color_and_icm_profile`, `read_windows_time_sync_and_clock_health`, `read_windows_clipboard_and_shell_history_policy`, `read_windows_filesystem_and_codepage_posture`, `read_windows_graphics_capture_and_dwm_composition`, `read_windows_tls_and_proxy_posture`, `read_windows_device_encryption_and_tpm_posture`, `read_windows_event_log_and_reliability_posture`, `read_windows_speech_and_dictation_posture`, `read_windows_network_firewall_and_dns_posture`, `read_windows_certificate_store_and_trust_posture`, `fill_form`, `read_window_list`, `read_monitors`, `invoke_control`, `focus_control`, `set_value`, `scroll_control`, `select_list_item`, `scroll_until`, `click_text`, `hover_text`, `drag_text`, `set_toggle`, `select_option`, `type_into`, `wait_until`, `assert_screen`, `read_text` via hybrid COM UIA + Windows OCR) "
                     "plus SoM `element_id` clicks. Entire batch is pre-validated before step 1 executes."
                 ),
                 json_schema_extra={

@@ -24,7 +24,7 @@ from veripane_brain.config import SafetyConfig
 from veripane_brain.context_menu import parse_context_menu_spec
 from veripane_brain.file_dialog import is_sensitive_file_path, parse_file_dialog_spec
 from veripane_brain.gatekeeper import GateVerdict, PreActionGatekeeper
-from veripane_brain.protocol import ACTION_ADAPTER, ClickAction, ForegroundWindowInfo
+from veripane_brain.protocol import ACTION_ADAPTER, ACTION_VALIDATOR, ClickAction, ForegroundWindowInfo
 from veripane_brain.slider_control import parse_set_slider_spec
 from veripane_brain.tab_control import parse_select_tab_spec
 from veripane_brain.table_reader import parse_read_table_spec
@@ -96,6 +96,7 @@ from veripane_brain.control_state import (
     parse_read_windows_event_log_and_reliability_posture_spec,
     parse_read_windows_speech_and_dictation_posture_spec,
     parse_read_windows_network_firewall_and_dns_posture_spec,
+    parse_read_windows_certificate_store_and_trust_posture_spec,
 )
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -216,6 +217,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_windows_event_log_and_reliability_posture": parse_read_windows_event_log_and_reliability_posture_spec,
     "read_windows_speech_and_dictation_posture": parse_read_windows_speech_and_dictation_posture_spec,
     "read_windows_network_firewall_and_dns_posture": parse_read_windows_network_firewall_and_dns_posture_spec,
+    "read_windows_certificate_store_and_trust_posture": parse_read_windows_certificate_store_and_trust_posture_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
@@ -235,6 +237,20 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "assert_screen": parse_assert_screen_spec,
     "read_text": parse_read_text_spec,
 }
+
+_RISK_AUDIT_KINDS: frozenset[str] = frozenset(
+    {
+        "launch_app",
+        "file_dialog",
+        "context_menu",
+        "invoke_menu_bar",
+        "fill_form",
+        "invoke_control",
+        "focus_control",
+        "set_value",
+        "hotkey",
+    }
+)
 
 
 def _find_secret_paths(obj: Any, parts: tuple[Any, ...] = ()) -> list[str]:
@@ -351,7 +367,28 @@ def _scan_and_substitute_single_pass(
                         nv: Any = _rx_sub(_rep, val) if "{{" in val else val
                     elif vt is int or vt is bool or vt is float or val is None:
                         continue
-                    elif vt is list or vt is dict or isinstance(val, (list, dict)):
+                    elif vt is list:
+                        # Fast inline path for flat list[str] fields (`keys`, `menu_path`, `args`, etc.)
+                        out_l: list[Any] | None = None
+                        for j, item in enumerate(val):
+                            it = type(item)
+                            if it is str:
+                                if len(item) >= 20 and _has_secret(item):
+                                    secret_hit = True
+                                ni: Any = _rx_sub(_rep, item) if "{{" in item else item
+                            elif it is int or it is bool or it is float or item is None:
+                                continue
+                            elif it is dict or it is list or isinstance(item, (dict, list)):
+                                ni = _walk(item)
+                            else:
+                                continue
+                            if out_l is not None:
+                                out_l[j] = ni
+                            elif ni is not item:
+                                out_l = list(val)
+                                out_l[j] = ni
+                        nv = val if out_l is None else out_l
+                    elif vt is dict or isinstance(val, (list, dict)):
                         nv = _walk(val)
                     else:
                         continue
@@ -463,7 +500,8 @@ def validate_playbook_payload(
     _eval_target = _static_eval_target
     _eval_launch = _static_eval_launch_proc
     _parsers = _SEMANTIC_PARSERS
-    _validate_low_level = ACTION_ADAPTER.validate_python
+    _validate_low_level = ACTION_VALIDATOR
+    _risk_kinds = _RISK_AUDIT_KINDS
     semantic_count = 0
     low_level_count = 0
     kind_counts: dict[str, int] = {}
@@ -473,7 +511,8 @@ def validate_playbook_payload(
         if type(act) is not dict and not isinstance(act, dict):
             errors.append({"step": step_no, "code": "invalid_action", "message": f"actions[{idx}] must be an object"})
             continue
-        kind = str(act.get("kind") or "")
+        raw_kind = act.get("kind")
+        kind = raw_kind if (type(raw_kind) is str and raw_kind) else str(raw_kind or "")
         if not kind:
             errors.append({"step": step_no, "code": "missing_kind", "message": f"actions[{idx}] is missing 'kind'"})
             continue
@@ -496,7 +535,9 @@ def validate_playbook_payload(
                 errors.append({"step": step_no, "kind": kind, "code": "schema_error", "message": str(exc)})
                 continue
 
-        # Static safety & Tier-2/3 risk audit!
+        # Static safety & Tier-2/3 risk audit (O(1) set guard skips all 8 branches for 82+ non-risk kinds)!
+        if kind not in _risk_kinds:
+            continue
         if kind == "launch_app":
             _exe, _mp, gk_proc = resolve_launch_target(parsed.app)
             dec = _eval_launch(gk_proc)
@@ -586,8 +627,15 @@ def validate_playbook_payload(
                     }
                 )
         elif kind == "hotkey":
-            ks = {k.lower() for k in parsed.keys}
-            if {"shift", "delete"}.issubset(ks) or {"shift", "del"}.issubset(ks):
+            has_shift = False
+            has_del = False
+            for _k in parsed.keys:
+                _kl = _k if _k.islower() else _k.lower()
+                if _kl == "shift":
+                    has_shift = True
+                elif _kl == "delete" or _kl == "del":
+                    has_del = True
+            if has_shift and has_del:
                 warnings.append(
                     {
                         "step": step_no,

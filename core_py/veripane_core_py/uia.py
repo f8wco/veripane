@@ -17982,6 +17982,164 @@ def read_win32_windows_network_firewall_and_dns_posture() -> dict[str, Any] | No
         return None
 
 
+_CRYPT32_DLL_LOCK = threading.Lock()
+_CRYPT32_DLL: Any = None
+_CERT_STORE_PROV_SYSTEM_W = ctypes.c_void_p(10)
+_CERT_SYSTEM_STORE_CURRENT_USER = 0x00010000
+_CERT_SYSTEM_STORE_LOCAL_MACHINE = 0x00020000
+_CERT_STORE_READONLY_FLAG = 0x00008000
+_CERT_STORE_OPEN_EXISTING_FLAG = 0x00004000
+
+
+def _get_crypt32_dll() -> Any:
+    global _CRYPT32_DLL
+    dll = _CRYPT32_DLL
+    if dll is not None:
+        return dll
+    with _CRYPT32_DLL_LOCK:
+        if _CRYPT32_DLL is None:
+            c32 = ctypes.WinDLL("crypt32", use_last_error=True)
+            c32.CertOpenStore.argtypes = [
+                ctypes.c_void_p,
+                wintypes.DWORD,
+                ctypes.c_void_p,
+                wintypes.DWORD,
+                ctypes.c_void_p,
+            ]
+            c32.CertOpenStore.restype = ctypes.c_void_p
+            c32.CertEnumCertificatesInStore.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+            c32.CertEnumCertificatesInStore.restype = ctypes.c_void_p
+            c32.CertCloseStore.argtypes = [ctypes.c_void_p, wintypes.DWORD]
+            c32.CertCloseStore.restype = wintypes.BOOL
+            _CRYPT32_DLL = c32
+        return _CRYPT32_DLL
+
+
+def _count_win32_cert_store(c32: Any, store_name: str, loc_flag: int) -> int:
+    """Counts certificates in a read-only Windows system certificate store without decoding ANY cert PII."""
+    flags = loc_flag | _CERT_STORE_READONLY_FLAG | _CERT_STORE_OPEN_EXISTING_FLAG
+    h_store = c32.CertOpenStore(_CERT_STORE_PROV_SYSTEM_W, 0, None, flags, ctypes.c_wchar_p(store_name))
+    if not h_store:
+        return 0
+    cnt = 0
+    ctx = None
+    fn_enum = c32.CertEnumCertificatesInStore
+    try:
+        while True:
+            ctx = fn_enum(h_store, ctx)
+            if not ctx:
+                break
+            cnt += 1
+    finally:
+        c32.CertCloseStore(h_store, 0)
+    return cnt
+
+
+def read_win32_windows_certificate_store_and_trust_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-elevation, zero-PII Windows Root/Intermediate CA & Code-Signing Trust Store sentinel.
+
+    Uses only Microsoft-signed `crypt32.dll` (`CertOpenStore` read-only + `CertEnumCertificatesInStore`),
+    pre-bound `advapi32.dll` SCM (`CryptSvc`), and non-elevated HKLM/HKCU `winreg` keys.
+    Returns ONLY aggregate integer store counts, policy booleans, and service states — NEVER exposes
+    certificate subjects, CNs, issuers, thumbprints, serial numbers, emails, or enterprise URLs.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        c32 = _get_crypt32_dll()
+        lm_root = _count_win32_cert_store(c32, "Root", _CERT_SYSTEM_STORE_LOCAL_MACHINE)
+        lm_ca = _count_win32_cert_store(c32, "CA", _CERT_SYSTEM_STORE_LOCAL_MACHINE)
+        lm_pub = _count_win32_cert_store(c32, "TrustedPublisher", _CERT_SYSTEM_STORE_LOCAL_MACHINE)
+        lm_dis = _count_win32_cert_store(c32, "Disallowed", _CERT_SYSTEM_STORE_LOCAL_MACHINE)
+        cu_my = _count_win32_cert_store(c32, "MY", _CERT_SYSTEM_STORE_CURRENT_USER)
+
+        # CryptSvc live service status via pre-bound advapi32 SCM
+        adv = _get_scm_adv()
+        crypt_st = "unknown"
+        scm = adv.OpenSCManagerW(None, None, 0x0001)  # SC_MANAGER_CONNECT
+        if scm:
+            try:
+                ssp = _SERVICE_STATUS_PROCESS()
+                p_ssp = ctypes.byref(ssp)
+                needed = wintypes.DWORD(0)
+                p_needed = ctypes.byref(needed)
+                hs = adv.OpenServiceW(scm, "CryptSvc", 0x0004)  # SERVICE_QUERY_STATUS
+                if hs:
+                    try:
+                        if adv.QueryServiceStatusEx(hs, 0, p_ssp, _SCM_SSP_SZ, p_needed):
+                            crypt_st = _SCM_STATE_NAMES.get(int(ssp.dwCurrentState), "unknown")
+                    finally:
+                        adv.CloseServiceHandle(hs)
+            finally:
+                adv.CloseServiceHandle(scm)
+
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        hkcu = winreg.HKEY_CURRENT_USER
+        kread = winreg.KEY_READ
+
+        def _q(hive: Any, subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(hive, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        # Strictly count HKCU user-added custom root CAs (not inherited LocalMachine roots!)
+        user_custom_roots = 0
+        try:
+            with winreg.OpenKey(
+                hkcu, r"Software\Microsoft\SystemCertificates\Root\Certificates", 0, kread
+            ) as uk:
+                user_custom_roots = max(0, int(winreg.QueryInfoKey(uk)[0]))
+        except OSError:
+            user_custom_roots = 0
+
+        crypt_start_v = _q(hklm, r"SYSTEM\CurrentControlSet\Services\CryptSvc", "Start")
+        crypt_start = (
+            _SVC_START_MAP.get(crypt_start_v, "unknown") if isinstance(crypt_start_v, int) else "unknown"
+        )
+
+        dis_auto_v = _q(hklm, r"SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot", "DisableRootAutoUpdate")
+        root_auto_en = not (isinstance(dis_auto_v, int) and dis_auto_v == 1)
+
+        dis_ctl_v = _q(
+            hklm, r"SOFTWARE\Policies\Microsoft\SystemCertificates\AuthRoot", "EnableDisallowedCertAutoUpdate"
+        )
+        disallowed_auto_en = not (isinstance(dis_ctl_v, int) and dis_ctl_v == 0)
+
+        pad_v = _q(hklm, r"SOFTWARE\Microsoft\Cryptography\Wintrust\Config", "EnableCertPaddingCheck")
+        strict_pad = str(pad_v).strip() == "1" if pad_v is not None else False
+
+        has_user_roots = user_custom_roots > 0
+        has_dis = lm_dis > 0
+        has_pub = lm_pub > 0
+        healthy = bool(lm_root >= 10 and crypt_st == "running" and root_auto_en)
+
+        return {
+            "cryptsvc_service_state": crypt_st,
+            "cryptsvc_start_type": crypt_start,
+            "lm_root_ca_count": lm_root,
+            "lm_intermediate_ca_count": lm_ca,
+            "lm_trusted_publisher_count": lm_pub,
+            "lm_disallowed_cert_count": lm_dis,
+            "user_custom_root_ca_count": user_custom_roots,
+            "user_personal_cert_count": cu_my,
+            "root_auto_update_enabled": root_auto_en,
+            "disallowed_cert_auto_update_enabled": disallowed_auto_en,
+            "strict_authenticode_padding_check_enabled": strict_pad,
+            "has_user_custom_root_cas": has_user_roots,
+            "has_disallowed_certs": has_dis,
+            "has_trusted_publishers": has_pub,
+            "trust_store_healthy": healthy,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_certificate_store_and_trust_posture failed: %s", exc)
+        return None
+
+
 
 
 

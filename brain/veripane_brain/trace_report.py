@@ -94,6 +94,7 @@ _STEP_DURATION_KEYS = (
     "event_log_reliability_result",
     "speech_dictation_posture_result",
     "dns_firewall_posture_result",
+    "certificate_trust_posture_result",
     "form_result",
     "window_list_result",
     "monitors_result",

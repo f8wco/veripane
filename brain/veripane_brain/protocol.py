@@ -108,6 +108,7 @@ Action = Annotated[
 ]
 
 ACTION_ADAPTER = TypeAdapter(Action)
+ACTION_VALIDATOR = ACTION_ADAPTER.validator.validate_python
 
 
 # ---- Overlay & UIA Models ----
@@ -254,3 +255,4 @@ CoreEvent = Annotated[
 ]
 
 CORE_EVENT_ADAPTER = TypeAdapter(CoreEvent)
+CORE_EVENT_VALIDATOR = CORE_EVENT_ADAPTER.validator.validate_json
