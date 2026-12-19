@@ -17192,4 +17192,182 @@ def read_win32_windows_graphics_capture_and_dwm_composition() -> dict[str, Any] 
         return None
 
 
+_TLS_PROXY_LOCK = threading.Lock()
+_TLS_PROXY_DLLS: tuple[Any, Any] | None = None
+_TLS_PROXY_TLS = threading.local()
+
+_WINHTTP_ACCESS_MAP: dict[int, str] = {
+    0: "direct",       # WINHTTP_ACCESS_TYPE_DEFAULT_PROXY (resolves direct when unset)
+    1: "direct",       # WINHTTP_ACCESS_TYPE_NO_PROXY
+    3: "named_proxy",  # WINHTTP_ACCESS_TYPE_NAMED_PROXY
+    4: "automatic",    # WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
+}
+
+
+class _WINHTTP_IE_PROXY_CONFIG_PTRS(ctypes.Structure):
+    # Void pointers intentionally prevent decoding proxy hosts, IPs, ports, PAC URLs, or bypass domains!
+    _fields_ = [
+        ("fAutoDetect", wintypes.BOOL),
+        ("lpszAutoConfigUrl", ctypes.c_void_p),
+        ("lpszProxy", ctypes.c_void_p),
+        ("lpszProxyBypass", ctypes.c_void_p),
+    ]
+
+
+class _WINHTTP_PROXY_INFO_PTRS(ctypes.Structure):
+    _fields_ = [
+        ("dwAccessType", wintypes.DWORD),
+        ("lpszProxy", ctypes.c_void_p),
+        ("lpszProxyBypass", ctypes.c_void_p),
+    ]
+
+
+def _get_tls_proxy_dlls() -> tuple[Any, Any]:
+    global _TLS_PROXY_DLLS
+    if _TLS_PROXY_DLLS is not None:
+        return _TLS_PROXY_DLLS
+    with _TLS_PROXY_LOCK:
+        if _TLS_PROXY_DLLS is not None:
+            return _TLS_PROXY_DLLS
+        wh = ctypes.WinDLL("winhttp", use_last_error=True)
+        wh.WinHttpGetIEProxyConfigForCurrentUser.argtypes = [ctypes.POINTER(_WINHTTP_IE_PROXY_CONFIG_PTRS)]
+        wh.WinHttpGetIEProxyConfigForCurrentUser.restype = wintypes.BOOL
+        wh.WinHttpGetDefaultProxyConfiguration.argtypes = [ctypes.POINTER(_WINHTTP_PROXY_INFO_PTRS)]
+        wh.WinHttpGetDefaultProxyConfiguration.restype = wintypes.BOOL
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GlobalFree.argtypes = [ctypes.c_void_p]
+        k32.GlobalFree.restype = ctypes.c_void_p
+        _TLS_PROXY_DLLS = (wh, k32)
+    return _TLS_PROXY_DLLS
+
+
+def read_win32_windows_tls_and_proxy_posture() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows WinINet/WinHTTP proxy mode, Schannel TLS 1.2/1.3 & FIPS posture reader.
+
+    Uses only pre-bound Microsoft-signed `winhttp.dll` + `kernel32.dll` + non-elevated HKCU/HKLM `winreg`.
+    Strictly zero PII: WinHTTP string pointers are typed as `c_void_p`, tested only for non-null presence,
+    and immediately freed via `GlobalFree` — proxy hosts, IPs, ports, PAC URLs, and bypass domains are never
+    decoded or copied into Python memory.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        wh, k32 = _get_tls_proxy_dlls()
+        buf = getattr(_TLS_PROXY_TLS, "buf", None)
+        if buf is None:
+            ie = _WINHTTP_IE_PROXY_CONFIG_PTRS()
+            pi = _WINHTTP_PROXY_INFO_PTRS()
+            buf = (ie, ctypes.byref(ie), pi, ctypes.byref(pi))
+            _TLS_PROXY_TLS.buf = buf
+        ie, p_ie, pi, p_pi = buf
+
+        ie.fAutoDetect = 0
+        ie.lpszAutoConfigUrl = None
+        ie.lpszProxy = None
+        ie.lpszProxyBypass = None
+        ie_auto = False
+        ie_pac = False
+        ie_man_proxy = False
+        ie_bypass = False
+        if wh.WinHttpGetIEProxyConfigForCurrentUser(p_ie):
+            ie_auto = bool(ie.fAutoDetect)
+            ie_pac = bool(ie.lpszAutoConfigUrl)
+            ie_man_proxy = bool(ie.lpszProxy)
+            ie_bypass = bool(ie.lpszProxyBypass)
+            if ie.lpszAutoConfigUrl:
+                k32.GlobalFree(ie.lpszAutoConfigUrl)
+            if ie.lpszProxy:
+                k32.GlobalFree(ie.lpszProxy)
+            if ie.lpszProxyBypass:
+                k32.GlobalFree(ie.lpszProxyBypass)
+
+        pi.dwAccessType = 0
+        pi.lpszProxy = None
+        pi.lpszProxyBypass = None
+        wh_mode = "unknown"
+        wh_has_proxy = False
+        if wh.WinHttpGetDefaultProxyConfiguration(p_pi):
+            wh_mode = _WINHTTP_ACCESS_MAP.get(int(pi.dwAccessType), "unknown")
+            wh_has_proxy = bool(pi.lpszProxy)
+            if pi.lpszProxy:
+                k32.GlobalFree(pi.lpszProxy)
+            if pi.lpszProxyBypass:
+                k32.GlobalFree(pi.lpszProxyBypass)
+
+        hkcu = winreg.HKEY_CURRENT_USER
+        hklm = winreg.HKEY_LOCAL_MACHINE
+        kread = winreg.KEY_READ
+
+        def _q(root: Any, subkey: str, name: str) -> Any:
+            try:
+                with winreg.OpenKey(root, subkey, 0, kread) as k:
+                    val, _ = winreg.QueryValueEx(k, name)
+                    return val
+            except OSError:
+                return None
+
+        inet_key = r"Software\Microsoft\Windows\CurrentVersion\Internet Settings"
+        pe_v = _q(hkcu, inet_key, "ProxyEnable")
+        wininet_proxy_en = bool(isinstance(pe_v, int) and pe_v == 1)
+        ad_v = _q(hkcu, inet_key, "AutoDetect")
+        if isinstance(ad_v, int) and ad_v == 1:
+            ie_auto = True
+
+        sch_base = r"SYSTEM\CurrentControlSet\Control\SecurityProviders\SCHANNEL\Protocols"
+
+        def _proto_enabled(proto: str, default_enabled: bool) -> bool:
+            sk = f"{sch_base}\\{proto}\\Client"
+            en_v = _q(hklm, sk, "Enabled")
+            dis_v = _q(hklm, sk, "DisabledByDefault")
+            if isinstance(en_v, int) and en_v == 0:
+                return False
+            if isinstance(dis_v, int) and dis_v == 1:
+                return False
+            if isinstance(en_v, int) and en_v == 1:
+                return True
+            return default_enabled
+
+        tls12_en = _proto_enabled("TLS 1.2", True)
+        tls13_en = _proto_enabled("TLS 1.3", True)
+        tls10_en = _proto_enabled("TLS 1.0", True)
+        tls10_explicit_dis = not tls10_en
+
+        fips_v = _q(hklm, r"SYSTEM\CurrentControlSet\Control\Lsa\FipsAlgorithmPolicy", "Enabled")
+        fips_en = bool(isinstance(fips_v, int) and fips_v == 1)
+
+        h2_v = _q(hklm, r"SYSTEM\CurrentControlSet\Services\HTTP\Parameters", "EnableHttp2Tls")
+        http2_en = not (isinstance(h2_v, int) and h2_v == 0)
+
+        direct_no_proxy = bool(
+            (not wininet_proxy_en)
+            and (not ie_pac)
+            and (not wh_has_proxy)
+            and (wh_mode == "direct")
+        )
+        modern_tls = bool(tls12_en)
+
+        return {
+            "wininet_proxy_enabled": wininet_proxy_en,
+            "wininet_auto_detect_enabled": ie_auto,
+            "wininet_pac_configured": ie_pac,
+            "wininet_manual_proxy_configured": ie_man_proxy,
+            "wininet_bypass_list_present": ie_bypass,
+            "winhttp_proxy_mode": wh_mode,
+            "winhttp_manual_proxy_configured": wh_has_proxy,
+            "tls_1_2_client_enabled": tls12_en,
+            "tls_1_3_client_enabled": tls13_en,
+            "legacy_tls_1_0_explicitly_disabled": tls10_explicit_dis,
+            "fips_algorithm_policy_enabled": fips_en,
+            "http2_tls_enabled": http2_en,
+            "direct_internet_no_proxy": direct_no_proxy,
+            "modern_tls_ready": modern_tls,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_windows_tls_and_proxy_posture failed: %s", exc)
+        return None
+
+
+
 

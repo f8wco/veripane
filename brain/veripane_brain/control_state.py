@@ -164,7 +164,7 @@ def _new_read_control_state_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadControlStateOutcome:
     ok: bool
     status: str  # "ok" | "not_found" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
@@ -815,7 +815,7 @@ def _new_read_focused_control_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadFocusedControlOutcome:
     ok: bool
     status: str  # "ok" | "not_focused" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
@@ -1137,7 +1137,7 @@ def _new_read_text_selection_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadTextSelectionOutcome:
     ok: bool
     status: str  # "ok" | "empty" | "pattern_unsupported" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
@@ -1497,7 +1497,7 @@ def _new_read_control_tree_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadControlTreeOutcome:
     ok: bool
     status: str  # "ok" | "not_found" | "denied" | "blocked_by_emergency_stop"
@@ -1861,7 +1861,7 @@ def _new_read_active_dialog_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadActiveDialogOutcome:
     ok: bool
     status: str  # "dialog_detected" | "no_dialog" | "no_active_dialog" | "denied" | "blocked_by_emergency_stop"
@@ -2265,7 +2265,7 @@ def _new_read_caret_position_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadCaretPositionOutcome:
     ok: bool
     status: str  # "caret_found" | "no_caret" | "denied" | "blocked_by_emergency_stop"
@@ -2544,7 +2544,7 @@ def _new_read_status_bar_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadStatusBarOutcome:
     ok: bool
     status: str  # "ok" | "not_found" | "empty" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
@@ -2941,7 +2941,7 @@ def _new_read_pixel_color_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadPixelColorOutcome:
     ok: bool
     status: str  # "ok" | "target_not_found" | "assertion_failed" | "sample_failed" | "denied" | "blocked_by_emergency_stop"
@@ -3366,7 +3366,7 @@ def _new_read_progress_bar_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadProgressBarOutcome:
     ok: bool
     status: str  # "ok" | "not_found" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
@@ -3751,7 +3751,7 @@ def _new_read_tooltip_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadTooltipOutcome:
     ok: bool
     status: str  # "ok" | "not_found" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
@@ -4040,7 +4040,7 @@ def _new_read_scroll_position_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadScrollPositionOutcome:
     ok: bool
     status: str  # "ok" | "not_found" | "not_scrollable" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
@@ -4502,7 +4502,7 @@ def _new_read_cursor_state_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadCursorStateOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "read_failed" | "denied" | "blocked_by_emergency_stop"
@@ -4786,7 +4786,7 @@ def _new_read_keyboard_state_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadKeyboardStateOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "read_failed" | "denied" | "blocked_by_emergency_stop"
@@ -5157,7 +5157,7 @@ def _new_read_system_metrics_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadSystemMetricsOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "read_failed" | "denied" | "blocked_by_emergency_stop"
@@ -5521,7 +5521,7 @@ def _new_read_active_menu_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadActiveMenuOutcome:
     ok: bool
     status: str  # "ok" | "not_open" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
@@ -5888,7 +5888,7 @@ def _new_read_window_state_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWindowStateOutcome:
     ok: bool
     status: str  # "ok" | "window_not_found" | "assertion_failed" | "denied" | "blocked_by_emergency_stop"
@@ -6401,7 +6401,7 @@ def _new_read_clipboard_meta_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadClipboardMetaOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -6864,7 +6864,7 @@ def _new_read_audio_state_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadAudioStateOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -7283,7 +7283,7 @@ def _new_read_tray_icons_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadTrayIconsOutcome:
     ok: bool
     status: str  # "ok" | "not_found" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -7623,7 +7623,7 @@ def _new_read_network_state_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadNetworkStateOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -7965,7 +7965,7 @@ def _new_read_process_list_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadProcessListOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -8334,7 +8334,7 @@ def _new_read_disk_space_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadDiskSpaceOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -8713,7 +8713,7 @@ def _new_read_display_theme_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadDisplayThemeOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -9036,7 +9036,7 @@ def _new_read_system_locale_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadSystemLocaleOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -9385,7 +9385,7 @@ def _new_read_input_devices_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadInputDevicesOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -9738,7 +9738,7 @@ def _new_read_screen_orientation_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadScreenOrientationOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -10314,7 +10314,7 @@ def _new_read_window_zorder_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWindowZOrderOutcome:
     ok: bool
     status: str  # "ok" | "target_not_found" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -10890,7 +10890,7 @@ def _new_read_power_profile_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadPowerProfileOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -11269,7 +11269,7 @@ def _new_read_virtual_desktop_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadVirtualDesktopOutcome:
     ok: bool
     status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
@@ -11758,7 +11758,7 @@ def _new_read_notification_dnd_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadNotificationDndOutcome:
     ok: bool
     status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
@@ -12154,7 +12154,7 @@ def _new_read_printer_status_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadPrinterStatusOutcome:
     ok: bool
     status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
@@ -12576,7 +12576,7 @@ def _new_read_accessibility_settings_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadAccessibilitySettingsOutcome:
     ok: bool
     status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
@@ -12925,7 +12925,7 @@ def _new_read_display_hdr_and_nightlight_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadDisplayHdrAndNightlightOutcome:
     ok: bool
     status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
@@ -13247,7 +13247,7 @@ def _new_read_windows_services_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWindowsServicesOutcome:
     ok: bool
     status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
@@ -13614,7 +13614,7 @@ def _new_read_os_and_hardware_profile_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadOsAndHardwareProfileOutcome:
     ok: bool
     status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
@@ -14055,7 +14055,7 @@ def _new_read_default_apps_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadDefaultAppsOutcome:
     ok: bool
     status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
@@ -14379,7 +14379,7 @@ def _new_read_media_and_camera_privacy_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadMediaAndCameraPrivacyOutcome:
     ok: bool
     status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
@@ -14691,7 +14691,7 @@ def _new_read_sleep_and_display_timeouts_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadSleepAndDisplayTimeoutsOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -15100,7 +15100,7 @@ def _new_read_gpu_and_graphics_adapters_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadGpuAndGraphicsAdaptersOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -15474,7 +15474,7 @@ def _new_read_security_and_defender_posture_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadSecurityAndDefenderPostureOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -15810,7 +15810,7 @@ def _new_read_windows_session_info_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWindowsSessionInfoOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -16142,7 +16142,7 @@ def _new_read_wireless_and_bluetooth_radios_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWirelessAndBluetoothRadiosOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -16480,7 +16480,7 @@ def _new_read_font_and_cleartype_settings_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadFontAndClearTypeSettingsOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -16887,7 +16887,7 @@ def _new_read_taskbar_and_shell_settings_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadTaskbarAndShellSettingsOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -17245,7 +17245,7 @@ def _new_read_cpu_and_memory_load_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadCpuAndMemoryLoadOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -17609,7 +17609,7 @@ def _new_read_startup_and_boot_performance_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadStartupAndBootPerformanceOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -17992,7 +17992,7 @@ def _new_read_usb_and_storage_topology_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadUsbAndStorageTopologyOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -18359,7 +18359,7 @@ def _new_read_display_dpi_and_scaling_profile_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadDisplayDpiAndScalingProfileOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -18711,7 +18711,7 @@ def _new_read_scheduled_maintenance_and_update_state_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadScheduledMaintenanceAndUpdateStateOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -19074,7 +19074,7 @@ def _new_read_virtualization_and_sandbox_posture_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadVirtualizationAndSandboxPostureOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -19449,7 +19449,7 @@ def _new_read_display_color_and_icm_profile_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadDisplayColorAndIcmProfileOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -19798,7 +19798,7 @@ def _new_read_windows_time_sync_and_clock_health_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWindowsTimeSyncAndClockHealthOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -20168,7 +20168,7 @@ def _new_read_windows_clipboard_and_shell_history_policy_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWindowsClipboardAndShellHistoryPolicyOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -20569,7 +20569,7 @@ def _new_read_windows_filesystem_and_codepage_posture_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWindowsFilesystemAndCodepagePostureOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -20986,7 +20986,7 @@ def _new_read_windows_graphics_capture_and_dwm_composition_spec(
     return obj
 
 
-@dataclass
+@dataclass(slots=True)
 class ReadWindowsGraphicsCaptureAndDwmCompositionOutcome:
     ok: bool
     status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
@@ -21302,6 +21302,371 @@ async def execute_read_windows_graphics_capture_and_dwm_composition(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 86th Zero-Coordinate Semantic Primitive:
+# `kind: "read_windows_tls_and_proxy_posture"` (v0.91.0)
+# ---------------------------------------------------------------------------
+
+_READ_TLS_PROXY_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_wininet_proxy_enabled",
+        "expect_wininet_pac_configured",
+        "expect_winhttp_proxy_mode",
+        "expect_direct_internet_no_proxy",
+        "expect_fips_enabled",
+        "expect_modern_tls_ready",
+    )
+)
+_VALID_WINHTTP_PROXY_MODES = frozenset(("direct", "named_proxy", "automatic", "unknown"))
+
+
+@dataclass(frozen=True, slots=True)
+class ReadWindowsTlsAndProxyPostureSpec:
+    expect_wininet_proxy_enabled: bool | None = None
+    expect_wininet_pac_configured: bool | None = None
+    expect_winhttp_proxy_mode: str = ""
+    expect_direct_internet_no_proxy: bool | None = None
+    expect_fips_enabled: bool | None = None
+    expect_modern_tls_ready: bool | None = None
+
+
+_RWTP_S0 = ReadWindowsTlsAndProxyPostureSpec.expect_wininet_proxy_enabled.__set__
+_RWTP_S1 = ReadWindowsTlsAndProxyPostureSpec.expect_wininet_pac_configured.__set__
+_RWTP_S2 = ReadWindowsTlsAndProxyPostureSpec.expect_winhttp_proxy_mode.__set__
+_RWTP_S3 = ReadWindowsTlsAndProxyPostureSpec.expect_direct_internet_no_proxy.__set__
+_RWTP_S4 = ReadWindowsTlsAndProxyPostureSpec.expect_fips_enabled.__set__
+_RWTP_S5 = ReadWindowsTlsAndProxyPostureSpec.expect_modern_tls_ready.__set__
+
+
+def _new_read_windows_tls_and_proxy_posture_spec(
+    expect_wininet_proxy_enabled: bool | None = None,
+    expect_wininet_pac_configured: bool | None = None,
+    expect_winhttp_proxy_mode: str = "",
+    expect_direct_internet_no_proxy: bool | None = None,
+    expect_fips_enabled: bool | None = None,
+    expect_modern_tls_ready: bool | None = None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadWindowsTlsAndProxyPostureSpec,
+    _s0: Any = _RWTP_S0,
+    _s1: Any = _RWTP_S1,
+    _s2: Any = _RWTP_S2,
+    _s3: Any = _RWTP_S3,
+    _s4: Any = _RWTP_S4,
+    _s5: Any = _RWTP_S5,
+) -> ReadWindowsTlsAndProxyPostureSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_wininet_proxy_enabled)
+    _s1(obj, expect_wininet_pac_configured)
+    _s2(obj, expect_winhttp_proxy_mode)
+    _s3(obj, expect_direct_internet_no_proxy)
+    _s4(obj, expect_fips_enabled)
+    _s5(obj, expect_modern_tls_ready)
+    return obj
+
+
+@dataclass(slots=True)
+class ReadWindowsTlsAndProxyPostureOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    wininet_proxy_enabled: bool = False
+    wininet_auto_detect_enabled: bool = False
+    wininet_pac_configured: bool = False
+    wininet_manual_proxy_configured: bool = False
+    wininet_bypass_list_present: bool = False
+    winhttp_proxy_mode: str = "unknown"
+    winhttp_manual_proxy_configured: bool = False
+    tls_1_2_client_enabled: bool = True
+    tls_1_3_client_enabled: bool = True
+    legacy_tls_1_0_explicitly_disabled: bool = False
+    fips_algorithm_policy_enabled: bool = False
+    http2_tls_enabled: bool = True
+    direct_internet_no_proxy: bool = True
+    modern_tls_ready: bool = True
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "wininet_proxy_enabled": self.wininet_proxy_enabled,
+            "wininet_auto_detect_enabled": self.wininet_auto_detect_enabled,
+            "wininet_pac_configured": self.wininet_pac_configured,
+            "wininet_manual_proxy_configured": self.wininet_manual_proxy_configured,
+            "wininet_bypass_list_present": self.wininet_bypass_list_present,
+            "winhttp_proxy_mode": self.winhttp_proxy_mode,
+            "winhttp_manual_proxy_configured": self.winhttp_manual_proxy_configured,
+            "tls_1_2_client_enabled": self.tls_1_2_client_enabled,
+            "tls_1_3_client_enabled": self.tls_1_3_client_enabled,
+            "legacy_tls_1_0_explicitly_disabled": self.legacy_tls_1_0_explicitly_disabled,
+            "fips_algorithm_policy_enabled": self.fips_algorithm_policy_enabled,
+            "http2_tls_enabled": self.http2_tls_enabled,
+            "direct_internet_no_proxy": self.direct_internet_no_proxy,
+            "modern_tls_ready": self.modern_tls_ready,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_windows_tls_and_proxy_posture_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadWindowsTlsAndProxyPostureSpec:
+    """Validates a `kind: 'read_windows_tls_and_proxy_posture'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_windows_tls_and_proxy_posture action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_windows_tls_and_proxy_posture"
+        and kind_v.strip().lower() != "read_windows_tls_and_proxy_posture"
+    ):
+        raise ValueError("action kind must be 'read_windows_tls_and_proxy_posture'")
+    if len(raw) == 1:
+        return _new_read_windows_tls_and_proxy_posture_spec()
+    if not (raw.keys() <= _READ_TLS_PROXY_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_TLS_PROXY_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_windows_tls_and_proxy_posture has unsupported fields: {', '.join(unknown)}"
+        )
+
+    exp_pe: bool | None = None
+    if "expect_wininet_proxy_enabled" in raw:
+        exp_pe = raw["expect_wininet_proxy_enabled"]
+        if exp_pe is not None and type(exp_pe) is not bool:
+            raise ValueError("read_windows_tls_and_proxy_posture.expect_wininet_proxy_enabled must be a boolean")
+
+    exp_pac: bool | None = None
+    if "expect_wininet_pac_configured" in raw:
+        exp_pac = raw["expect_wininet_pac_configured"]
+        if exp_pac is not None and type(exp_pac) is not bool:
+            raise ValueError("read_windows_tls_and_proxy_posture.expect_wininet_pac_configured must be a boolean")
+
+    exp_whm = ""
+    if "expect_winhttp_proxy_mode" in raw:
+        v = raw["expect_winhttp_proxy_mode"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_windows_tls_and_proxy_posture.expect_winhttp_proxy_mode must be a string")
+            exp_whm = v if v in _VALID_WINHTTP_PROXY_MODES else v.strip().lower()
+            if exp_whm and exp_whm not in _VALID_WINHTTP_PROXY_MODES:
+                raise ValueError(
+                    f"read_windows_tls_and_proxy_posture.expect_winhttp_proxy_mode must be one of {sorted(_VALID_WINHTTP_PROXY_MODES)}"
+                )
+
+    exp_dir: bool | None = None
+    if "expect_direct_internet_no_proxy" in raw:
+        exp_dir = raw["expect_direct_internet_no_proxy"]
+        if exp_dir is not None and type(exp_dir) is not bool:
+            raise ValueError(
+                "read_windows_tls_and_proxy_posture.expect_direct_internet_no_proxy must be a boolean"
+            )
+
+    exp_fips: bool | None = None
+    if "expect_fips_enabled" in raw:
+        exp_fips = raw["expect_fips_enabled"]
+        if exp_fips is not None and type(exp_fips) is not bool:
+            raise ValueError("read_windows_tls_and_proxy_posture.expect_fips_enabled must be a boolean")
+
+    exp_tls: bool | None = None
+    if "expect_modern_tls_ready" in raw:
+        exp_tls = raw["expect_modern_tls_ready"]
+        if exp_tls is not None and type(exp_tls) is not bool:
+            raise ValueError("read_windows_tls_and_proxy_posture.expect_modern_tls_ready must be a boolean")
+
+    return _new_read_windows_tls_and_proxy_posture_spec(
+        exp_pe, exp_pac, exp_whm, exp_dir, exp_fips, exp_tls
+    )
+
+
+def _default_native_windows_tls_and_proxy_posture() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_windows_tls_and_proxy_posture
+
+        return read_win32_windows_tls_and_proxy_posture()
+    except Exception:
+        return None
+
+
+async def execute_read_windows_tls_and_proxy_posture(
+    spec: ReadWindowsTlsAndProxyPostureSpec,
+    *,
+    ipc: Any = None,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_tls_proxy_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadWindowsTlsAndProxyPostureOutcome:
+    """Zero-screenshot, zero-PII Windows WinINet/WinHTTP proxy mode, Schannel TLS 1.2/1.3 & FIPS posture sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadWindowsTlsAndProxyPostureOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_windows_tls_and_proxy_posture: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0) if ipc is not None else None
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadWindowsTlsAndProxyPostureOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=(
+                    f"read_windows_tls_and_proxy_posture blocked by Tier-3 privacy policy: "
+                    f"{never_dec.reason}"
+                ),
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_tls_proxy_fn
+        if native_tls_proxy_fn is not None
+        else _default_native_windows_tls_and_proxy_posture
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadWindowsTlsAndProxyPostureOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="tls_proxy_posture_unavailable",
+            reason=f"read_windows_tls_and_proxy_posture: Windows WinHTTP/TLS posture unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    pe = bool(raw.get("wininet_proxy_enabled", False))
+    ad = bool(raw.get("wininet_auto_detect_enabled", False))
+    pac = bool(raw.get("wininet_pac_configured", False))
+    mp = bool(raw.get("wininet_manual_proxy_configured", False))
+    byp = bool(raw.get("wininet_bypass_list_present", False))
+    whm = str(raw.get("winhttp_proxy_mode") or "unknown").strip().lower()
+    if whm not in _VALID_WINHTTP_PROXY_MODES:
+        whm = "unknown"
+    whp = bool(raw.get("winhttp_manual_proxy_configured", False))
+    t12 = bool(raw.get("tls_1_2_client_enabled", True))
+    t13 = bool(raw.get("tls_1_3_client_enabled", True))
+    t10_dis = bool(raw.get("legacy_tls_1_0_explicitly_disabled", False))
+    fips = bool(raw.get("fips_algorithm_policy_enabled", False))
+    h2 = bool(raw.get("http2_tls_enabled", True))
+    direct = bool(raw.get("direct_internet_no_proxy", (not pe) and (not pac) and (not whp) and whm == "direct"))
+    mtls = bool(raw.get("modern_tls_ready", t12))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "wininet_proxy_enabled": pe,
+        "wininet_auto_detect_enabled": ad,
+        "wininet_pac_configured": pac,
+        "wininet_manual_proxy_configured": mp,
+        "wininet_bypass_list_present": byp,
+        "winhttp_proxy_mode": whm,
+        "winhttp_manual_proxy_configured": whp,
+        "tls_1_2_client_enabled": t12,
+        "tls_1_3_client_enabled": t13,
+        "legacy_tls_1_0_explicitly_disabled": t10_dis,
+        "fips_algorithm_policy_enabled": fips,
+        "http2_tls_enabled": h2,
+        "direct_internet_no_proxy": direct,
+        "modern_tls_ready": mtls,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_wininet_proxy_enabled is not None and pe != spec.expect_wininet_proxy_enabled:
+        return ReadWindowsTlsAndProxyPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="wininet_proxy_enabled_mismatch",
+            reason=f"read_windows_tls_and_proxy_posture expected wininet_proxy_enabled={spec.expect_wininet_proxy_enabled}, got {pe} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_wininet_pac_configured is not None and pac != spec.expect_wininet_pac_configured:
+        return ReadWindowsTlsAndProxyPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="wininet_pac_mismatch",
+            reason=f"read_windows_tls_and_proxy_posture expected wininet_pac_configured={spec.expect_wininet_pac_configured}, got {pac} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_winhttp_proxy_mode and whm != spec.expect_winhttp_proxy_mode:
+        return ReadWindowsTlsAndProxyPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="winhttp_proxy_mode_mismatch",
+            reason=f"read_windows_tls_and_proxy_posture expected winhttp_proxy_mode={spec.expect_winhttp_proxy_mode!r}, got {whm!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_direct_internet_no_proxy is not None and direct != spec.expect_direct_internet_no_proxy:
+        return ReadWindowsTlsAndProxyPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="direct_internet_mismatch",
+            reason=f"read_windows_tls_and_proxy_posture expected direct_internet_no_proxy={spec.expect_direct_internet_no_proxy}, got {direct} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_fips_enabled is not None and fips != spec.expect_fips_enabled:
+        return ReadWindowsTlsAndProxyPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="fips_policy_mismatch",
+            reason=f"read_windows_tls_and_proxy_posture expected fips_algorithm_policy_enabled={spec.expect_fips_enabled}, got {fips} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_modern_tls_ready is not None and mtls != spec.expect_modern_tls_ready:
+        return ReadWindowsTlsAndProxyPostureOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="modern_tls_mismatch",
+            reason=f"read_windows_tls_and_proxy_posture expected modern_tls_ready={spec.expect_modern_tls_ready}, got {mtls} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadWindowsTlsAndProxyPostureOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_windows_tls_and_proxy_posture: wininet_proxy={pe} (pac={pac}), "
+            f"winhttp={whm}, direct={direct}, tls1.2={t12}/tls1.3={t13}, fips={fips} "
+            f"in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
 
 
 

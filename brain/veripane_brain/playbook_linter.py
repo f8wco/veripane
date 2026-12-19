@@ -91,6 +91,7 @@ from veripane_brain.control_state import (
     parse_read_windows_clipboard_and_shell_history_policy_spec,
     parse_read_windows_filesystem_and_codepage_posture_spec,
     parse_read_windows_graphics_capture_and_dwm_composition_spec,
+    parse_read_windows_tls_and_proxy_posture_spec,
 )
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -206,6 +207,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_windows_clipboard_and_shell_history_policy": parse_read_windows_clipboard_and_shell_history_policy_spec,
     "read_windows_filesystem_and_codepage_posture": parse_read_windows_filesystem_and_codepage_posture_spec,
     "read_windows_graphics_capture_and_dwm_composition": parse_read_windows_graphics_capture_and_dwm_composition_spec,
+    "read_windows_tls_and_proxy_posture": parse_read_windows_tls_and_proxy_posture_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,

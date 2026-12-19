@@ -89,6 +89,7 @@ _STEP_DURATION_KEYS = (
     "clipboard_shell_policy_result",
     "filesystem_codepage_result",
     "dwm_composition_result",
+    "tls_proxy_posture_result",
     "form_result",
     "window_list_result",
     "monitors_result",
