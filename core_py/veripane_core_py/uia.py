@@ -16419,3 +16419,145 @@ def read_win32_virtualization_and_sandbox_posture() -> dict[str, Any] | None:
     except Exception as exc:
         logger.debug("read_win32_virtualization_and_sandbox_posture failed: %s", exc)
         return None
+
+
+_COLOR_ICM_LOCK = threading.Lock()
+_COLOR_ICM_DLLS: tuple[Any, Any] | None = None
+_COLOR_ICM_TLS = threading.local()
+
+_WIN_COLOR_FILTER_MODES: dict[int, str] = {
+    0: "grayscale",
+    1: "inverted",
+    2: "grayscale_inverted",
+    3: "deuteranopia",
+    4: "protanopia",
+    5: "tritanopia",
+}
+
+
+def _get_color_icm_dlls() -> tuple[Any, Any]:
+    global _COLOR_ICM_DLLS
+    if _COLOR_ICM_DLLS is not None:
+        return _COLOR_ICM_DLLS
+    with _COLOR_ICM_LOCK:
+        if _COLOR_ICM_DLLS is not None:
+            return _COLOR_ICM_DLLS
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetDC.argtypes = [wintypes.HWND]
+        u32.GetDC.restype = wintypes.HDC
+        u32.ReleaseDC.argtypes = [wintypes.HWND, wintypes.HDC]
+        u32.ReleaseDC.restype = ctypes.c_int
+        u32.GetSysColor.argtypes = [ctypes.c_int]
+        u32.GetSysColor.restype = wintypes.DWORD
+        g32 = ctypes.WinDLL("gdi32", use_last_error=True)
+        g32.GetDeviceCaps.argtypes = [wintypes.HDC, ctypes.c_int]
+        g32.GetDeviceCaps.restype = ctypes.c_int
+        g32.GetICMProfileW.argtypes = [wintypes.HDC, ctypes.POINTER(wintypes.DWORD), wintypes.LPWSTR]
+        g32.GetICMProfileW.restype = wintypes.BOOL
+        _COLOR_ICM_DLLS = (u32, g32)
+    return _COLOR_ICM_DLLS
+
+
+def _wcag_rel_lum(r: int, g: int, b: int) -> float:
+    def _c(v: int) -> float:
+        s = v / 255.0
+        return (s / 12.92) if s <= 0.03928 else (((s + 0.055) / 1.055) ** 2.4)
+
+    return 0.2126 * _c(r) + 0.7152 * _c(g) + 0.0722 * _c(b)
+
+
+def read_win32_display_color_and_icm_profile() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows display color depth, ICM profile status & Color Filters sentinel.
+
+    Uses only pre-bound Microsoft-signed `user32.dll` + `gdi32.dll` + HKCU `winreg`.
+    Strictly zero PII: never returns ICM profile paths, filenames, monitor EDID/serials, or usernames.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import winreg
+
+        u32, g32 = _get_color_icm_dlls()
+        buf_pair = getattr(_COLOR_ICM_TLS, "buf", None)
+        if buf_pair is None:
+            icm_buf = ctypes.create_unicode_buffer(520)
+            icm_sz = wintypes.DWORD(520)
+            buf_pair = (icm_buf, icm_sz, ctypes.byref(icm_sz))
+            _COLOR_ICM_TLS.buf = buf_pair
+        icm_buf, icm_sz, p_icm_sz = buf_pair
+
+        bpp = 32
+        planes = 1
+        col_res = 24
+        has_icm = False
+        custom_icm = False
+        hdc = u32.GetDC(None)
+        if hdc:
+            try:
+                bpp = int(g32.GetDeviceCaps(hdc, 12)) or 32  # BITSPIXEL
+                planes = int(g32.GetDeviceCaps(hdc, 14)) or 1  # PLANES
+                col_res = int(g32.GetDeviceCaps(hdc, 108)) or 24  # COLORRES
+                icm_sz.value = 520
+                if g32.GetICMProfileW(hdc, p_icm_sz, icm_buf):
+                    raw_path = icm_buf.value
+                    has_icm = bool(raw_path)
+                    # Strictly boolean non-sRGB classification — raw path NEVER leaves this function!
+                    custom_icm = bool(has_icm and ("srgb" not in raw_path.lower()))
+            finally:
+                u32.ReleaseDC(None, hdc)
+
+        is_true_color = bool(bpp >= 24 and col_res >= 24)
+
+        cf_active = False
+        cf_mode = "none"
+        hkcu = winreg.HKEY_CURRENT_USER
+        kread = winreg.KEY_READ
+        try:
+            with winreg.OpenKey(hkcu, r"Software\Microsoft\ColorFiltering", 0, kread) as k:
+                try:
+                    act_v, _ = winreg.QueryValueEx(k, "Active")
+                    cf_active = bool(isinstance(act_v, int) and act_v == 1)
+                except OSError:
+                    cf_active = False
+                if cf_active:
+                    try:
+                        ft_v, _ = winreg.QueryValueEx(k, "FilterType")
+                        cf_mode = _WIN_COLOR_FILTER_MODES.get(int(ft_v), "other") if isinstance(ft_v, int) else "other"
+                    except OSError:
+                        cf_mode = "other"
+        except OSError:
+            pass
+
+        mag_invert = False
+        try:
+            with winreg.OpenKey(hkcu, r"Software\Microsoft\ScreenMagnifier", 0, kread) as k:
+                inv_v, _ = winreg.QueryValueEx(k, "Invert")
+                mag_invert = bool(isinstance(inv_v, int) and inv_v == 1)
+        except OSError:
+            pass
+
+        bg_c = int(u32.GetSysColor(5))  # COLOR_WINDOW
+        fg_c = int(u32.GetSysColor(8))  # COLOR_WINDOWTEXT
+        l1 = _wcag_rel_lum(bg_c & 0xFF, (bg_c >> 8) & 0xFF, (bg_c >> 16) & 0xFF)
+        l2 = _wcag_rel_lum(fg_c & 0xFF, (fg_c >> 8) & 0xFF, (fg_c >> 16) & 0xFF)
+        hi, lo = (l1, l2) if l1 >= l2 else (l2, l1)
+        contrast_ratio = round((hi + 0.05) / (lo + 0.05), 2)
+
+        untransformed = bool(is_true_color and (not cf_active) and (not mag_invert))
+
+        return {
+            "bits_per_pixel": bpp,
+            "color_planes": planes,
+            "color_resolution_bits": col_res,
+            "is_true_color": is_true_color,
+            "has_icm_profile": has_icm,
+            "is_custom_non_srgb_icm": custom_icm,
+            "color_filter_active": cf_active,
+            "color_filter_mode": cf_mode,
+            "magnifier_color_inversion_active": mag_invert,
+            "system_window_contrast_ratio": contrast_ratio,
+            "pixel_colors_untransformed": untransformed,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_display_color_and_icm_profile failed: %s", exc)
+        return None

@@ -77,6 +77,9 @@ def _pick_cs_probes(needle_low: str) -> tuple[str, str, str, str]:
     return (p1_lo, p1_hi, p2_lo, p2_hi)
 
 
+_OBJ_NEW = object.__new__
+
+
 @dataclass(frozen=True, slots=True)
 class ReadControlStateSpec:
     target: str = ""
@@ -93,6 +96,72 @@ class ReadControlStateSpec:
     expect_range_min: float | None = None
     expect_range_max: float | None = None
     compiled_regex: re.Pattern[str] | None = field(default=None, repr=False, compare=False)
+
+
+_RCS_S0 = ReadControlStateSpec.target.__set__
+_RCS_S1 = ReadControlStateSpec.control_type.__set__
+_RCS_S2 = ReadControlStateSpec.automation_id.__set__
+_RCS_S3 = ReadControlStateSpec.match_mode.__set__
+_RCS_S4 = ReadControlStateSpec.index.__set__
+_RCS_S5 = ReadControlStateSpec.require_match.__set__
+_RCS_S6 = ReadControlStateSpec.expect_enabled.__set__
+_RCS_S7 = ReadControlStateSpec.expect_toggle.__set__
+_RCS_S8 = ReadControlStateSpec.expect_selected.__set__
+_RCS_S9 = ReadControlStateSpec.expect_expand_state.__set__
+_RCS_S10 = ReadControlStateSpec.expect_value_contains.__set__
+_RCS_S11 = ReadControlStateSpec.expect_range_min.__set__
+_RCS_S12 = ReadControlStateSpec.expect_range_max.__set__
+_RCS_S13 = ReadControlStateSpec.compiled_regex.__set__
+
+
+def _new_read_control_state_spec(
+    target: str,
+    control_type: str,
+    automation_id: str,
+    match_mode: str,
+    index: int,
+    require_match: bool,
+    expect_enabled: bool | None,
+    expect_toggle: str | None,
+    expect_selected: bool | None,
+    expect_expand_state: str | None,
+    expect_value_contains: str | None,
+    expect_range_min: float | None,
+    expect_range_max: float | None,
+    compiled_regex: re.Pattern[str] | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadControlStateSpec,
+    _s0: Any = _RCS_S0,
+    _s1: Any = _RCS_S1,
+    _s2: Any = _RCS_S2,
+    _s3: Any = _RCS_S3,
+    _s4: Any = _RCS_S4,
+    _s5: Any = _RCS_S5,
+    _s6: Any = _RCS_S6,
+    _s7: Any = _RCS_S7,
+    _s8: Any = _RCS_S8,
+    _s9: Any = _RCS_S9,
+    _s10: Any = _RCS_S10,
+    _s11: Any = _RCS_S11,
+    _s12: Any = _RCS_S12,
+    _s13: Any = _RCS_S13,
+) -> ReadControlStateSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, control_type)
+    _s2(obj, automation_id)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, require_match)
+    _s6(obj, expect_enabled)
+    _s7(obj, expect_toggle)
+    _s8(obj, expect_selected)
+    _s9(obj, expect_expand_state)
+    _s10(obj, expect_value_contains)
+    _s11(obj, expect_range_min)
+    _s12(obj, expect_range_max)
+    _s13(obj, compiled_regex)
+    return obj
 
 
 @dataclass
@@ -188,7 +257,9 @@ def parse_read_control_state_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
         (n_keys == 2 and "kind" in raw)
         or (n_keys == 3 and "kind" in raw and ("target" in raw) + ("control_type" in raw) + ("automation_id" in raw) == 2)
     ):
-        return ReadControlStateSpec(target, control_type, automation_id)
+        return _new_read_control_state_spec(
+            target, control_type, automation_id, "contains", 0, True, None, None, None, None, None, None, None, None
+        )
 
     match_mode = "contains"
     compiled_rx: re.Pattern[str] | None = None
@@ -290,7 +361,7 @@ def parse_read_control_state_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
     if exp_rmin is not None and exp_rmax is not None and exp_rmin > exp_rmax:
         raise ValueError(f"Validation failed at 'actions[{index}]': expect_range_min cannot exceed expect_range_max")
 
-    return ReadControlStateSpec(
+    return _new_read_control_state_spec(
         target,
         control_type,
         automation_id,
@@ -710,6 +781,40 @@ class ReadFocusedControlSpec:
     expect_value_contains: str | None = None
 
 
+_RFC_S0 = ReadFocusedControlSpec.include_value.__set__
+_RFC_S1 = ReadFocusedControlSpec.require_focused.__set__
+_RFC_S2 = ReadFocusedControlSpec.expect_control_type.__set__
+_RFC_S3 = ReadFocusedControlSpec.expect_name_contains.__set__
+_RFC_S4 = ReadFocusedControlSpec.expect_automation_id.__set__
+_RFC_S5 = ReadFocusedControlSpec.expect_value_contains.__set__
+
+
+def _new_read_focused_control_spec(
+    include_value: bool,
+    require_focused: bool,
+    expect_control_type: str,
+    expect_name_contains: str | None,
+    expect_automation_id: str,
+    expect_value_contains: str | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadFocusedControlSpec,
+    _s0: Any = _RFC_S0,
+    _s1: Any = _RFC_S1,
+    _s2: Any = _RFC_S2,
+    _s3: Any = _RFC_S3,
+    _s4: Any = _RFC_S4,
+    _s5: Any = _RFC_S5,
+) -> ReadFocusedControlSpec:
+    obj = _new(_cls)
+    _s0(obj, include_value)
+    _s1(obj, require_focused)
+    _s2(obj, expect_control_type)
+    _s3(obj, expect_name_contains)
+    _s4(obj, expect_automation_id)
+    _s5(obj, expect_value_contains)
+    return obj
+
+
 @dataclass
 class ReadFocusedControlOutcome:
     ok: bool
@@ -762,7 +867,7 @@ def parse_read_focused_control_spec(raw: dict[str, Any], *, index: int = 0) -> R
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadFocusedControlSpec()
+        return _new_read_focused_control_spec(True, True, "", None, "", None)
 
     inc_val = True
     if "include_value" in raw:
@@ -810,7 +915,7 @@ def parse_read_focused_control_spec(raw: dict[str, Any], *, index: int = 0) -> R
                 raise ValueError(f"Validation failed at 'actions[{index}].expect_value_contains': string required")
             exp_val = v
 
-    return ReadFocusedControlSpec(inc_val, req_f, exp_ct, exp_name, exp_aid, exp_val)
+    return _new_read_focused_control_spec(inc_val, req_f, exp_ct, exp_name, exp_aid, exp_val)
 
 
 def _default_native_read_focused(monitor: Any, spec: ReadFocusedControlSpec) -> dict[str, Any] | None:
@@ -1002,6 +1107,36 @@ class ReadTextSelectionSpec:
     expect_contains: str | None = None
 
 
+_RTS_S0 = ReadTextSelectionSpec.scope.__set__
+_RTS_S1 = ReadTextSelectionSpec.max_chars.__set__
+_RTS_S2 = ReadTextSelectionSpec.normalize_newlines.__set__
+_RTS_S3 = ReadTextSelectionSpec.require_non_empty.__set__
+_RTS_S4 = ReadTextSelectionSpec.expect_contains.__set__
+
+
+def _new_read_text_selection_spec(
+    scope: str,
+    max_chars: int,
+    normalize_newlines: bool,
+    require_non_empty: bool,
+    expect_contains: str | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadTextSelectionSpec,
+    _s0: Any = _RTS_S0,
+    _s1: Any = _RTS_S1,
+    _s2: Any = _RTS_S2,
+    _s3: Any = _RTS_S3,
+    _s4: Any = _RTS_S4,
+) -> ReadTextSelectionSpec:
+    obj = _new(_cls)
+    _s0(obj, scope)
+    _s1(obj, max_chars)
+    _s2(obj, normalize_newlines)
+    _s3(obj, require_non_empty)
+    _s4(obj, expect_contains)
+    return obj
+
+
 @dataclass
 class ReadTextSelectionOutcome:
     ok: bool
@@ -1066,7 +1201,7 @@ def parse_read_text_selection_spec(raw: dict[str, Any], *, index: int = 0) -> Re
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadTextSelectionSpec()
+        return _new_read_text_selection_spec("selection", 8000, True, False, None)
 
     scope = "selection"
     if "scope" in raw:
@@ -1107,7 +1242,7 @@ def parse_read_text_selection_spec(raw: dict[str, Any], *, index: int = 0) -> Re
                 raise ValueError(f"Validation failed at 'actions[{index}].expect_contains': string required")
             exp_c = v
 
-    return ReadTextSelectionSpec(scope, max_chars, norm_nl, req_ne, exp_c)
+    return _new_read_text_selection_spec(scope, max_chars, norm_nl, req_ne, exp_c)
 
 
 def _default_native_read_text_pattern(hwnd: int, spec: ReadTextSelectionSpec) -> dict[str, Any] | None:
@@ -1324,6 +1459,44 @@ class ReadControlTreeSpec:
     root_automation_id: str = ""
 
 
+_RCT_S0 = ReadControlTreeSpec.max_depth.__set__
+_RCT_S1 = ReadControlTreeSpec.max_nodes.__set__
+_RCT_S2 = ReadControlTreeSpec.include_offscreen.__set__
+_RCT_S3 = ReadControlTreeSpec.interactive_only.__set__
+_RCT_S4 = ReadControlTreeSpec.root_target.__set__
+_RCT_S5 = ReadControlTreeSpec.root_control_type.__set__
+_RCT_S6 = ReadControlTreeSpec.root_automation_id.__set__
+
+
+def _new_read_control_tree_spec(
+    max_depth: int,
+    max_nodes: int,
+    include_offscreen: bool,
+    interactive_only: bool,
+    root_target: str,
+    root_control_type: str,
+    root_automation_id: str,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadControlTreeSpec,
+    _s0: Any = _RCT_S0,
+    _s1: Any = _RCT_S1,
+    _s2: Any = _RCT_S2,
+    _s3: Any = _RCT_S3,
+    _s4: Any = _RCT_S4,
+    _s5: Any = _RCT_S5,
+    _s6: Any = _RCT_S6,
+) -> ReadControlTreeSpec:
+    obj = _new(_cls)
+    _s0(obj, max_depth)
+    _s1(obj, max_nodes)
+    _s2(obj, include_offscreen)
+    _s3(obj, interactive_only)
+    _s4(obj, root_target)
+    _s5(obj, root_control_type)
+    _s6(obj, root_automation_id)
+    return obj
+
+
 @dataclass
 class ReadControlTreeOutcome:
     ok: bool
@@ -1381,7 +1554,13 @@ def parse_read_control_tree_spec(raw: dict[str, Any], *, index: int = 0) -> Read
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadControlTreeSpec()
+        return _new_read_control_tree_spec(4, 80, False, False, "", "", "")
+
+    if len(raw) == 2 and "kind" in raw and "max_depth" in raw:
+        v = raw["max_depth"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 8:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_depth': integer in [1, 8] required")
+        return _new_read_control_tree_spec(v if type(v) is int else int(v), 80, False, False, "", "", "")
 
     max_depth = 4
     if "max_depth" in raw:
@@ -1436,7 +1615,7 @@ def parse_read_control_tree_spec(raw: dict[str, Any], *, index: int = 0) -> Read
             else:
                 raise ValueError(f"Validation failed at 'actions[{index}].root_automation_id': string required")
 
-    return ReadControlTreeSpec(max_depth, max_nodes, inc_off, inter_only, root_target, root_ct, root_aid)
+    return _new_read_control_tree_spec(max_depth, max_nodes, inc_off, inter_only, root_target, root_ct, root_aid)
 
 
 def _default_native_read_control_tree(hwnd: int, monitor: Any, spec: ReadControlTreeSpec) -> dict[str, Any] | None:
@@ -1656,6 +1835,32 @@ class ReadActiveDialogSpec:
     max_elements: int = 80
 
 
+_RAD_S0 = ReadActiveDialogSpec.include_inputs.__set__
+_RAD_S1 = ReadActiveDialogSpec.include_in_window_dialogs.__set__
+_RAD_S2 = ReadActiveDialogSpec.require_dialog.__set__
+_RAD_S3 = ReadActiveDialogSpec.max_elements.__set__
+
+
+def _new_read_active_dialog_spec(
+    include_inputs: bool,
+    include_in_window_dialogs: bool,
+    require_dialog: bool,
+    max_elements: int,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadActiveDialogSpec,
+    _s0: Any = _RAD_S0,
+    _s1: Any = _RAD_S1,
+    _s2: Any = _RAD_S2,
+    _s3: Any = _RAD_S3,
+) -> ReadActiveDialogSpec:
+    obj = _new(_cls)
+    _s0(obj, include_inputs)
+    _s1(obj, include_in_window_dialogs)
+    _s2(obj, require_dialog)
+    _s3(obj, max_elements)
+    return obj
+
+
 @dataclass
 class ReadActiveDialogOutcome:
     ok: bool
@@ -1730,7 +1935,7 @@ def parse_read_active_dialog_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadActiveDialogSpec()
+        return _new_read_active_dialog_spec(True, True, False, 80)
 
     inc_inputs = True
     if "include_inputs" in raw:
@@ -1757,7 +1962,7 @@ def parse_read_active_dialog_spec(raw: dict[str, Any], *, index: int = 0) -> Rea
             raise ValueError(f"Validation failed at 'actions[{index}].max_elements': integer in [10, 200] required")
         max_els = v if type(v) is int else int(v)
 
-    return ReadActiveDialogSpec(inc_inputs, inc_in_win, req_dlg, max_els)
+    return _new_read_active_dialog_spec(inc_inputs, inc_in_win, req_dlg, max_els)
 
 
 def _default_native_inspect_dialog(hwnd: int, monitor: Any, spec: ReadActiveDialogSpec) -> dict[str, Any] | None:
@@ -2042,6 +2247,24 @@ class ReadCaretPositionSpec:
     require_caret: bool = False
 
 
+_RCP_S0 = ReadCaretPositionSpec.include_uia_fallback.__set__
+_RCP_S1 = ReadCaretPositionSpec.require_caret.__set__
+
+
+def _new_read_caret_position_spec(
+    include_uia_fallback: bool,
+    require_caret: bool,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadCaretPositionSpec,
+    _s0: Any = _RCP_S0,
+    _s1: Any = _RCP_S1,
+) -> ReadCaretPositionSpec:
+    obj = _new(_cls)
+    _s0(obj, include_uia_fallback)
+    _s1(obj, require_caret)
+    return obj
+
+
 @dataclass
 class ReadCaretPositionOutcome:
     ok: bool
@@ -2112,7 +2335,7 @@ def parse_read_caret_position_spec(raw: dict[str, Any], *, index: int = 0) -> Re
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadCaretPositionSpec()
+        return _new_read_caret_position_spec(True, False)
 
     inc_uia = True
     if "include_uia_fallback" in raw:
@@ -2126,7 +2349,7 @@ def parse_read_caret_position_spec(raw: dict[str, Any], *, index: int = 0) -> Re
         if type(req_caret) is not bool:
             raise ValueError(f"Validation failed at 'actions[{index}].require_caret': boolean required")
 
-    return ReadCaretPositionSpec(inc_uia, req_caret)
+    return _new_read_caret_position_spec(inc_uia, req_caret)
 
 
 def _default_native_read_caret(hwnd: int, monitor: Any, spec: ReadCaretPositionSpec) -> dict[str, Any] | None:
@@ -2295,6 +2518,32 @@ class ReadStatusBarSpec:
     expect_contains: str = ""
 
 
+_RSB_S0 = ReadStatusBarSpec.include_bottom_strip_fallback.__set__
+_RSB_S1 = ReadStatusBarSpec.max_segments.__set__
+_RSB_S2 = ReadStatusBarSpec.require_non_empty.__set__
+_RSB_S3 = ReadStatusBarSpec.expect_contains.__set__
+
+
+def _new_read_status_bar_spec(
+    include_bottom_strip_fallback: bool,
+    max_segments: int,
+    require_non_empty: bool,
+    expect_contains: str,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadStatusBarSpec,
+    _s0: Any = _RSB_S0,
+    _s1: Any = _RSB_S1,
+    _s2: Any = _RSB_S2,
+    _s3: Any = _RSB_S3,
+) -> ReadStatusBarSpec:
+    obj = _new(_cls)
+    _s0(obj, include_bottom_strip_fallback)
+    _s1(obj, max_segments)
+    _s2(obj, require_non_empty)
+    _s3(obj, expect_contains)
+    return obj
+
+
 @dataclass
 class ReadStatusBarOutcome:
     ok: bool
@@ -2353,7 +2602,7 @@ def parse_read_status_bar_spec(raw: dict[str, Any], *, index: int = 0) -> ReadSt
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadStatusBarSpec()
+        return _new_read_status_bar_spec(True, 24, False, "")
 
     inc_fb = True
     if "include_bottom_strip_fallback" in raw:
@@ -2385,7 +2634,7 @@ def parse_read_status_bar_spec(raw: dict[str, Any], *, index: int = 0) -> ReadSt
             else:
                 raise ValueError(f"Validation failed at 'actions[{index}].expect_contains': string required")
 
-    return ReadStatusBarSpec(inc_fb, max_seg, req_ne, exp)
+    return _new_read_status_bar_spec(inc_fb, max_seg, req_ne, exp)
 
 
 def _default_native_read_status_bar(hwnd: int, monitor: Any, spec: ReadStatusBarSpec) -> dict[str, Any] | None:
@@ -2646,6 +2895,52 @@ class ReadPixelColorSpec:
     tolerance: int = 16
 
 
+_RPC_S0 = ReadPixelColorSpec.x.__set__
+_RPC_S1 = ReadPixelColorSpec.y.__set__
+_RPC_S2 = ReadPixelColorSpec.target.__set__
+_RPC_S3 = ReadPixelColorSpec.match_mode.__set__
+_RPC_S4 = ReadPixelColorSpec.index.__set__
+_RPC_S5 = ReadPixelColorSpec.radius_px.__set__
+_RPC_S6 = ReadPixelColorSpec.expect_hex.__set__
+_RPC_S7 = ReadPixelColorSpec.expect_color_name.__set__
+_RPC_S8 = ReadPixelColorSpec.tolerance.__set__
+
+
+def _new_read_pixel_color_spec(
+    x: int | None,
+    y: int | None,
+    target: str,
+    match_mode: str,
+    index: int,
+    radius_px: int,
+    expect_hex: str,
+    expect_color_name: str,
+    tolerance: int,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadPixelColorSpec,
+    _s0: Any = _RPC_S0,
+    _s1: Any = _RPC_S1,
+    _s2: Any = _RPC_S2,
+    _s3: Any = _RPC_S3,
+    _s4: Any = _RPC_S4,
+    _s5: Any = _RPC_S5,
+    _s6: Any = _RPC_S6,
+    _s7: Any = _RPC_S7,
+    _s8: Any = _RPC_S8,
+) -> ReadPixelColorSpec:
+    obj = _new(_cls)
+    _s0(obj, x)
+    _s1(obj, y)
+    _s2(obj, target)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, radius_px)
+    _s6(obj, expect_hex)
+    _s7(obj, expect_color_name)
+    _s8(obj, tolerance)
+    return obj
+
+
 @dataclass
 class ReadPixelColorOutcome:
     ok: bool
@@ -2718,8 +3013,8 @@ def parse_read_pixel_color_spec(raw: dict[str, Any], *, index: int = 0) -> ReadP
             raise ValueError(f"Validation failed at 'actions[{index}].y': integer in [0, 1000] required")
         x_val = x_raw if type(x_raw) is int else int(x_raw)
         y_val = y_raw if type(y_raw) is int else int(y_raw)
-        if len(raw) == 3 and "kind" in raw:
-            return ReadPixelColorSpec(x_val, y_val)
+        if len(raw) <= (3 if "kind" in raw else 2):
+            return _new_read_pixel_color_spec(x_val, y_val, "", "contains", 0, 0, "", "", 16)
 
     target = ""
     if "target" in raw:
@@ -2787,7 +3082,7 @@ def parse_read_pixel_color_spec(raw: dict[str, Any], *, index: int = 0) -> ReadP
             raise ValueError(f"Validation failed at 'actions[{index}].tolerance': integer in [0, 255] required")
         tol = v if type(v) is int else int(v)
 
-    return ReadPixelColorSpec(x_val, y_val, target, mm, idx_v, rad, exp_hex, exp_cname, tol)
+    return _new_read_pixel_color_spec(x_val, y_val, target, mm, idx_v, rad, exp_hex, exp_cname, tol)
 
 
 def _default_native_sample_pixel(px_x: int, px_y: int, radius_px: int) -> tuple[int, int, int, int] | None:
@@ -3037,6 +3332,40 @@ class ReadProgressBarSpec:
     expect_max_percent: float | None = None
 
 
+_RPB_S0 = ReadProgressBarSpec.target.__set__
+_RPB_S1 = ReadProgressBarSpec.match_mode.__set__
+_RPB_S2 = ReadProgressBarSpec.max_items.__set__
+_RPB_S3 = ReadProgressBarSpec.require_found.__set__
+_RPB_S4 = ReadProgressBarSpec.expect_min_percent.__set__
+_RPB_S5 = ReadProgressBarSpec.expect_max_percent.__set__
+
+
+def _new_read_progress_bar_spec(
+    target: str,
+    match_mode: str,
+    max_items: int,
+    require_found: bool,
+    expect_min_percent: float | None,
+    expect_max_percent: float | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadProgressBarSpec,
+    _s0: Any = _RPB_S0,
+    _s1: Any = _RPB_S1,
+    _s2: Any = _RPB_S2,
+    _s3: Any = _RPB_S3,
+    _s4: Any = _RPB_S4,
+    _s5: Any = _RPB_S5,
+) -> ReadProgressBarSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, match_mode)
+    _s2(obj, max_items)
+    _s3(obj, require_found)
+    _s4(obj, expect_min_percent)
+    _s5(obj, expect_max_percent)
+    return obj
+
+
 @dataclass
 class ReadProgressBarOutcome:
     ok: bool
@@ -3085,7 +3414,7 @@ def parse_read_progress_bar_spec(raw: dict[str, Any], *, index: int = 0) -> Read
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadProgressBarSpec()
+        return _new_read_progress_bar_spec("", "contains", 16, False, None, None)
 
     target = ""
     if "target" in raw:
@@ -3096,7 +3425,7 @@ def parse_read_progress_bar_spec(raw: dict[str, Any], *, index: int = 0) -> Read
             else:
                 raise ValueError(f"Validation failed at 'actions[{index}].target': string required")
         if len(raw) == 2 and "kind" in raw:
-            return ReadProgressBarSpec(target)
+            return _new_read_progress_bar_spec(target, "contains", 16, False, None, None)
 
     mm = "contains"
     if "match_mode" in raw:
@@ -3167,7 +3496,7 @@ def parse_read_progress_bar_spec(raw: dict[str, Any], *, index: int = 0) -> Read
             f"Validation failed at 'actions[{index}]': expect_min_percent must be <= expect_max_percent"
         )
 
-    return ReadProgressBarSpec(target, mm, max_it, req_f, min_p, max_p)
+    return _new_read_progress_bar_spec(target, mm, max_it, req_f, min_p, max_p)
 
 
 def _default_native_progress_bars(fg_hwnd: int, monitor: Any, spec: ReadProgressBarSpec) -> dict[str, Any] | None:
@@ -3400,6 +3729,28 @@ class ReadTooltipSpec:
     expect_contains: str = ""
 
 
+_RTT_S0 = ReadTooltipSpec.max_items.__set__
+_RTT_S1 = ReadTooltipSpec.require_found.__set__
+_RTT_S2 = ReadTooltipSpec.expect_contains.__set__
+
+
+def _new_read_tooltip_spec(
+    max_items: int,
+    require_found: bool,
+    expect_contains: str,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadTooltipSpec,
+    _s0: Any = _RTT_S0,
+    _s1: Any = _RTT_S1,
+    _s2: Any = _RTT_S2,
+) -> ReadTooltipSpec:
+    obj = _new(_cls)
+    _s0(obj, max_items)
+    _s1(obj, require_found)
+    _s2(obj, expect_contains)
+    return obj
+
+
 @dataclass
 class ReadTooltipOutcome:
     ok: bool
@@ -3446,7 +3797,7 @@ def parse_read_tooltip_spec(raw: dict[str, Any], *, index: int = 0) -> ReadToolt
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadTooltipSpec()
+        return _new_read_tooltip_spec(12, False, "")
 
     max_it = 12
     if "max_items" in raw:
@@ -3470,7 +3821,7 @@ def parse_read_tooltip_spec(raw: dict[str, Any], *, index: int = 0) -> ReadToolt
             else:
                 raise ValueError(f"Validation failed at 'actions[{index}].expect_contains': string required")
 
-    return ReadTooltipSpec(max_it, req_f, exp_c)
+    return _new_read_tooltip_spec(max_it, req_f, exp_c)
 
 
 def _default_native_tooltips(fg_hwnd: int, monitor: Any, spec: ReadTooltipSpec) -> dict[str, Any] | None:
@@ -3639,6 +3990,56 @@ class ReadScrollPositionSpec:
     expect_max_vertical_percent: float | None = None
 
 
+_RSP_S0 = ReadScrollPositionSpec.target.__set__
+_RSP_S1 = ReadScrollPositionSpec.control_type.__set__
+_RSP_S2 = ReadScrollPositionSpec.automation_id.__set__
+_RSP_S3 = ReadScrollPositionSpec.match_mode.__set__
+_RSP_S4 = ReadScrollPositionSpec.index.__set__
+_RSP_S5 = ReadScrollPositionSpec.require_scrollable.__set__
+_RSP_S6 = ReadScrollPositionSpec.expect_at_top.__set__
+_RSP_S7 = ReadScrollPositionSpec.expect_at_bottom.__set__
+_RSP_S8 = ReadScrollPositionSpec.expect_min_vertical_percent.__set__
+_RSP_S9 = ReadScrollPositionSpec.expect_max_vertical_percent.__set__
+
+
+def _new_read_scroll_position_spec(
+    target: str,
+    control_type: str,
+    automation_id: str,
+    match_mode: str,
+    index: int,
+    require_scrollable: bool,
+    expect_at_top: bool | None,
+    expect_at_bottom: bool | None,
+    expect_min_vertical_percent: float | None,
+    expect_max_vertical_percent: float | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadScrollPositionSpec,
+    _s0: Any = _RSP_S0,
+    _s1: Any = _RSP_S1,
+    _s2: Any = _RSP_S2,
+    _s3: Any = _RSP_S3,
+    _s4: Any = _RSP_S4,
+    _s5: Any = _RSP_S5,
+    _s6: Any = _RSP_S6,
+    _s7: Any = _RSP_S7,
+    _s8: Any = _RSP_S8,
+    _s9: Any = _RSP_S9,
+) -> ReadScrollPositionSpec:
+    obj = _new(_cls)
+    _s0(obj, target)
+    _s1(obj, control_type)
+    _s2(obj, automation_id)
+    _s3(obj, match_mode)
+    _s4(obj, index)
+    _s5(obj, require_scrollable)
+    _s6(obj, expect_at_top)
+    _s7(obj, expect_at_bottom)
+    _s8(obj, expect_min_vertical_percent)
+    _s9(obj, expect_max_vertical_percent)
+    return obj
+
+
 @dataclass
 class ReadScrollPositionOutcome:
     ok: bool
@@ -3721,7 +4122,7 @@ def parse_read_scroll_position_spec(raw: dict[str, Any], *, index: int = 0) -> R
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadScrollPositionSpec()
+        return _new_read_scroll_position_spec("", "", "", "contains", 0, False, None, None, None, None)
 
     target = ""
     if "target" in raw:
@@ -3835,7 +4236,7 @@ def parse_read_scroll_position_spec(raw: dict[str, Any], *, index: int = 0) -> R
             f"Validation failed at 'actions[{index}]': expect_min_vertical_percent must be <= expect_max_vertical_percent"
         )
 
-    return ReadScrollPositionSpec(target, control_type, automation_id, mm, idx_v, req_s, exp_top, exp_bot, min_v, max_v)
+    return _new_read_scroll_position_spec(target, control_type, automation_id, mm, idx_v, req_s, exp_top, exp_bot, min_v, max_v)
 
 
 def _default_native_scroll_position(
@@ -4079,6 +4480,28 @@ class ReadCursorStateSpec:
     expect_visible: bool | None = None
 
 
+_RCUR_S0 = ReadCursorStateSpec.expect_shape.__set__
+_RCUR_S1 = ReadCursorStateSpec.expect_not_busy.__set__
+_RCUR_S2 = ReadCursorStateSpec.expect_visible.__set__
+
+
+def _new_read_cursor_state_spec(
+    expect_shape: str,
+    expect_not_busy: bool,
+    expect_visible: bool | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadCursorStateSpec,
+    _s0: Any = _RCUR_S0,
+    _s1: Any = _RCUR_S1,
+    _s2: Any = _RCUR_S2,
+) -> ReadCursorStateSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_shape)
+    _s1(obj, expect_not_busy)
+    _s2(obj, expect_visible)
+    return obj
+
+
 @dataclass
 class ReadCursorStateOutcome:
     ok: bool
@@ -4135,7 +4558,7 @@ def parse_read_cursor_state_spec(raw: dict[str, Any], *, index: int = 0) -> Read
         raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
     if len(raw) <= 1:
-        return ReadCursorStateSpec()
+        return _new_read_cursor_state_spec("", False, None)
 
     sh = ""
     if "expect_shape" in raw:
@@ -4163,7 +4586,7 @@ def parse_read_cursor_state_spec(raw: dict[str, Any], *, index: int = 0) -> Read
                 raise ValueError(f"Validation failed at 'actions[{index}].expect_visible': boolean required")
             vis = v
 
-    return ReadCursorStateSpec(sh, nb, vis)
+    return _new_read_cursor_state_spec(sh, nb, vis)
 
 
 def _default_native_cursor_state(monitor: Any) -> dict[str, Any] | None:
@@ -17668,6 +18091,357 @@ async def execute_read_virtualization_and_sandbox_posture(
         reason=(
             f"read_virtualization_and_sandbox_posture: env={env_cat}, vm={is_vm}, hypervisor={hyp_act}, "
             f"vbs={vbs}, hvci={hvci}, hyper_v={hv_role}, wsl={wsl}, sandbox_capable={sbx} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 81st Zero-Coordinate Semantic Primitive: `read_display_color_and_icm_profile`
+# ---------------------------------------------------------------------------
+
+_VALID_COLOR_FILTER_MODES = frozenset(
+    ("none", "grayscale", "inverted", "grayscale_inverted", "deuteranopia", "protanopia", "tritanopia", "other")
+)
+
+_READ_COLOR_ICM_ALLOWED_FIELDS = frozenset(
+    (
+        "kind",
+        "expect_true_color",
+        "expect_color_filter_active",
+        "expect_color_filter_mode",
+        "expect_magnifier_inversion",
+        "expect_has_icm_profile",
+        "expect_pixel_colors_untransformed",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
+class ReadDisplayColorAndIcmProfileSpec:
+    expect_true_color: bool | None = None
+    expect_color_filter_active: bool | None = None
+    expect_color_filter_mode: str = ""
+    expect_magnifier_inversion: bool | None = None
+    expect_has_icm_profile: bool | None = None
+    expect_pixel_colors_untransformed: bool | None = None
+
+
+_RDCIP_S0 = ReadDisplayColorAndIcmProfileSpec.expect_true_color.__set__
+_RDCIP_S1 = ReadDisplayColorAndIcmProfileSpec.expect_color_filter_active.__set__
+_RDCIP_S2 = ReadDisplayColorAndIcmProfileSpec.expect_color_filter_mode.__set__
+_RDCIP_S3 = ReadDisplayColorAndIcmProfileSpec.expect_magnifier_inversion.__set__
+_RDCIP_S4 = ReadDisplayColorAndIcmProfileSpec.expect_has_icm_profile.__set__
+_RDCIP_S5 = ReadDisplayColorAndIcmProfileSpec.expect_pixel_colors_untransformed.__set__
+
+
+def _new_read_display_color_and_icm_profile_spec(
+    expect_true_color: bool | None,
+    expect_color_filter_active: bool | None,
+    expect_color_filter_mode: str,
+    expect_magnifier_inversion: bool | None,
+    expect_has_icm_profile: bool | None,
+    expect_pixel_colors_untransformed: bool | None,
+    _new: Any = _OBJ_NEW,
+    _cls: Any = ReadDisplayColorAndIcmProfileSpec,
+    _s0: Any = _RDCIP_S0,
+    _s1: Any = _RDCIP_S1,
+    _s2: Any = _RDCIP_S2,
+    _s3: Any = _RDCIP_S3,
+    _s4: Any = _RDCIP_S4,
+    _s5: Any = _RDCIP_S5,
+) -> ReadDisplayColorAndIcmProfileSpec:
+    obj = _new(_cls)
+    _s0(obj, expect_true_color)
+    _s1(obj, expect_color_filter_active)
+    _s2(obj, expect_color_filter_mode)
+    _s3(obj, expect_magnifier_inversion)
+    _s4(obj, expect_has_icm_profile)
+    _s5(obj, expect_pixel_colors_untransformed)
+    return obj
+
+
+@dataclass
+class ReadDisplayColorAndIcmProfileOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    bits_per_pixel: int = 32
+    color_planes: int = 1
+    color_resolution_bits: int = 24
+    is_true_color: bool = True
+    has_icm_profile: bool = False
+    is_custom_non_srgb_icm: bool = False
+    color_filter_active: bool = False
+    color_filter_mode: str = "none"
+    magnifier_color_inversion_active: bool = False
+    system_window_contrast_ratio: float = 21.0
+    pixel_colors_untransformed: bool = True
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = AuthTier.TIER_0_DEFAULT_OPEN.value
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "bits_per_pixel": self.bits_per_pixel,
+            "color_planes": self.color_planes,
+            "color_resolution_bits": self.color_resolution_bits,
+            "is_true_color": self.is_true_color,
+            "has_icm_profile": self.has_icm_profile,
+            "is_custom_non_srgb_icm": self.is_custom_non_srgb_icm,
+            "color_filter_active": self.color_filter_active,
+            "color_filter_mode": self.color_filter_mode,
+            "magnifier_color_inversion_active": self.magnifier_color_inversion_active,
+            "system_window_contrast_ratio": self.system_window_contrast_ratio,
+            "pixel_colors_untransformed": self.pixel_colors_untransformed,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_display_color_and_icm_profile_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadDisplayColorAndIcmProfileSpec:
+    """Validates a `kind: 'read_display_color_and_icm_profile'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_display_color_and_icm_profile action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_display_color_and_icm_profile"
+        and kind_v.strip().lower() != "read_display_color_and_icm_profile"
+    ):
+        raise ValueError("action kind must be 'read_display_color_and_icm_profile'")
+    if not (raw.keys() <= _READ_COLOR_ICM_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_COLOR_ICM_ALLOWED_FIELDS)
+        raise ValueError(
+            f"read_display_color_and_icm_profile has unsupported fields: {', '.join(unknown)}"
+        )
+
+    if len(raw) == 1:
+        return _new_read_display_color_and_icm_profile_spec(None, None, "", None, None, None)
+
+    exp_tc: bool | None = None
+    if "expect_true_color" in raw:
+        exp_tc = raw["expect_true_color"]
+        if exp_tc is not None and type(exp_tc) is not bool:
+            raise ValueError("read_display_color_and_icm_profile.expect_true_color must be a boolean")
+
+    exp_cfa: bool | None = None
+    if "expect_color_filter_active" in raw:
+        exp_cfa = raw["expect_color_filter_active"]
+        if exp_cfa is not None and type(exp_cfa) is not bool:
+            raise ValueError("read_display_color_and_icm_profile.expect_color_filter_active must be a boolean")
+
+    exp_cfm = ""
+    if "expect_color_filter_mode" in raw:
+        v = raw["expect_color_filter_mode"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_display_color_and_icm_profile.expect_color_filter_mode must be a string")
+            exp_cfm = v if v in _VALID_COLOR_FILTER_MODES else v.strip().lower()
+            if exp_cfm and exp_cfm not in _VALID_COLOR_FILTER_MODES:
+                raise ValueError(
+                    f"read_display_color_and_icm_profile.expect_color_filter_mode must be one of {sorted(_VALID_COLOR_FILTER_MODES)}"
+                )
+
+    exp_mag: bool | None = None
+    if "expect_magnifier_inversion" in raw:
+        exp_mag = raw["expect_magnifier_inversion"]
+        if exp_mag is not None and type(exp_mag) is not bool:
+            raise ValueError("read_display_color_and_icm_profile.expect_magnifier_inversion must be a boolean")
+
+    exp_icm: bool | None = None
+    if "expect_has_icm_profile" in raw:
+        exp_icm = raw["expect_has_icm_profile"]
+        if exp_icm is not None and type(exp_icm) is not bool:
+            raise ValueError("read_display_color_and_icm_profile.expect_has_icm_profile must be a boolean")
+
+    exp_untr: bool | None = None
+    if "expect_pixel_colors_untransformed" in raw:
+        exp_untr = raw["expect_pixel_colors_untransformed"]
+        if exp_untr is not None and type(exp_untr) is not bool:
+            raise ValueError("read_display_color_and_icm_profile.expect_pixel_colors_untransformed must be a boolean")
+
+    return _new_read_display_color_and_icm_profile_spec(exp_tc, exp_cfa, exp_cfm, exp_mag, exp_icm, exp_untr)
+
+
+def _default_native_display_color_and_icm_profile() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_display_color_and_icm_profile
+
+        return read_win32_display_color_and_icm_profile()
+    except Exception:
+        return None
+
+
+async def execute_read_display_color_and_icm_profile(
+    spec: ReadDisplayColorAndIcmProfileSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_color_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadDisplayColorAndIcmProfileOutcome:
+    """Executes `kind: 'read_display_color_and_icm_profile'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadDisplayColorAndIcmProfileOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_display_color_and_icm_profile",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadDisplayColorAndIcmProfileOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_display_color_and_icm_profile blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = (
+        native_color_fn
+        if native_color_fn is not None
+        else _default_native_display_color_and_icm_profile
+    )
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadDisplayColorAndIcmProfileOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="display_color_icm_unavailable",
+            reason=f"read_display_color_and_icm_profile: Win32 display color/ICM API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    bpp = max(1, int(raw.get("bits_per_pixel") or 32))
+    planes = max(1, int(raw.get("color_planes") or 1))
+    col_res = max(1, int(raw.get("color_resolution_bits") or 24))
+    is_tc = bool(raw.get("is_true_color", bpp >= 24 and col_res >= 24))
+    has_icm = bool(raw.get("has_icm_profile", False))
+    cust_icm = bool(raw.get("is_custom_non_srgb_icm", False))
+    cf_act = bool(raw.get("color_filter_active", False))
+    cf_mode = str(raw.get("color_filter_mode") or "none").strip().lower()
+    if cf_mode not in _VALID_COLOR_FILTER_MODES:
+        cf_mode = "other" if cf_act else "none"
+    mag_inv = bool(raw.get("magnifier_color_inversion_active", False))
+    contrast = round(float(raw.get("system_window_contrast_ratio", 21.0)), 2)
+    untr = bool(raw.get("pixel_colors_untransformed", is_tc and (not cf_act) and (not mag_inv)))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "bits_per_pixel": bpp,
+        "color_planes": planes,
+        "color_resolution_bits": col_res,
+        "is_true_color": is_tc,
+        "has_icm_profile": has_icm,
+        "is_custom_non_srgb_icm": cust_icm,
+        "color_filter_active": cf_act,
+        "color_filter_mode": cf_mode,
+        "magnifier_color_inversion_active": mag_inv,
+        "system_window_contrast_ratio": contrast,
+        "pixel_colors_untransformed": untr,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_true_color is not None and is_tc != spec.expect_true_color:
+        return ReadDisplayColorAndIcmProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="true_color_mismatch",
+            reason=f"read_display_color_and_icm_profile expected is_true_color={spec.expect_true_color}, got {is_tc} ({bpp}bpp/{col_res}-bit) ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_color_filter_active is not None and cf_act != spec.expect_color_filter_active:
+        return ReadDisplayColorAndIcmProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="color_filter_active_mismatch",
+            reason=f"read_display_color_and_icm_profile expected color_filter_active={spec.expect_color_filter_active}, got {cf_act} ({cf_mode}) ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_color_filter_mode and cf_mode != spec.expect_color_filter_mode:
+        return ReadDisplayColorAndIcmProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="color_filter_mode_mismatch",
+            reason=f"read_display_color_and_icm_profile expected color_filter_mode={spec.expect_color_filter_mode!r}, got {cf_mode!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_magnifier_inversion is not None and mag_inv != spec.expect_magnifier_inversion:
+        return ReadDisplayColorAndIcmProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="magnifier_inversion_mismatch",
+            reason=f"read_display_color_and_icm_profile expected magnifier_color_inversion_active={spec.expect_magnifier_inversion}, got {mag_inv} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_has_icm_profile is not None and has_icm != spec.expect_has_icm_profile:
+        return ReadDisplayColorAndIcmProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="icm_profile_mismatch",
+            reason=f"read_display_color_and_icm_profile expected has_icm_profile={spec.expect_has_icm_profile}, got {has_icm} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_pixel_colors_untransformed is not None and untr != spec.expect_pixel_colors_untransformed:
+        return ReadDisplayColorAndIcmProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="pixel_colors_transformed_mismatch",
+            reason=f"read_display_color_and_icm_profile expected pixel_colors_untransformed={spec.expect_pixel_colors_untransformed}, got {untr} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadDisplayColorAndIcmProfileOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_display_color_and_icm_profile: {bpp}bpp/{col_res}-bit, icm={has_icm} (custom={cust_icm}), "
+            f"color_filter={cf_mode}, mag_invert={mag_inv}, contrast={contrast}:1, untransformed={untr} in {elapsed:.2f} ms"
         ),
         **common,
     )
