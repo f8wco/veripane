@@ -7198,7 +7198,7 @@ _READ_PROCESS_LIST_ALLOWED_FIELDS = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadProcessListSpec:
     name: str = ""
     match_mode: str = "contains"  # "contains" | "exact" | "regex"
@@ -7251,79 +7251,104 @@ class ReadProcessListOutcome:
 
 
 def parse_read_process_list_spec(raw: dict[str, Any], *, index: int = 0) -> ReadProcessListSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_process_list":
-        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_process_list'")
-    extra = sorted(set(raw.keys()) - _READ_PROCESS_LIST_ALLOWED_FIELDS)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+        raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_process_list'")
+    if not (raw.keys() <= _READ_PROCESS_LIST_ALLOWED_FIELDS):
+        extra = sorted(raw.keys() - _READ_PROCESS_LIST_ALLOWED_FIELDS)
+        raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
 
-    nm_raw = raw.get("name", "")
-    if nm_raw is None:
-        nm_raw = ""
-    if not isinstance(nm_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.name': string required")
-    nm_s = nm_raw.strip()
+    if len(raw) == 1:
+        return ReadProcessListSpec()
 
-    mm = raw.get("match_mode", "contains")
-    if not isinstance(mm, str) or mm not in VALID_MATCH_MODES:
-        raise ValueError(f"Validation failed at '{prefix}.match_mode': must be one of {sorted(VALID_MATCH_MODES)}")
+    nm_s = ""
+    if "name" in raw:
+        v = raw["name"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                nm_s = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].name': string required")
+
+    mm = "contains"
+    if "match_mode" in raw:
+        mm = raw["match_mode"]
+        if (type(mm) is not str and not isinstance(mm, str)) or mm not in VALID_MATCH_MODES:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].match_mode': must be one of {sorted(VALID_MATCH_MODES)}"
+            )
 
     compiled: re.Pattern[str] | None = None
     if mm == "regex" and nm_s:
         try:
             compiled = re.compile(nm_s, re.IGNORECASE)
         except re.error as exc:
-            raise ValueError(f"Validation failed at '{prefix}.name': invalid regex ({exc})") from exc
+            raise ValueError(f"Validation failed at 'actions[{index}].name': invalid regex ({exc})") from exc
 
-    for bname in ("include_memory", "top_by_memory", "require_running", "expect_not_running"):
-        bv = raw.get(bname, False)
-        if not isinstance(bv, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{bname}': boolean required")
+    inc_mem = False
+    if "include_memory" in raw:
+        inc_mem = raw["include_memory"]
+        if type(inc_mem) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_memory': boolean required")
 
-    req_run = bool(raw.get("require_running", False))
-    exp_not = bool(raw.get("expect_not_running", False))
+    top_mem = False
+    if "top_by_memory" in raw:
+        top_mem = raw["top_by_memory"]
+        if type(top_mem) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].top_by_memory': boolean required")
+
+    req_run = False
+    if "require_running" in raw:
+        req_run = raw["require_running"]
+        if type(req_run) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_running': boolean required")
+
+    exp_not = False
+    if "expect_not_running" in raw:
+        exp_not = raw["expect_not_running"]
+        if type(exp_not) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_not_running': boolean required")
+
     if req_run and exp_not:
-        raise ValueError(f"Validation failed at '{prefix}': require_running and expect_not_running are mutually exclusive")
+        raise ValueError(
+            f"Validation failed at 'actions[{index}]': require_running and expect_not_running are mutually exclusive"
+        )
 
-    max_it = raw.get("max_items", 50)
-    if isinstance(max_it, bool) or not isinstance(max_it, int) or max_it < 1 or max_it > 200:
-        raise ValueError(f"Validation failed at '{prefix}.max_items': integer in [1, 200] required")
+    max_it = 50
+    if "max_items" in raw:
+        v = raw["max_items"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 200:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_items': integer in [1, 200] required")
+        max_it = v if type(v) is int else int(v)
 
-    min_c_raw = raw.get("expect_min_count")
     min_c: int | None = None
-    if min_c_raw is not None:
-        if isinstance(min_c_raw, bool) or not isinstance(min_c_raw, int) or min_c_raw < 0 or min_c_raw > 1000:
-            raise ValueError(f"Validation failed at '{prefix}.expect_min_count': integer in [0, 1000] required")
-        min_c = int(min_c_raw)
+    if "expect_min_count" in raw:
+        v = raw["expect_min_count"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 1000:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_count': integer in [0, 1000] required"
+                )
+            min_c = v if type(v) is int else int(v)
 
-    max_c_raw = raw.get("expect_max_count")
     max_c: int | None = None
-    if max_c_raw is not None:
-        if isinstance(max_c_raw, bool) or not isinstance(max_c_raw, int) or max_c_raw < 0 or max_c_raw > 1000:
-            raise ValueError(f"Validation failed at '{prefix}.expect_max_count': integer in [0, 1000] required")
-        max_c = int(max_c_raw)
+    if "expect_max_count" in raw:
+        v = raw["expect_max_count"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 1000:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_count': integer in [0, 1000] required"
+                )
+            max_c = v if type(v) is int else int(v)
 
     if min_c is not None and max_c is not None and min_c > max_c:
-        raise ValueError(f"Validation failed at '{prefix}': expect_min_count must be <= expect_max_count")
+        raise ValueError(f"Validation failed at 'actions[{index}]': expect_min_count must be <= expect_max_count")
 
-    top_mem = bool(raw.get("top_by_memory", False))
-    inc_mem = bool(raw.get("include_memory", False)) or top_mem
+    if top_mem:
+        inc_mem = True
 
-    return ReadProcessListSpec(
-        name=nm_s,
-        match_mode=mm,
-        include_memory=inc_mem,
-        top_by_memory=top_mem,
-        max_items=int(max_it),
-        require_running=req_run,
-        expect_not_running=exp_not,
-        expect_min_count=min_c,
-        expect_max_count=max_c,
-        compiled_regex=compiled,
-    )
+    return ReadProcessListSpec(nm_s, mm, inc_mem, top_mem, max_it, req_run, exp_not, min_c, max_c, compiled)
 
 
 def _default_native_process_list(spec: ReadProcessListSpec) -> dict[str, Any] | None:
@@ -7508,7 +7533,7 @@ _READ_DISK_SPACE_ALLOWED_FIELDS = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadDiskSpaceSpec:
     drive: str = ""  # "" or normalized "C:"
     include_removable: bool = False
@@ -7562,73 +7587,108 @@ class ReadDiskSpaceOutcome:
 
 
 def parse_read_disk_space_spec(raw: dict[str, Any], *, index: int = 0) -> ReadDiskSpaceSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_disk_space":
-        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_disk_space'")
-    extra = sorted(set(raw.keys()) - _READ_DISK_SPACE_ALLOWED_FIELDS)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+        raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_disk_space'")
+    if not (raw.keys() <= _READ_DISK_SPACE_ALLOWED_FIELDS):
+        extra = sorted(raw.keys() - _READ_DISK_SPACE_ALLOWED_FIELDS)
+        raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
 
-    drv_raw = raw.get("drive", "")
-    if drv_raw is None:
-        drv_raw = ""
-    if not isinstance(drv_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.drive': string required")
-    drv_clean = drv_raw.strip().upper().rstrip("\\/:")
-    if drv_clean:
-        if len(drv_clean) != 1 or not ("A" <= drv_clean <= "Z"):
-            raise ValueError(
-                f"Validation failed at '{prefix}.drive': expected single drive letter (e.g. 'C' or 'C:')"
-            )
-        drv_norm = f"{drv_clean}:"
-    else:
-        drv_norm = ""
+    if len(raw) == 1:
+        return ReadDiskSpaceSpec()
 
-    for bname in ("include_removable", "include_network", "require_drive"):
-        bv = raw.get(bname, False)
-        if not isinstance(bv, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{bname}': boolean required")
+    drv_norm = ""
+    if "drive" in raw:
+        v = raw["drive"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].drive': string required")
+            if len(v) == 1 and "A" <= v <= "Z":
+                drv_norm = f"{v}:"
+            elif len(v) == 2 and v[1] == ":" and "A" <= v[0] <= "Z":
+                drv_norm = v
+            else:
+                drv_clean = v.strip().upper().rstrip("\\/:")
+                if drv_clean:
+                    if len(drv_clean) != 1 or not ("A" <= drv_clean <= "Z"):
+                        raise ValueError(
+                            f"Validation failed at 'actions[{index}].drive': expected single drive letter (e.g. 'C' or 'C:')"
+                        )
+                    drv_norm = f"{drv_clean}:"
 
-    min_gb_raw = raw.get("expect_min_free_gb")
+    inc_rem = False
+    if "include_removable" in raw:
+        inc_rem = raw["include_removable"]
+        if type(inc_rem) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_removable': boolean required")
+
+    inc_net = False
+    if "include_network" in raw:
+        inc_net = raw["include_network"]
+        if type(inc_net) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].include_network': boolean required")
+
+    req_drv = False
+    if "require_drive" in raw:
+        req_drv = raw["require_drive"]
+        if type(req_drv) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].require_drive': boolean required")
+
     min_gb: float | None = None
-    if min_gb_raw is not None:
-        if isinstance(min_gb_raw, bool) or not isinstance(min_gb_raw, (int, float)) or float(min_gb_raw) < 0.0:
-            raise ValueError(f"Validation failed at '{prefix}.expect_min_free_gb': number >= 0 required")
-        min_gb = float(min_gb_raw)
+    if "expect_min_free_gb" in raw:
+        v = raw["expect_min_free_gb"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                fv = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_min_free_gb': number >= 0 required")
+            else:
+                fv = float(v)
+            if fv < 0.0:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_min_free_gb': number >= 0 required")
+            min_gb = fv
 
-    min_pct_raw = raw.get("expect_min_free_pct")
     min_pct: float | None = None
-    if min_pct_raw is not None:
-        if (
-            isinstance(min_pct_raw, bool)
-            or not isinstance(min_pct_raw, (int, float))
-            or not (0.0 <= float(min_pct_raw) <= 100.0)
-        ):
-            raise ValueError(f"Validation failed at '{prefix}.expect_min_free_pct': number in [0, 100] required")
-        min_pct = float(min_pct_raw)
+    if "expect_min_free_pct" in raw:
+        v = raw["expect_min_free_pct"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                fv = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_free_pct': number in [0, 100] required"
+                )
+            else:
+                fv = float(v)
+            if fv < 0.0 or fv > 100.0:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_free_pct': number in [0, 100] required"
+                )
+            min_pct = fv
 
-    max_used_raw = raw.get("expect_max_used_pct")
     max_used: float | None = None
-    if max_used_raw is not None:
-        if (
-            isinstance(max_used_raw, bool)
-            or not isinstance(max_used_raw, (int, float))
-            or not (0.0 <= float(max_used_raw) <= 100.0)
-        ):
-            raise ValueError(f"Validation failed at '{prefix}.expect_max_used_pct': number in [0, 100] required")
-        max_used = float(max_used_raw)
+    if "expect_max_used_pct" in raw:
+        v = raw["expect_max_used_pct"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                fv = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_used_pct': number in [0, 100] required"
+                )
+            else:
+                fv = float(v)
+            if fv < 0.0 or fv > 100.0:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_used_pct': number in [0, 100] required"
+                )
+            max_used = fv
 
-    return ReadDiskSpaceSpec(
-        drive=drv_norm,
-        include_removable=bool(raw.get("include_removable", False)),
-        include_network=bool(raw.get("include_network", False)),
-        require_drive=bool(raw.get("require_drive", False)),
-        expect_min_free_gb=min_gb,
-        expect_min_free_pct=min_pct,
-        expect_max_used_pct=max_used,
-    )
+    return ReadDiskSpaceSpec(drv_norm, inc_rem, inc_net, req_drv, min_gb, min_pct, max_used)
 
 
 def _default_native_disk_space(spec: ReadDiskSpaceSpec) -> dict[str, Any] | None:
@@ -7820,7 +7880,7 @@ _READ_DISPLAY_THEME_ALLOWED_FIELDS = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadDisplayThemeSpec:
     expect_apps_theme: str = ""  # "" | "light" | "dark"
     expect_system_theme: str = ""  # "" | "light" | "dark"
@@ -7877,42 +7937,62 @@ class ReadDisplayThemeOutcome:
 
 
 def parse_read_display_theme_spec(raw: dict[str, Any], *, index: int = 0) -> ReadDisplayThemeSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_display_theme":
-        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_display_theme'")
-    extra = sorted(set(raw.keys()) - _READ_DISPLAY_THEME_ALLOWED_FIELDS)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+        raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_display_theme'")
+    if not (raw.keys() <= _READ_DISPLAY_THEME_ALLOWED_FIELDS):
+        extra = sorted(raw.keys() - _READ_DISPLAY_THEME_ALLOWED_FIELDS)
+        raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
 
-    themes: dict[str, str] = {}
-    for tname in ("expect_apps_theme", "expect_system_theme"):
-        tv = raw.get(tname, "")
-        if tv is None:
-            tv = ""
-        if not isinstance(tv, str):
-            raise ValueError(f"Validation failed at '{prefix}.{tname}': string required")
-        tv_norm = tv.strip().lower()
-        if tv_norm not in _VALID_THEME_MODES:
-            raise ValueError(f"Validation failed at '{prefix}.{tname}': must be '', 'light', or 'dark'")
-        themes[tname] = tv_norm
+    if len(raw) == 1:
+        return ReadDisplayThemeSpec()
 
-    opt_bools: dict[str, bool | None] = {}
-    for bname in ("expect_high_contrast", "expect_transparency", "expect_animations", "expect_taskbar_auto_hide"):
-        bv = raw.get(bname)
-        if bv is not None and not isinstance(bv, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{bname}': boolean required")
-        opt_bools[bname] = bv
+    exp_apps = ""
+    if "expect_apps_theme" in raw:
+        v = raw["expect_apps_theme"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_apps_theme': string required")
+            exp_apps = v if v in _VALID_THEME_MODES else v.strip().lower()
+            if exp_apps not in _VALID_THEME_MODES:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_apps_theme': must be '', 'light', or 'dark'")
 
-    return ReadDisplayThemeSpec(
-        expect_apps_theme=themes["expect_apps_theme"],
-        expect_system_theme=themes["expect_system_theme"],
-        expect_high_contrast=opt_bools["expect_high_contrast"],
-        expect_transparency=opt_bools["expect_transparency"],
-        expect_animations=opt_bools["expect_animations"],
-        expect_taskbar_auto_hide=opt_bools["expect_taskbar_auto_hide"],
-    )
+    exp_sys = ""
+    if "expect_system_theme" in raw:
+        v = raw["expect_system_theme"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_system_theme': string required")
+            exp_sys = v if v in _VALID_THEME_MODES else v.strip().lower()
+            if exp_sys not in _VALID_THEME_MODES:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_system_theme': must be '', 'light', or 'dark'")
+
+    exp_hc: bool | None = None
+    if "expect_high_contrast" in raw:
+        exp_hc = raw["expect_high_contrast"]
+        if exp_hc is not None and type(exp_hc) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_high_contrast': boolean required")
+
+    exp_tr: bool | None = None
+    if "expect_transparency" in raw:
+        exp_tr = raw["expect_transparency"]
+        if exp_tr is not None and type(exp_tr) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_transparency': boolean required")
+
+    exp_an: bool | None = None
+    if "expect_animations" in raw:
+        exp_an = raw["expect_animations"]
+        if exp_an is not None and type(exp_an) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_animations': boolean required")
+
+    exp_tb: bool | None = None
+    if "expect_taskbar_auto_hide" in raw:
+        exp_tb = raw["expect_taskbar_auto_hide"]
+        if exp_tb is not None and type(exp_tb) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_taskbar_auto_hide': boolean required")
+
+    return ReadDisplayThemeSpec(exp_apps, exp_sys, exp_hc, exp_tr, exp_an, exp_tb)
 
 
 def _default_native_display_theme() -> dict[str, Any] | None:
@@ -8095,7 +8175,7 @@ _READ_SYSTEM_LOCALE_ALLOWED_FIELDS = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadSystemLocaleSpec:
     expect_ui_language_prefix: str = ""
     expect_user_locale_prefix: str = ""
@@ -8161,51 +8241,64 @@ class ReadSystemLocaleOutcome:
 
 
 def parse_read_system_locale_spec(raw: dict[str, Any], *, index: int = 0) -> ReadSystemLocaleSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_system_locale":
-        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_system_locale'")
-    extra = sorted(set(raw.keys()) - _READ_SYSTEM_LOCALE_ALLOWED_FIELDS)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+        raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_system_locale'")
+    if not (raw.keys() <= _READ_SYSTEM_LOCALE_ALLOWED_FIELDS):
+        extra = sorted(raw.keys() - _READ_SYSTEM_LOCALE_ALLOWED_FIELDS)
+        raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
 
-    strs: dict[str, str] = {}
-    for fname, max_len in (
-        ("expect_ui_language_prefix", 32),
-        ("expect_user_locale_prefix", 32),
-        ("expect_decimal_separator", 4),
-    ):
-        sv = raw.get(fname, "")
-        if sv is None:
-            sv = ""
-        if not isinstance(sv, str):
-            raise ValueError(f"Validation failed at '{prefix}.{fname}': string required")
-        sv_s = sv.strip()
-        if len(sv_s) > max_len:
-            raise ValueError(f"Validation failed at '{prefix}.{fname}': max length {max_len}")
-        strs[fname] = sv_s
+    if len(raw) == 1:
+        return ReadSystemLocaleSpec()
 
-    is_24 = raw.get("expect_is_24h_clock")
-    if is_24 is not None and not isinstance(is_24, bool):
-        raise ValueError(f"Validation failed at '{prefix}.expect_is_24h_clock': boolean required")
+    ui_lang = ""
+    if "expect_ui_language_prefix" in raw:
+        v = raw["expect_ui_language_prefix"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_ui_language_prefix': string required")
+            ui_lang = v.strip()
+            if len(ui_lang) > 32:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_ui_language_prefix': max length 32")
 
-    off_raw = raw.get("expect_utc_offset_minutes")
+    usr_loc = ""
+    if "expect_user_locale_prefix" in raw:
+        v = raw["expect_user_locale_prefix"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_user_locale_prefix': string required")
+            usr_loc = v.strip()
+            if len(usr_loc) > 32:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_user_locale_prefix': max length 32")
+
+    is_24: bool | None = None
+    if "expect_is_24h_clock" in raw:
+        is_24 = raw["expect_is_24h_clock"]
+        if is_24 is not None and type(is_24) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_is_24h_clock': boolean required")
+
+    dec_sep = ""
+    if "expect_decimal_separator" in raw:
+        v = raw["expect_decimal_separator"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_decimal_separator': string required")
+            dec_sep = v.strip()
+            if len(dec_sep) > 4:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_decimal_separator': max length 4")
+
     off_val: int | None = None
-    if off_raw is not None:
-        if isinstance(off_raw, bool) or not isinstance(off_raw, int) or off_raw < -720 or off_raw > 840:
-            raise ValueError(
-                f"Validation failed at '{prefix}.expect_utc_offset_minutes': integer in [-720, 840] required"
-            )
-        off_val = int(off_raw)
+    if "expect_utc_offset_minutes" in raw:
+        v = raw["expect_utc_offset_minutes"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < -720 or v > 840:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_utc_offset_minutes': integer in [-720, 840] required"
+                )
+            off_val = v if type(v) is int else int(v)
 
-    return ReadSystemLocaleSpec(
-        expect_ui_language_prefix=strs["expect_ui_language_prefix"],
-        expect_user_locale_prefix=strs["expect_user_locale_prefix"],
-        expect_is_24h_clock=is_24,
-        expect_decimal_separator=strs["expect_decimal_separator"],
-        expect_utc_offset_minutes=off_val,
-    )
+    return ReadSystemLocaleSpec(ui_lang, usr_loc, is_24, dec_sep, off_val)
 
 
 def _default_native_system_locale() -> dict[str, Any] | None:
@@ -8402,7 +8495,7 @@ _READ_INPUT_DEVICES_ALLOWED_FIELDS = frozenset(
 )
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadInputDevicesSpec:
     expect_mouse_present: bool | None = None
     expect_mouse_swapped: bool | None = None
@@ -8466,39 +8559,52 @@ class ReadInputDevicesOutcome:
 
 
 def parse_read_input_devices_spec(raw: dict[str, Any], *, index: int = 0) -> ReadInputDevicesSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': object required")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': object required")
     if raw.get("kind") != "read_input_devices":
-        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_input_devices'")
-    extra = sorted(set(raw.keys()) - _READ_INPUT_DEVICES_ALLOWED_FIELDS)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}': unexpected field(s) {extra}")
+        raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_input_devices'")
+    if not (raw.keys() <= _READ_INPUT_DEVICES_ALLOWED_FIELDS):
+        extra = sorted(raw.keys() - _READ_INPUT_DEVICES_ALLOWED_FIELDS)
+        raise ValueError(f"Validation failed at 'actions[{index}]': unexpected field(s) {extra}")
 
-    opt_bools: dict[str, bool | None] = {}
-    for bname in ("expect_mouse_present", "expect_mouse_swapped", "expect_touch_supported"):
-        bv = raw.get(bname)
-        if bv is not None and not isinstance(bv, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{bname}': boolean required")
-        opt_bools[bname] = bv
+    if len(raw) == 1:
+        return ReadInputDevicesSpec()
 
-    opt_ints: dict[str, int | None] = {}
-    for iname in ("expect_min_keyboards", "expect_min_mice"):
-        iv = raw.get(iname)
-        if iv is not None:
-            if isinstance(iv, bool) or not isinstance(iv, int) or iv < 0 or iv > 100:
-                raise ValueError(f"Validation failed at '{prefix}.{iname}': integer in [0, 100] required")
-            opt_ints[iname] = int(iv)
-        else:
-            opt_ints[iname] = None
+    exp_mp: bool | None = None
+    if "expect_mouse_present" in raw:
+        exp_mp = raw["expect_mouse_present"]
+        if exp_mp is not None and type(exp_mp) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_mouse_present': boolean required")
 
-    return ReadInputDevicesSpec(
-        expect_mouse_present=opt_bools["expect_mouse_present"],
-        expect_mouse_swapped=opt_bools["expect_mouse_swapped"],
-        expect_touch_supported=opt_bools["expect_touch_supported"],
-        expect_min_keyboards=opt_ints["expect_min_keyboards"],
-        expect_min_mice=opt_ints["expect_min_mice"],
-    )
+    exp_ms: bool | None = None
+    if "expect_mouse_swapped" in raw:
+        exp_ms = raw["expect_mouse_swapped"]
+        if exp_ms is not None and type(exp_ms) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_mouse_swapped': boolean required")
+
+    exp_ts: bool | None = None
+    if "expect_touch_supported" in raw:
+        exp_ts = raw["expect_touch_supported"]
+        if exp_ts is not None and type(exp_ts) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_touch_supported': boolean required")
+
+    min_k: int | None = None
+    if "expect_min_keyboards" in raw:
+        v = raw["expect_min_keyboards"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 100:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_min_keyboards': integer in [0, 100] required")
+            min_k = v if type(v) is int else int(v)
+
+    min_m: int | None = None
+    if "expect_min_mice" in raw:
+        v = raw["expect_min_mice"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 100:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_min_mice': integer in [0, 100] required")
+            min_m = v if type(v) is int else int(v)
+
+    return ReadInputDevicesSpec(exp_mp, exp_ms, exp_ts, min_k, min_m)
 
 
 def _default_native_input_devices() -> dict[str, Any] | None:
@@ -8671,7 +8777,24 @@ _VALID_SCREEN_ORIENTATIONS = frozenset({"landscape", "portrait", "landscape_flip
 _VALID_ORIENTATION_DEGREES = frozenset({0, 90, 180, 270})
 
 
-@dataclass(frozen=True)
+_READ_SCREEN_ORIENTATION_ALLOWED = frozenset(
+    (
+        "kind",
+        "expect_orientation",
+        "expect_orientation_degrees",
+        "expect_min_refresh_hz",
+        "expect_max_refresh_hz",
+        "expect_min_monitors",
+        "expect_has_rotated_monitor",
+        "expect_has_portrait_monitor",
+        "expect_has_high_refresh_monitor",
+        "expect_is_remote_session",
+        "max_monitors",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
 class ReadScreenOrientationSpec:
     expect_orientation: str = ""
     expect_orientation_degrees: int | None = None
@@ -8746,95 +8869,113 @@ class ReadScreenOrientationOutcome:
 def parse_read_screen_orientation_spec(
     raw: dict[str, Any], *, index: int = 0
 ) -> ReadScreenOrientationSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+    if not (raw.keys() <= _READ_SCREEN_ORIENTATION_ALLOWED):
+        extra = sorted(raw.keys() - _READ_SCREEN_ORIENTATION_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    allowed = {
-        "kind",
-        "expect_orientation",
-        "expect_orientation_degrees",
-        "expect_min_refresh_hz",
-        "expect_max_refresh_hz",
-        "expect_min_monitors",
-        "expect_has_rotated_monitor",
-        "expect_has_portrait_monitor",
-        "expect_has_high_refresh_monitor",
-        "expect_is_remote_session",
-        "max_monitors",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if len(raw) == 1 and "kind" in raw:
+        return ReadScreenOrientationSpec()
 
-    exp_orient_raw = raw.get("expect_orientation", "")
-    if exp_orient_raw is None:
-        exp_orient = ""
-    elif not isinstance(exp_orient_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_orientation': string required")
-    else:
-        exp_orient = exp_orient_raw.strip().lower()
-        if exp_orient and exp_orient not in _VALID_SCREEN_ORIENTATIONS:
-            raise ValueError(
-                f"Validation failed at '{prefix}.expect_orientation': must be one of {sorted(_VALID_SCREEN_ORIENTATIONS)}"
-            )
+    exp_orient = ""
+    if "expect_orientation" in raw:
+        v = raw["expect_orientation"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_orientation': string required")
+            if v in _VALID_SCREEN_ORIENTATIONS:
+                exp_orient = v
+            else:
+                exp_orient = v.strip().lower()
+                if exp_orient and exp_orient not in _VALID_SCREEN_ORIENTATIONS:
+                    raise ValueError(
+                        f"Validation failed at 'actions[{index}].expect_orientation': must be one of {sorted(_VALID_SCREEN_ORIENTATIONS)}"
+                    )
 
-    exp_deg_raw = raw.get("expect_orientation_degrees")
     exp_deg: int | None = None
-    if exp_deg_raw is not None:
-        if (
-            not isinstance(exp_deg_raw, int)
-            or isinstance(exp_deg_raw, bool)
-            or exp_deg_raw not in _VALID_ORIENTATION_DEGREES
-        ):
-            raise ValueError(
-                f"Validation failed at '{prefix}.expect_orientation_degrees': must be one of [0, 90, 180, 270]"
-            )
-        exp_deg = int(exp_deg_raw)
+    if "expect_orientation_degrees" in raw:
+        v = raw["expect_orientation_degrees"]
+        if v is not None:
+            if (
+                (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int)))
+                or v not in _VALID_ORIENTATION_DEGREES
+            ):
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_orientation_degrees': must be one of [0, 90, 180, 270]"
+                )
+            exp_deg = v if type(v) is int else int(v)
 
-    def _opt_int(key: str, lo: int, hi: int) -> int | None:
-        v = raw.get(key)
-        if v is None:
-            return None
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
-            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
-        return int(v)
+    min_hz: int | None = None
+    if "expect_min_refresh_hz" in raw:
+        v = raw["expect_min_refresh_hz"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 1000:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_refresh_hz': integer in [1, 1000] required"
+                )
+            min_hz = v if type(v) is int else int(v)
 
-    min_hz = _opt_int("expect_min_refresh_hz", 1, 1000)
-    max_hz = _opt_int("expect_max_refresh_hz", 1, 1000)
+    max_hz: int | None = None
+    if "expect_max_refresh_hz" in raw:
+        v = raw["expect_max_refresh_hz"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 1000:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_refresh_hz': integer in [1, 1000] required"
+                )
+            max_hz = v if type(v) is int else int(v)
+
     if min_hz is not None and max_hz is not None and min_hz > max_hz:
         raise ValueError(
-            f"Validation failed at '{prefix}.expect_min_refresh_hz': cannot exceed expect_max_refresh_hz"
+            f"Validation failed at 'actions[{index}].expect_min_refresh_hz': cannot exceed expect_max_refresh_hz"
         )
-    min_mons = _opt_int("expect_min_monitors", 1, 32)
 
-    max_mons_raw = raw.get("max_monitors", 16)
-    if not isinstance(max_mons_raw, int) or isinstance(max_mons_raw, bool) or max_mons_raw < 1 or max_mons_raw > 32:
-        raise ValueError(f"Validation failed at '{prefix}.max_monitors': integer in [1, 32] required")
+    min_mons: int | None = None
+    if "expect_min_monitors" in raw:
+        v = raw["expect_min_monitors"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 32:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_monitors': integer in [1, 32] required"
+                )
+            min_mons = v if type(v) is int else int(v)
 
-    opt_bools: dict[str, bool | None] = {}
-    for bkey in (
-        "expect_has_rotated_monitor",
-        "expect_has_portrait_monitor",
-        "expect_has_high_refresh_monitor",
-        "expect_is_remote_session",
-    ):
-        bv = raw.get(bkey)
-        if bv is not None and not isinstance(bv, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{bkey}': boolean required")
-        opt_bools[bkey] = bv
+    exp_rot: bool | None = None
+    if "expect_has_rotated_monitor" in raw:
+        exp_rot = raw["expect_has_rotated_monitor"]
+        if exp_rot is not None and type(exp_rot) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_has_rotated_monitor': boolean required")
+
+    exp_port: bool | None = None
+    if "expect_has_portrait_monitor" in raw:
+        exp_port = raw["expect_has_portrait_monitor"]
+        if exp_port is not None and type(exp_port) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_has_portrait_monitor': boolean required")
+
+    exp_high: bool | None = None
+    if "expect_has_high_refresh_monitor" in raw:
+        exp_high = raw["expect_has_high_refresh_monitor"]
+        if exp_high is not None and type(exp_high) is not bool:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].expect_has_high_refresh_monitor': boolean required"
+            )
+
+    exp_rem: bool | None = None
+    if "expect_is_remote_session" in raw:
+        exp_rem = raw["expect_is_remote_session"]
+        if exp_rem is not None and type(exp_rem) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_is_remote_session': boolean required")
+
+    max_mons = 16
+    if "max_monitors" in raw:
+        v = raw["max_monitors"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 32:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_monitors': integer in [1, 32] required")
+        max_mons = v if type(v) is int else int(v)
 
     return ReadScreenOrientationSpec(
-        expect_orientation=exp_orient,
-        expect_orientation_degrees=exp_deg,
-        expect_min_refresh_hz=min_hz,
-        expect_max_refresh_hz=max_hz,
-        expect_min_monitors=min_mons,
-        expect_has_rotated_monitor=opt_bools["expect_has_rotated_monitor"],
-        expect_has_portrait_monitor=opt_bools["expect_has_portrait_monitor"],
-        expect_has_high_refresh_monitor=opt_bools["expect_has_high_refresh_monitor"],
-        expect_is_remote_session=opt_bools["expect_is_remote_session"],
-        max_monitors=int(max_mons_raw),
+        exp_orient, exp_deg, min_hz, max_hz, min_mons, exp_rot, exp_port, exp_high, exp_rem, max_mons
     )
 
 
@@ -9163,7 +9304,24 @@ def _proc_stem_eq(have: str, want: str) -> bool:
     return hs == ws
 
 
-@dataclass(frozen=True)
+_READ_WINDOW_ZORDER_ALLOWED = frozenset(
+    (
+        "kind",
+        "target_process",
+        "target_title",
+        "at_x",
+        "at_y",
+        "max_windows",
+        "expect_target_unoccluded",
+        "expect_max_occluded_ratio",
+        "expect_target_is_top",
+        "expect_point_process",
+        "expect_max_topmost_count",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
 class ReadWindowZOrderSpec:
     target_process: str = ""
     target_title: str = ""
@@ -9236,95 +9394,115 @@ class ReadWindowZOrderOutcome:
 def parse_read_window_zorder_spec(
     raw: dict[str, Any], *, index: int = 0
 ) -> ReadWindowZOrderSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+    if not (raw.keys() <= _READ_WINDOW_ZORDER_ALLOWED):
+        extra = sorted(raw.keys() - _READ_WINDOW_ZORDER_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    allowed = {
-        "kind",
-        "target_process",
-        "target_title",
-        "at_x",
-        "at_y",
-        "max_windows",
-        "expect_target_unoccluded",
-        "expect_max_occluded_ratio",
-        "expect_target_is_top",
-        "expect_point_process",
-        "expect_max_topmost_count",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if len(raw) == 1 and "kind" in raw:
+        return ReadWindowZOrderSpec()
 
-    def _opt_str(key: str) -> str:
-        v = raw.get(key, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{key}': string required")
-        return v.strip()
+    t_proc = ""
+    if "target_process" in raw:
+        v = raw["target_process"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                t_proc = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target_process': string required")
 
-    t_proc = _opt_str("target_process")
-    t_title = _opt_str("target_title")
-    exp_pt_proc = _opt_str("expect_point_process")
+    t_title = ""
+    if "target_title" in raw:
+        v = raw["target_title"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                t_title = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].target_title': string required")
 
-    def _opt_int(key: str, lo: int, hi: int) -> int | None:
-        v = raw.get(key)
-        if v is None:
-            return None
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
-            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
-        return int(v)
+    at_x: int | None = None
+    if "at_x" in raw:
+        v = raw["at_x"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 1000:
+                raise ValueError(f"Validation failed at 'actions[{index}].at_x': integer in [0, 1000] required")
+            at_x = v if type(v) is int else int(v)
 
-    at_x = _opt_int("at_x", 0, 1000)
-    at_y = _opt_int("at_y", 0, 1000)
+    at_y: int | None = None
+    if "at_y" in raw:
+        v = raw["at_y"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 1000:
+                raise ValueError(f"Validation failed at 'actions[{index}].at_y': integer in [0, 1000] required")
+            at_y = v if type(v) is int else int(v)
+
     if (at_x is None) != (at_y is None):
-        raise ValueError(f"Validation failed at '{prefix}': 'at_x' and 'at_y' must be specified together")
-    if exp_pt_proc and at_x is None:
-        raise ValueError(
-            f"Validation failed at '{prefix}.expect_point_process': requires 'at_x' and 'at_y'"
-        )
+        raise ValueError(f"Validation failed at 'actions[{index}]': 'at_x' and 'at_y' must be specified together")
 
-    max_w_raw = raw.get("max_windows", 25)
-    if not isinstance(max_w_raw, int) or isinstance(max_w_raw, bool) or max_w_raw < 1 or max_w_raw > 80:
-        raise ValueError(f"Validation failed at '{prefix}.max_windows': integer in [1, 80] required")
-
-    max_tm = _opt_int("expect_max_topmost_count", 0, 100)
-
-    exp_unocc = raw.get("expect_target_unoccluded")
-    if exp_unocc is not None and not isinstance(exp_unocc, bool):
-        raise ValueError(f"Validation failed at '{prefix}.expect_target_unoccluded': boolean required")
-
-    exp_top = raw.get("expect_target_is_top")
-    if exp_top is not None and not isinstance(exp_top, bool):
-        raise ValueError(f"Validation failed at '{prefix}.expect_target_is_top': boolean required")
-
-    exp_max_ratio_raw = raw.get("expect_max_occluded_ratio")
-    exp_max_ratio: float | None = None
-    if exp_max_ratio_raw is not None:
-        if (
-            isinstance(exp_max_ratio_raw, bool)
-            or not isinstance(exp_max_ratio_raw, (int, float))
-            or float(exp_max_ratio_raw) < 0.0
-            or float(exp_max_ratio_raw) > 1.0
-        ):
+    exp_pt_proc = ""
+    if "expect_point_process" in raw:
+        v = raw["expect_point_process"]
+        if v is not None:
+            if type(v) is str or isinstance(v, str):
+                exp_pt_proc = v.strip()
+            else:
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_point_process': string required")
+        if exp_pt_proc and at_x is None:
             raise ValueError(
-                f"Validation failed at '{prefix}.expect_max_occluded_ratio': number in [0.0, 1.0] required"
+                f"Validation failed at 'actions[{index}].expect_point_process': requires 'at_x' and 'at_y'"
             )
-        exp_max_ratio = float(exp_max_ratio_raw)
+
+    max_w = 25
+    if "max_windows" in raw:
+        v = raw["max_windows"]
+        if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 80:
+            raise ValueError(f"Validation failed at 'actions[{index}].max_windows': integer in [1, 80] required")
+        max_w = v if type(v) is int else int(v)
+
+    exp_unocc: bool | None = None
+    if "expect_target_unoccluded" in raw:
+        exp_unocc = raw["expect_target_unoccluded"]
+        if exp_unocc is not None and type(exp_unocc) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_target_unoccluded': boolean required")
+
+    exp_max_ratio: float | None = None
+    if "expect_max_occluded_ratio" in raw:
+        v = raw["expect_max_occluded_ratio"]
+        if v is not None:
+            tv = type(v)
+            if tv is int or tv is float:
+                fv = float(v)
+            elif isinstance(v, bool) or not isinstance(v, (int, float)):
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_occluded_ratio': number in [0.0, 1.0] required"
+                )
+            else:
+                fv = float(v)
+            if fv < 0.0 or fv > 1.0:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_occluded_ratio': number in [0.0, 1.0] required"
+                )
+            exp_max_ratio = fv
+
+    exp_top: bool | None = None
+    if "expect_target_is_top" in raw:
+        exp_top = raw["expect_target_is_top"]
+        if exp_top is not None and type(exp_top) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_target_is_top': boolean required")
+
+    max_tm: int | None = None
+    if "expect_max_topmost_count" in raw:
+        v = raw["expect_max_topmost_count"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 100:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_topmost_count': integer in [0, 100] required"
+                )
+            max_tm = v if type(v) is int else int(v)
 
     return ReadWindowZOrderSpec(
-        target_process=t_proc,
-        target_title=t_title,
-        at_x=at_x,
-        at_y=at_y,
-        max_windows=int(max_w_raw),
-        expect_target_unoccluded=exp_unocc,
-        expect_max_occluded_ratio=exp_max_ratio,
-        expect_target_is_top=exp_top,
-        expect_point_process=exp_pt_proc,
-        expect_max_topmost_count=max_tm,
+        t_proc, t_title, at_x, at_y, max_w, exp_unocc, exp_max_ratio, exp_top, exp_pt_proc, max_tm
     )
 
 
@@ -9671,7 +9849,21 @@ _VALID_PLATFORM_ROLES = frozenset(
 )
 
 
-@dataclass(frozen=True)
+_READ_POWER_PROFILE_ALLOWED = frozenset(
+    (
+        "kind",
+        "expect_power_plan",
+        "expect_ac_online",
+        "expect_battery_saver_active",
+        "expect_has_battery",
+        "expect_min_battery_percent",
+        "expect_platform_role",
+        "expect_min_uptime_seconds",
+    )
+)
+
+
+@dataclass(frozen=True, slots=True)
 class ReadPowerProfileSpec:
     expect_power_plan: str = ""
     expect_ac_online: bool | None = None
@@ -9733,72 +9925,84 @@ class ReadPowerProfileOutcome:
 def parse_read_power_profile_spec(
     raw: dict[str, Any], *, index: int = 0
 ) -> ReadPowerProfileSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': expected object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': expected object")
+    if not (raw.keys() <= _READ_POWER_PROFILE_ALLOWED):
+        extra = sorted(raw.keys() - _READ_POWER_PROFILE_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    allowed = {
-        "kind",
-        "expect_power_plan",
-        "expect_ac_online",
-        "expect_battery_saver_active",
-        "expect_has_battery",
-        "expect_min_battery_percent",
-        "expect_platform_role",
-        "expect_min_uptime_seconds",
-    }
-    extra = sorted(set(raw.keys()) - allowed)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+    if len(raw) == 1 and "kind" in raw:
+        return ReadPowerProfileSpec()
 
-    plan_raw = raw.get("expect_power_plan", "")
-    if plan_raw is None:
-        exp_plan = ""
-    elif not isinstance(plan_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_power_plan': string required")
-    else:
-        exp_plan = plan_raw.strip().lower()
-        if exp_plan and exp_plan not in _VALID_POWER_PLANS:
-            raise ValueError(
-                f"Validation failed at '{prefix}.expect_power_plan': must be one of {sorted(_VALID_POWER_PLANS)}"
-            )
+    exp_plan = ""
+    if "expect_power_plan" in raw:
+        v = raw["expect_power_plan"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_power_plan': string required")
+            if v in _VALID_POWER_PLANS:
+                exp_plan = v
+            else:
+                exp_plan = v.strip().lower()
+                if exp_plan and exp_plan not in _VALID_POWER_PLANS:
+                    raise ValueError(
+                        f"Validation failed at 'actions[{index}].expect_power_plan': must be one of {sorted(_VALID_POWER_PLANS)}"
+                    )
 
-    role_raw = raw.get("expect_platform_role", "")
-    if role_raw is None:
-        exp_role = ""
-    elif not isinstance(role_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_platform_role': string required")
-    else:
-        exp_role = role_raw.strip().lower()
-        if exp_role and exp_role not in _VALID_PLATFORM_ROLES:
-            raise ValueError(
-                f"Validation failed at '{prefix}.expect_platform_role': must be one of {sorted(_VALID_PLATFORM_ROLES)}"
-            )
+    exp_ac: bool | None = None
+    if "expect_ac_online" in raw:
+        exp_ac = raw["expect_ac_online"]
+        if exp_ac is not None and type(exp_ac) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_ac_online': boolean required")
 
-    opt_bools: dict[str, bool | None] = {}
-    for bk in ("expect_ac_online", "expect_battery_saver_active", "expect_has_battery"):
-        bv = raw.get(bk)
-        if bv is not None and not isinstance(bv, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
-        opt_bools[bk] = bv
+    exp_bs: bool | None = None
+    if "expect_battery_saver_active" in raw:
+        exp_bs = raw["expect_battery_saver_active"]
+        if exp_bs is not None and type(exp_bs) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_battery_saver_active': boolean required")
 
-    def _opt_int(key: str, lo: int, hi: int) -> int | None:
-        v = raw.get(key)
-        if v is None:
-            return None
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
-            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
-        return int(v)
+    exp_hb: bool | None = None
+    if "expect_has_battery" in raw:
+        exp_hb = raw["expect_has_battery"]
+        if exp_hb is not None and type(exp_hb) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_has_battery': boolean required")
 
-    return ReadPowerProfileSpec(
-        expect_power_plan=exp_plan,
-        expect_ac_online=opt_bools["expect_ac_online"],
-        expect_battery_saver_active=opt_bools["expect_battery_saver_active"],
-        expect_has_battery=opt_bools["expect_has_battery"],
-        expect_min_battery_percent=_opt_int("expect_min_battery_percent", 0, 100),
-        expect_platform_role=exp_role,
-        expect_min_uptime_seconds=_opt_int("expect_min_uptime_seconds", 0, 315_360_000),
-    )
+    min_bp: int | None = None
+    if "expect_min_battery_percent" in raw:
+        v = raw["expect_min_battery_percent"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 100:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_battery_percent': integer in [0, 100] required"
+                )
+            min_bp = v if type(v) is int else int(v)
+
+    exp_role = ""
+    if "expect_platform_role" in raw:
+        v = raw["expect_platform_role"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_platform_role': string required")
+            if v in _VALID_PLATFORM_ROLES:
+                exp_role = v
+            else:
+                exp_role = v.strip().lower()
+                if exp_role and exp_role not in _VALID_PLATFORM_ROLES:
+                    raise ValueError(
+                        f"Validation failed at 'actions[{index}].expect_platform_role': must be one of {sorted(_VALID_PLATFORM_ROLES)}"
+                    )
+
+    min_up: int | None = None
+    if "expect_min_uptime_seconds" in raw:
+        v = raw["expect_min_uptime_seconds"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 315_360_000:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_uptime_seconds': integer in [0, 315360000] required"
+                )
+            min_up = v if type(v) is int else int(v)
+
+    return ReadPowerProfileSpec(exp_plan, exp_ac, exp_bs, exp_hb, min_bp, exp_role, min_up)
 
 
 def _default_native_power_profile() -> dict[str, Any] | None:
@@ -9989,7 +10193,7 @@ async def execute_read_power_profile(
 # ---------------------------------------------------------------------------
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadVirtualDesktopSpec:
     """Zero-screenshot, zero-PII Windows Virtual Desktop topology & window-placement reader."""
 
@@ -10071,71 +10275,111 @@ _READ_VIRTUAL_DESKTOP_ALLOWED = frozenset(
 
 
 def parse_read_virtual_desktop_spec(raw: dict[str, Any], *, index: int = 0) -> ReadVirtualDesktopSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_virtual_desktop":
-        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_virtual_desktop'")
-    extra = sorted(set(raw.keys()) - _READ_VIRTUAL_DESKTOP_ALLOWED)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+        raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_virtual_desktop'")
+    if not (raw.keys() <= _READ_VIRTUAL_DESKTOP_ALLOWED):
+        extra = sorted(raw.keys() - _READ_VIRTUAL_DESKTOP_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    def _opt_str(key: str, max_len: int) -> str:
-        v = raw.get(key, "")
-        if v is None:
-            return ""
-        if not isinstance(v, str):
-            raise ValueError(f"Validation failed at '{prefix}.{key}': string required")
-        s = v.strip()
-        if len(s) > max_len:
-            raise ValueError(f"Validation failed at '{prefix}.{key}': max length {max_len} exceeded")
-        return s
+    if len(raw) == 1:
+        return ReadVirtualDesktopSpec()
 
-    def _opt_int(key: str, lo: int, hi: int) -> int | None:
-        v = raw.get(key)
-        if v is None:
-            return None
-        if not isinstance(v, int) or isinstance(v, bool) or v < lo or v > hi:
-            raise ValueError(f"Validation failed at '{prefix}.{key}': integer in [{lo}, {hi}] required")
-        return int(v)
+    t_proc = ""
+    if "target_process" in raw:
+        v = raw["target_process"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].target_process': string required")
+            t_proc = v.strip()
+            if len(t_proc) > 120:
+                raise ValueError(f"Validation failed at 'actions[{index}].target_process': max length 120 exceeded")
 
-    opt_bools: dict[str, bool | None] = {}
-    for bk in (
-        "expect_multi_desktop_active",
-        "expect_foreground_on_current_desktop",
-        "expect_target_on_current_desktop",
-    ):
-        bv = raw.get(bk)
-        if bv is not None and not isinstance(bv, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
-        opt_bools[bk] = bv
+    t_title = ""
+    if "target_title" in raw:
+        v = raw["target_title"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].target_title': string required")
+            t_title = v.strip()
+            if len(t_title) > 160:
+                raise ValueError(f"Validation failed at 'actions[{index}].target_title': max length 160 exceeded")
 
-    t_proc = _opt_str("target_process", 120)
-    t_title = _opt_str("target_title", 160)
-    if opt_bools["expect_target_on_current_desktop"] is not None and not (t_proc or t_title):
-        raise ValueError(
-            f"Validation failed at '{prefix}.expect_target_on_current_desktop': "
-            "requires 'target_process' or 'target_title'"
-        )
+    min_d: int | None = None
+    if "expect_min_desktop_count" in raw:
+        v = raw["expect_min_desktop_count"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 64:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_min_desktop_count': integer in [1, 64] required"
+                )
+            min_d = v if type(v) is int else int(v)
 
-    min_d = _opt_int("expect_min_desktop_count", 1, 64)
-    max_d = _opt_int("expect_max_desktop_count", 1, 64)
+    max_d: int | None = None
+    if "expect_max_desktop_count" in raw:
+        v = raw["expect_max_desktop_count"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 1 or v > 64:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_desktop_count': integer in [1, 64] required"
+                )
+            max_d = v if type(v) is int else int(v)
+
     if min_d is not None and max_d is not None and min_d > max_d:
         raise ValueError(
-            f"Validation failed at '{prefix}': expect_min_desktop_count ({min_d}) > expect_max_desktop_count ({max_d})"
+            f"Validation failed at 'actions[{index}]': expect_min_desktop_count ({min_d}) > expect_max_desktop_count ({max_d})"
         )
 
-    return ReadVirtualDesktopSpec(
-        target_process=t_proc,
-        target_title=t_title,
-        expect_min_desktop_count=min_d,
-        expect_max_desktop_count=max_d,
-        expect_current_desktop_index=_opt_int("expect_current_desktop_index", 0, 63),
-        expect_multi_desktop_active=opt_bools["expect_multi_desktop_active"],
-        expect_foreground_on_current_desktop=opt_bools["expect_foreground_on_current_desktop"],
-        expect_target_on_current_desktop=opt_bools["expect_target_on_current_desktop"],
-        expect_max_other_desktop_windows=_opt_int("expect_max_other_desktop_windows", 0, 500),
-    )
+    cur_idx: int | None = None
+    if "expect_current_desktop_index" in raw:
+        v = raw["expect_current_desktop_index"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 63:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_current_desktop_index': integer in [0, 63] required"
+                )
+            cur_idx = v if type(v) is int else int(v)
+
+    exp_multi: bool | None = None
+    if "expect_multi_desktop_active" in raw:
+        exp_multi = raw["expect_multi_desktop_active"]
+        if exp_multi is not None and type(exp_multi) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_multi_desktop_active': boolean required")
+
+    exp_fg: bool | None = None
+    if "expect_foreground_on_current_desktop" in raw:
+        exp_fg = raw["expect_foreground_on_current_desktop"]
+        if exp_fg is not None and type(exp_fg) is not bool:
+            raise ValueError(
+                f"Validation failed at 'actions[{index}].expect_foreground_on_current_desktop': boolean required"
+            )
+
+    exp_tgt: bool | None = None
+    if "expect_target_on_current_desktop" in raw:
+        exp_tgt = raw["expect_target_on_current_desktop"]
+        if exp_tgt is not None:
+            if type(exp_tgt) is not bool:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_target_on_current_desktop': boolean required"
+                )
+            if not (t_proc or t_title):
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_target_on_current_desktop': "
+                    "requires 'target_process' or 'target_title'"
+                )
+
+    max_other: int | None = None
+    if "expect_max_other_desktop_windows" in raw:
+        v = raw["expect_max_other_desktop_windows"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 500:
+                raise ValueError(
+                    f"Validation failed at 'actions[{index}].expect_max_other_desktop_windows': integer in [0, 500] required"
+                )
+            max_other = v if type(v) is int else int(v)
+
+    return ReadVirtualDesktopSpec(t_proc, t_title, min_d, max_d, cur_idx, exp_multi, exp_fg, exp_tgt, max_other)
 
 
 def _default_native_virtual_desktop() -> dict[str, Any] | None:
@@ -10403,7 +10647,7 @@ _VALID_NOTIFICATION_STATES = frozenset(
 _VALID_FOCUS_ASSIST_MODES = frozenset({"off", "priority_only", "alarms_only", "unknown"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, slots=True)
 class ReadNotificationDndSpec:
     """Zero-screenshot, zero-PII Windows Focus Assist / DND & Presentation-Mode sentinel."""
 
@@ -10475,61 +10719,80 @@ _READ_NOTIFICATION_DND_ALLOWED = frozenset(
 
 
 def parse_read_notification_dnd_spec(raw: dict[str, Any], *, index: int = 0) -> ReadNotificationDndSpec:
-    prefix = f"actions[{index}]"
-    if not isinstance(raw, dict):
-        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at 'actions[{index}]': action must be an object")
     if raw.get("kind") != "read_notification_dnd":
-        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_notification_dnd'")
-    extra = sorted(set(raw.keys()) - _READ_NOTIFICATION_DND_ALLOWED)
-    if extra:
-        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+        raise ValueError(f"Validation failed at 'actions[{index}].kind': expected 'read_notification_dnd'")
+    if not (raw.keys() <= _READ_NOTIFICATION_DND_ALLOWED):
+        extra = sorted(raw.keys() - _READ_NOTIFICATION_DND_ALLOWED)
+        raise ValueError(f"Validation failed at 'actions[{index}].{extra[0]}': unknown field '{extra[0]}'")
 
-    ns_raw = raw.get("expect_notification_state", "")
-    if ns_raw is None:
-        exp_ns = ""
-    elif not isinstance(ns_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_notification_state': string required")
-    else:
-        exp_ns = ns_raw.strip().lower()
-        if exp_ns and exp_ns not in _VALID_NOTIFICATION_STATES:
+    if len(raw) == 1:
+        return ReadNotificationDndSpec()
+
+    exp_ns = ""
+    if "expect_notification_state" in raw:
+        v = raw["expect_notification_state"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_notification_state': string required")
+            if v in _VALID_NOTIFICATION_STATES:
+                exp_ns = v
+            else:
+                exp_ns = v.strip().lower()
+                if exp_ns and exp_ns not in _VALID_NOTIFICATION_STATES:
+                    raise ValueError(
+                        f"Validation failed at 'actions[{index}].expect_notification_state': must be one of {sorted(_VALID_NOTIFICATION_STATES)}"
+                    )
+
+    exp_fa = ""
+    if "expect_focus_assist_mode" in raw:
+        v = raw["expect_focus_assist_mode"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError(f"Validation failed at 'actions[{index}].expect_focus_assist_mode': string required")
+            if v in _VALID_FOCUS_ASSIST_MODES:
+                exp_fa = v
+            else:
+                exp_fa = v.strip().lower()
+                if exp_fa and exp_fa not in _VALID_FOCUS_ASSIST_MODES:
+                    raise ValueError(
+                        f"Validation failed at 'actions[{index}].expect_focus_assist_mode': must be one of {sorted(_VALID_FOCUS_ASSIST_MODES)}"
+                    )
+
+    exp_acc: bool | None = None
+    if "expect_accepts_notifications" in raw:
+        exp_acc = raw["expect_accepts_notifications"]
+        if exp_acc is not None and type(exp_acc) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_accepts_notifications': boolean required")
+
+    exp_dnd: bool | None = None
+    if "expect_dnd_active" in raw:
+        exp_dnd = raw["expect_dnd_active"]
+        if exp_dnd is not None and type(exp_dnd) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_dnd_active': boolean required")
+
+    exp_fs: bool | None = None
+    if "expect_fullscreen_or_presentation" in raw:
+        exp_fs = raw["expect_fullscreen_or_presentation"]
+        if exp_fs is not None and type(exp_fs) is not bool:
             raise ValueError(
-                f"Validation failed at '{prefix}.expect_notification_state': must be one of {sorted(_VALID_NOTIFICATION_STATES)}"
+                f"Validation failed at 'actions[{index}].expect_fullscreen_or_presentation': boolean required"
             )
 
-    fa_raw = raw.get("expect_focus_assist_mode", "")
-    if fa_raw is None:
-        exp_fa = ""
-    elif not isinstance(fa_raw, str):
-        raise ValueError(f"Validation failed at '{prefix}.expect_focus_assist_mode': string required")
-    else:
-        exp_fa = fa_raw.strip().lower()
-        if exp_fa and exp_fa not in _VALID_FOCUS_ASSIST_MODES:
-            raise ValueError(
-                f"Validation failed at '{prefix}.expect_focus_assist_mode': must be one of {sorted(_VALID_FOCUS_ASSIST_MODES)}"
-            )
+    exp_ss: bool | None = None
+    if "expect_screensaver_running" in raw:
+        exp_ss = raw["expect_screensaver_running"]
+        if exp_ss is not None and type(exp_ss) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_screensaver_running': boolean required")
 
-    opt_bools: dict[str, bool | None] = {}
-    for bk in (
-        "expect_accepts_notifications",
-        "expect_dnd_active",
-        "expect_fullscreen_or_presentation",
-        "expect_screensaver_running",
-        "expect_toasts_enabled",
-    ):
-        bv = raw.get(bk)
-        if bv is not None and not isinstance(bv, bool):
-            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
-        opt_bools[bk] = bv
+    exp_toasts: bool | None = None
+    if "expect_toasts_enabled" in raw:
+        exp_toasts = raw["expect_toasts_enabled"]
+        if exp_toasts is not None and type(exp_toasts) is not bool:
+            raise ValueError(f"Validation failed at 'actions[{index}].expect_toasts_enabled': boolean required")
 
-    return ReadNotificationDndSpec(
-        expect_notification_state=exp_ns,
-        expect_focus_assist_mode=exp_fa,
-        expect_accepts_notifications=opt_bools["expect_accepts_notifications"],
-        expect_dnd_active=opt_bools["expect_dnd_active"],
-        expect_fullscreen_or_presentation=opt_bools["expect_fullscreen_or_presentation"],
-        expect_screensaver_running=opt_bools["expect_screensaver_running"],
-        expect_toasts_enabled=opt_bools["expect_toasts_enabled"],
-    )
+    return ReadNotificationDndSpec(exp_ns, exp_fa, exp_acc, exp_dnd, exp_fs, exp_ss, exp_toasts)
 
 
 def _default_native_notification_dnd() -> dict[str, Any] | None:
@@ -15435,6 +15698,348 @@ async def execute_read_cpu_and_memory_load(
         reason=(
             f"read_cpu_and_memory_load: cpu={cpu_pct}%, mem={mem_load}% ({avail_gib}/{tot_gib} GiB free), "
             f"commit={com_p}%, procs={procs}, pressure={pressure} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
+
+
+# ---------------------------------------------------------------------------
+# 76th Zero-Coordinate Primitive: read_startup_and_boot_performance
+# ---------------------------------------------------------------------------
+
+_READ_STARTUP_BOOT_ALLOWED_FIELDS: frozenset[str] = frozenset(
+    (
+        "kind",
+        "expect_boot_mode",
+        "expect_firmware_type",
+        "expect_fast_startup_enabled",
+        "expect_hibernation_enabled",
+        "expect_min_uptime_seconds",
+        "expect_ready_for_normal_automation",
+    )
+)
+_VALID_BOOT_MODES: frozenset[str] = frozenset(("", "normal", "safe_mode", "safe_mode_with_network"))
+_VALID_FIRMWARE_TYPES: frozenset[str] = frozenset(("", "uefi", "bios"))
+
+
+@dataclass(frozen=True, slots=True)
+class ReadStartupAndBootPerformanceSpec:
+    expect_boot_mode: str = ""
+    expect_firmware_type: str = ""
+    expect_fast_startup_enabled: bool | None = None
+    expect_hibernation_enabled: bool | None = None
+    expect_min_uptime_seconds: int | None = None
+    expect_ready_for_normal_automation: bool | None = None
+
+
+@dataclass
+class ReadStartupAndBootPerformanceOutcome:
+    ok: bool
+    status: str  # "ok" | "assertion_failed" | "unavailable" | "denied" | "blocked_by_emergency_stop"
+    boot_mode: str = "unknown"
+    is_normal_boot: bool = False
+    firmware_type: str = "unknown"
+    secure_boot_enabled: bool | None = None
+    uptime_seconds: int = 0
+    uptime_hours: float = 0.0
+    unbiased_active_seconds: int = 0
+    total_sleep_seconds: int = 0
+    last_boot_utc_iso: str = ""
+    has_slept_since_boot: bool = False
+    seconds_since_last_wake: int | None = None
+    fast_startup_supported: bool = False
+    fast_startup_enabled: bool | None = None
+    hibernation_enabled: bool = False
+    modern_standby_supported: bool = False
+    sleep_states_supported: list[str] = field(default_factory=list)
+    ready_for_normal_automation: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    blocked_by_emergency_stop: bool = False
+    elapsed_ms: float = 0.0
+    last_uia: UiaSnapshotMessage | None = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "boot_mode": self.boot_mode,
+            "is_normal_boot": self.is_normal_boot,
+            "firmware_type": self.firmware_type,
+            "secure_boot_enabled": self.secure_boot_enabled,
+            "uptime_seconds": self.uptime_seconds,
+            "uptime_hours": self.uptime_hours,
+            "unbiased_active_seconds": self.unbiased_active_seconds,
+            "total_sleep_seconds": self.total_sleep_seconds,
+            "last_boot_utc_iso": self.last_boot_utc_iso,
+            "has_slept_since_boot": self.has_slept_since_boot,
+            "seconds_since_last_wake": self.seconds_since_last_wake,
+            "fast_startup_supported": self.fast_startup_supported,
+            "fast_startup_enabled": self.fast_startup_enabled,
+            "hibernation_enabled": self.hibernation_enabled,
+            "modern_standby_supported": self.modern_standby_supported,
+            "sleep_states_supported": list(self.sleep_states_supported),
+            "ready_for_normal_automation": self.ready_for_normal_automation,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": round(self.elapsed_ms, 2),
+        }
+
+
+def parse_read_startup_and_boot_performance_spec(
+    raw: dict[str, Any],
+    *,
+    index: int = 0,
+) -> ReadStartupAndBootPerformanceSpec:
+    """Validates a `kind: 'read_startup_and_boot_performance'` action dictionary."""
+    _ = index
+    if type(raw) is not dict and not isinstance(raw, dict):
+        raise ValueError("read_startup_and_boot_performance action must be an object")
+    kind_v = raw.get("kind")
+    if (type(kind_v) is not str and not isinstance(kind_v, str)) or (
+        kind_v != "read_startup_and_boot_performance"
+        and kind_v.strip().lower() != "read_startup_and_boot_performance"
+    ):
+        raise ValueError("action kind must be 'read_startup_and_boot_performance'")
+    if not (raw.keys() <= _READ_STARTUP_BOOT_ALLOWED_FIELDS):
+        unknown = sorted(raw.keys() - _READ_STARTUP_BOOT_ALLOWED_FIELDS)
+        raise ValueError(f"read_startup_and_boot_performance has unsupported fields: {', '.join(unknown)}")
+
+    if len(raw) == 1:
+        return ReadStartupAndBootPerformanceSpec()
+
+    exp_bm = ""
+    if "expect_boot_mode" in raw:
+        v = raw["expect_boot_mode"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_startup_and_boot_performance.expect_boot_mode must be a string")
+            exp_bm = v if v in _VALID_BOOT_MODES else v.strip().lower()
+            if exp_bm not in _VALID_BOOT_MODES:
+                raise ValueError(
+                    "read_startup_and_boot_performance.expect_boot_mode must be normal, safe_mode, or safe_mode_with_network"
+                )
+
+    exp_fw = ""
+    if "expect_firmware_type" in raw:
+        v = raw["expect_firmware_type"]
+        if v is not None:
+            if type(v) is not str and not isinstance(v, str):
+                raise ValueError("read_startup_and_boot_performance.expect_firmware_type must be a string")
+            exp_fw = v if v in _VALID_FIRMWARE_TYPES else v.strip().lower()
+            if exp_fw not in _VALID_FIRMWARE_TYPES:
+                raise ValueError("read_startup_and_boot_performance.expect_firmware_type must be uefi or bios")
+
+    exp_fs: bool | None = None
+    if "expect_fast_startup_enabled" in raw:
+        exp_fs = raw["expect_fast_startup_enabled"]
+        if exp_fs is not None and type(exp_fs) is not bool:
+            raise ValueError("read_startup_and_boot_performance.expect_fast_startup_enabled must be a boolean")
+
+    exp_hb: bool | None = None
+    if "expect_hibernation_enabled" in raw:
+        exp_hb = raw["expect_hibernation_enabled"]
+        if exp_hb is not None and type(exp_hb) is not bool:
+            raise ValueError("read_startup_and_boot_performance.expect_hibernation_enabled must be a boolean")
+
+    min_up: int | None = None
+    if "expect_min_uptime_seconds" in raw:
+        v = raw["expect_min_uptime_seconds"]
+        if v is not None:
+            if (type(v) is not int and (isinstance(v, bool) or not isinstance(v, int))) or v < 0 or v > 315_360_000:
+                raise ValueError(
+                    "read_startup_and_boot_performance.expect_min_uptime_seconds must be an integer in [0, 315360000]"
+                )
+            min_up = v if type(v) is int else int(v)
+
+    exp_rdy: bool | None = None
+    if "expect_ready_for_normal_automation" in raw:
+        exp_rdy = raw["expect_ready_for_normal_automation"]
+        if exp_rdy is not None and type(exp_rdy) is not bool:
+            raise ValueError("read_startup_and_boot_performance.expect_ready_for_normal_automation must be a boolean")
+
+    return ReadStartupAndBootPerformanceSpec(exp_bm, exp_fw, exp_fs, exp_hb, min_up, exp_rdy)
+
+
+def _default_native_startup_and_boot_performance() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_startup_and_boot_performance
+
+        return read_win32_startup_and_boot_performance()
+    except Exception:
+        return None
+
+
+async def execute_read_startup_and_boot_performance(
+    spec: ReadStartupAndBootPerformanceSpec,
+    *,
+    ipc: Any | None = None,
+    gatekeeper: PreActionGatekeeper | None = None,
+    is_emergency_stopped: Callable[[], bool] | None = None,
+    native_boot_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadStartupAndBootPerformanceOutcome:
+    """Executes `kind: 'read_startup_and_boot_performance'` (zero screenshots, zero cursor movement, zero PII)."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return (time.perf_counter() - t0) * 1000.0
+
+    if is_emergency_stopped and is_emergency_stopped():
+        return ReadStartupAndBootPerformanceOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop",
+            reason="EMERGENCY_STOP active — refusing read_startup_and_boot_performance",
+            blocked_by_emergency_stop=True,
+            elapsed_ms=_ms(),
+        )
+
+    uia0 = None
+    if ipc is not None:
+        if hasattr(ipc, "request_uia"):
+            uia0 = await ipc.request_uia(max_elements=0)
+        else:
+            uia0 = getattr(ipc, "latest_uia", None)
+    fg0 = uia0.foreground if uia0 is not None else None
+    if gatekeeper is not None and fg0 is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg0,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadStartupAndBootPerformanceOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_startup_and_boot_performance blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_boot_fn if native_boot_fn is not None else _default_native_startup_and_boot_performance
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadStartupAndBootPerformanceOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="startup_boot_unavailable",
+            reason=f"read_startup_and_boot_performance: Win32 boot/power API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    bm = str(raw.get("boot_mode") or "unknown").lower()
+    is_norm = bool(raw.get("is_normal_boot", bm == "normal"))
+    fw = str(raw.get("firmware_type") or "unknown").lower()
+    sb_raw = raw.get("secure_boot_enabled")
+    sb = bool(sb_raw) if isinstance(sb_raw, bool) else None
+    up_s = max(0, int(raw.get("uptime_seconds") or 0))
+    up_h = round(max(0.0, float(raw.get("uptime_hours") or (up_s / 3600.0))), 2)
+    act_s = max(0, int(raw.get("unbiased_active_seconds") or up_s))
+    slp_s = max(0, int(raw.get("total_sleep_seconds") or max(0, up_s - act_s)))
+    boot_iso = str(raw.get("last_boot_utc_iso") or "")[:32]
+    slept = bool(raw.get("has_slept_since_boot", False))
+    wake_raw = raw.get("seconds_since_last_wake")
+    since_wake = max(0, int(wake_raw)) if (isinstance(wake_raw, int) and not isinstance(wake_raw, bool)) else None
+    fs_sup = bool(raw.get("fast_startup_supported", False))
+    fs_en_raw = raw.get("fast_startup_enabled")
+    fs_en = bool(fs_en_raw) if isinstance(fs_en_raw, bool) else None
+    hib_en = bool(raw.get("hibernation_enabled", False))
+    ms_sup = bool(raw.get("modern_standby_supported", False))
+    states = [str(x)[:8] for x in (raw.get("sleep_states_supported") or [])][:10]
+    rdy = bool(raw.get("ready_for_normal_automation", is_norm and up_s >= 15))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "boot_mode": bm,
+        "is_normal_boot": is_norm,
+        "firmware_type": fw,
+        "secure_boot_enabled": sb,
+        "uptime_seconds": up_s,
+        "uptime_hours": up_h,
+        "unbiased_active_seconds": act_s,
+        "total_sleep_seconds": slp_s,
+        "last_boot_utc_iso": boot_iso,
+        "has_slept_since_boot": slept,
+        "seconds_since_last_wake": since_wake,
+        "fast_startup_supported": fs_sup,
+        "fast_startup_enabled": fs_en,
+        "hibernation_enabled": hib_en,
+        "modern_standby_supported": ms_sup,
+        "sleep_states_supported": states,
+        "ready_for_normal_automation": rdy,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_boot_mode and bm != spec.expect_boot_mode:
+        return ReadStartupAndBootPerformanceOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="boot_mode_mismatch",
+            reason=f"read_startup_and_boot_performance expected boot_mode={spec.expect_boot_mode!r}, got {bm!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_firmware_type and fw != spec.expect_firmware_type:
+        return ReadStartupAndBootPerformanceOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="firmware_type_mismatch",
+            reason=f"read_startup_and_boot_performance expected firmware_type={spec.expect_firmware_type!r}, got {fw!r} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_fast_startup_enabled is not None and fs_en != spec.expect_fast_startup_enabled:
+        return ReadStartupAndBootPerformanceOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="fast_startup_mismatch",
+            reason=f"read_startup_and_boot_performance expected fast_startup_enabled={spec.expect_fast_startup_enabled}, got {fs_en} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_hibernation_enabled is not None and hib_en != spec.expect_hibernation_enabled:
+        return ReadStartupAndBootPerformanceOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="hibernation_mismatch",
+            reason=f"read_startup_and_boot_performance expected hibernation_enabled={spec.expect_hibernation_enabled}, got {hib_en} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_min_uptime_seconds is not None and up_s < spec.expect_min_uptime_seconds:
+        return ReadStartupAndBootPerformanceOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="uptime_below_min",
+            reason=f"read_startup_and_boot_performance expected uptime_seconds >= {spec.expect_min_uptime_seconds}, got {up_s} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_ready_for_normal_automation is not None and rdy != spec.expect_ready_for_normal_automation:
+        return ReadStartupAndBootPerformanceOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="boot_readiness_mismatch",
+            reason=f"read_startup_and_boot_performance expected ready_for_normal_automation={spec.expect_ready_for_normal_automation}, got {rdy} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadStartupAndBootPerformanceOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_startup_and_boot_performance: boot={bm}, fw={fw}, uptime={up_h}h ({up_s}s), "
+            f"fast_startup={fs_en}, hiber={hib_en}, slept={slept} in {elapsed:.2f} ms"
         ),
         **common,
     )

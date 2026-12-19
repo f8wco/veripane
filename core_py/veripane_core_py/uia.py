@@ -15446,3 +15446,232 @@ def read_win32_cpu_and_memory_load(*, sample_window_ms: int = 0) -> dict[str, An
     except Exception as exc:
         logger.debug("read_win32_cpu_and_memory_load failed: %s", exc)
         return None
+
+
+# ---------------------------------------------------------------------------
+# 76th Zero-Coordinate Primitive: read_win32_startup_and_boot_performance
+# ---------------------------------------------------------------------------
+
+
+class _BATTERY_REPORTING_SCALE_BOOT(ctypes.Structure):
+    _fields_ = [("Granularity", wintypes.DWORD), ("Capacity", wintypes.DWORD)]
+
+
+class _SYSTEM_POWER_CAPABILITIES_BOOT(ctypes.Structure):
+    _fields_ = [
+        ("PowerButtonPresent", ctypes.c_ubyte),
+        ("SleepButtonPresent", ctypes.c_ubyte),
+        ("LidPresent", ctypes.c_ubyte),
+        ("SystemS1", ctypes.c_ubyte),
+        ("SystemS2", ctypes.c_ubyte),
+        ("SystemS3", ctypes.c_ubyte),
+        ("SystemS4", ctypes.c_ubyte),
+        ("SystemS5", ctypes.c_ubyte),
+        ("HiberFilePresent", ctypes.c_ubyte),
+        ("FullWake", ctypes.c_ubyte),
+        ("VideoDimPresent", ctypes.c_ubyte),
+        ("ApmPresent", ctypes.c_ubyte),
+        ("UpsPresent", ctypes.c_ubyte),
+        ("ThermalControl", ctypes.c_ubyte),
+        ("ProcessorThrottle", ctypes.c_ubyte),
+        ("ProcessorMinThrottle", ctypes.c_ubyte),
+        ("ProcessorMaxThrottle", ctypes.c_ubyte),
+        ("FastSystemS4", ctypes.c_ubyte),
+        ("Hiberboot", ctypes.c_ubyte),
+        ("WakeAlarmPresent", ctypes.c_ubyte),
+        ("AoAc", ctypes.c_ubyte),
+        ("DiskSpinDown", ctypes.c_ubyte),
+        ("HiberFileType", ctypes.c_ubyte),
+        ("AoAcConnectivitySupported", ctypes.c_ubyte),
+        ("spare3", ctypes.c_ubyte * 6),
+        ("SystemBatteriesPresent", ctypes.c_ubyte),
+        ("BatteriesAreShortTerm", ctypes.c_ubyte),
+        ("BatteryScale", _BATTERY_REPORTING_SCALE_BOOT * 3),
+        ("AcOnLineWake", ctypes.c_int),
+        ("SoftLidWake", ctypes.c_int),
+        ("RtcWake", ctypes.c_int),
+        ("MinDeviceWakeState", ctypes.c_int),
+        ("DefaultLowLatencyWake", ctypes.c_int),
+    ]
+
+
+_BOOT_PERF_DLLS: tuple[Any, Any, Any] | None = None
+_BOOT_PERF_TLS = threading.local()
+
+
+def _get_boot_perf_dlls() -> tuple[Any, Any, Any]:
+    global _BOOT_PERF_DLLS
+    if _BOOT_PERF_DLLS is None:
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetTickCount64.argtypes = []
+        k32.GetTickCount64.restype = ctypes.c_uint64
+        k32.QueryUnbiasedInterruptTime.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+        k32.QueryUnbiasedInterruptTime.restype = wintypes.BOOL
+        k32.GetFirmwareType.argtypes = [ctypes.POINTER(wintypes.DWORD)]
+        k32.GetFirmwareType.restype = wintypes.BOOL
+
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+
+        powr = ctypes.WinDLL("powrprof", use_last_error=True)
+        powr.GetPwrCapabilities.argtypes = [ctypes.POINTER(_SYSTEM_POWER_CAPABILITIES_BOOT)]
+        powr.GetPwrCapabilities.restype = ctypes.c_ubyte
+        powr.CallNtPowerInformation.argtypes = [
+            ctypes.c_int,
+            ctypes.c_void_p,
+            wintypes.ULONG,
+            ctypes.c_void_p,
+            wintypes.ULONG,
+        ]
+        powr.CallNtPowerInformation.restype = ctypes.c_long
+        _BOOT_PERF_DLLS = (k32, u32, powr)
+    return _BOOT_PERF_DLLS
+
+
+def read_win32_startup_and_boot_performance() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows boot mode, firmware, Fast Startup, sleep/wake & uptime telemetry.
+
+    Uses only pre-bound Microsoft-signed `kernel32.dll`, `user32.dll`, `powrprof.dll`,
+    and stdlib `winreg`. Never enumerates startup apps, Run/RunOnce keys, scheduled tasks,
+    file paths, usernames, hostnames, or disk serials.
+    """
+    if not IS_WINDOWS:
+        return None
+    import datetime
+    import winreg
+
+    try:
+        k32, u32, powr = _get_boot_perf_dlls()
+        buf = getattr(_BOOT_PERF_TLS, "buf", None)
+        if buf is None:
+            caps = _SYSTEM_POWER_CAPABILITIES_BOOT()
+            lw = ctypes.c_uint64(0)
+            ls = ctypes.c_uint64(0)
+            uit = ctypes.c_uint64(0)
+            fw = wintypes.DWORD(0)
+            buf = (
+                caps,
+                ctypes.byref(caps),
+                lw,
+                ctypes.byref(lw),
+                ls,
+                ctypes.byref(ls),
+                uit,
+                ctypes.byref(uit),
+                fw,
+                ctypes.byref(fw),
+            )
+            _BOOT_PERF_TLS.buf = buf
+        caps, p_caps, lw, p_lw, ls, p_ls, uit, p_uit, fw, p_fw = buf
+
+        clean_boot = int(u32.GetSystemMetrics(67))  # SM_CLEANBOOT
+        if clean_boot == 1:
+            boot_mode = "safe_mode"
+        elif clean_boot == 2:
+            boot_mode = "safe_mode_with_network"
+        else:
+            boot_mode = "normal"
+        is_normal_boot = boot_mode == "normal"
+
+        fw.value = 0
+        firmware_type = "unknown"
+        if k32.GetFirmwareType(p_fw):
+            if fw.value == 2:
+                firmware_type = "uefi"
+            elif fw.value == 1:
+                firmware_type = "bios"
+
+        up_ms = int(k32.GetTickCount64())
+        uptime_seconds = max(0, up_ms // 1000)
+        uptime_hours = round(uptime_seconds / 3600.0, 2)
+
+        uit.value = 0
+        unbiased_active_seconds = uptime_seconds
+        if k32.QueryUnbiasedInterruptTime(p_uit):
+            unbiased_active_seconds = min(uptime_seconds, max(0, int(uit.value) // 10_000_000))
+        total_sleep_seconds = max(0, uptime_seconds - unbiased_active_seconds)
+
+        boot_epoch = max(0.0, time.time() - (up_ms / 1000.0))
+        last_boot_utc_iso = datetime.datetime.fromtimestamp(
+            boot_epoch, tz=datetime.timezone.utc
+        ).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        lw.value = 0
+        ls.value = 0
+        st_w = int(powr.CallNtPowerInformation(14, None, 0, p_lw, 8))  # LastWakeTime
+        st_s = int(powr.CallNtPowerInformation(15, None, 0, p_ls, 8))  # LastSleepTime
+        lw_sec = int(lw.value) // 10_000_000 if st_w == 0 else 0
+        ls_sec = int(ls.value) // 10_000_000 if st_s == 0 else 0
+        has_slept = lw_sec > 0 and ls_sec > 0
+        seconds_since_last_wake: int | None = (
+            max(0, uptime_seconds - lw_sec) if has_slept else None
+        )
+
+        sleep_states: list[str] = []
+        hiber_enabled = False
+        fast_startup_supported = False
+        modern_standby = False
+        if powr.GetPwrCapabilities(p_caps):
+            if caps.AoAc:
+                modern_standby = True
+                sleep_states.append("S0ix")
+            if caps.SystemS1:
+                sleep_states.append("S1")
+            if caps.SystemS2:
+                sleep_states.append("S2")
+            if caps.SystemS3:
+                sleep_states.append("S3")
+            if caps.SystemS4:
+                sleep_states.append("S4")
+            if caps.SystemS5:
+                sleep_states.append("S5")
+            hiber_enabled = bool(caps.HiberFilePresent and caps.SystemS4)
+            fast_startup_supported = bool(caps.Hiberboot)
+
+        fast_startup_enabled: bool | None = None
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\Session Manager\Power",
+            ) as k_pwr:
+                val, _ = winreg.QueryValueEx(k_pwr, "HiberbootEnabled")
+                fast_startup_enabled = bool(int(val) == 1)
+        except OSError:
+            pass
+
+        secure_boot_enabled: bool | None = None
+        try:
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"SYSTEM\CurrentControlSet\Control\SecureBoot\State",
+            ) as k_sb:
+                val, _ = winreg.QueryValueEx(k_sb, "UEFISecureBootEnabled")
+                secure_boot_enabled = bool(int(val) == 1)
+        except OSError:
+            pass
+
+        ready = is_normal_boot and uptime_seconds >= 15
+
+        return {
+            "boot_mode": boot_mode,
+            "is_normal_boot": is_normal_boot,
+            "firmware_type": firmware_type,
+            "secure_boot_enabled": secure_boot_enabled,
+            "uptime_seconds": uptime_seconds,
+            "uptime_hours": uptime_hours,
+            "unbiased_active_seconds": unbiased_active_seconds,
+            "total_sleep_seconds": total_sleep_seconds,
+            "last_boot_utc_iso": last_boot_utc_iso,
+            "has_slept_since_boot": has_slept,
+            "seconds_since_last_wake": seconds_since_last_wake,
+            "fast_startup_supported": fast_startup_supported,
+            "fast_startup_enabled": fast_startup_enabled,
+            "hibernation_enabled": hiber_enabled,
+            "modern_standby_supported": modern_standby,
+            "sleep_states_supported": sleep_states,
+            "ready_for_normal_automation": ready,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_startup_and_boot_performance failed: %s", exc)
+        return None

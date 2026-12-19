@@ -79,6 +79,7 @@ _STEP_DURATION_KEYS = (
     "font_cleartype_result",
     "taskbar_shell_result",
     "cpu_memory_load_result",
+    "startup_boot_result",
     "form_result",
     "window_list_result",
     "monitors_result",

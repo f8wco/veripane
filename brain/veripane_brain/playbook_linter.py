@@ -81,6 +81,7 @@ from veripane_brain.control_state import (
     parse_read_font_and_cleartype_settings_spec,
     parse_read_taskbar_and_shell_settings_spec,
     parse_read_cpu_and_memory_load_spec,
+    parse_read_startup_and_boot_performance_spec,
 )
 from veripane_brain.form_filler import parse_fill_form_spec
 from veripane_brain.menu_bar import parse_menu_bar_spec
@@ -186,6 +187,7 @@ _SEMANTIC_PARSERS: dict[str, Any] = {
     "read_font_and_cleartype_settings": parse_read_font_and_cleartype_settings_spec,
     "read_taskbar_and_shell_settings": parse_read_taskbar_and_shell_settings_spec,
     "read_cpu_and_memory_load": parse_read_cpu_and_memory_load_spec,
+    "read_startup_and_boot_performance": parse_read_startup_and_boot_performance_spec,
     "fill_form": parse_fill_form_spec,
     "read_window_list": parse_read_window_list_spec,
     "read_monitors": parse_read_monitors_spec,
