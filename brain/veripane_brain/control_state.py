@@ -11572,3 +11572,373 @@ async def execute_read_windows_services(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 65th Zero-Coordinate Semantic Primitive Milestone: `kind: "read_os_and_hardware_profile"`
+# ---------------------------------------------------------------------------
+
+_ALLOWED_OS_FAMILIES = frozenset({"windows_11", "windows_10", "windows_legacy"})
+_ALLOWED_ARCHS = frozenset({"x64", "arm64", "x86", "arm"})
+_ALLOWED_SAC_STATES = frozenset({"enforced", "evaluation", "off", "unknown"})
+
+
+@dataclass(frozen=True)
+class ReadOsAndHardwareProfileSpec:
+    """Zero-screenshot, zero-PII Windows OS kernel version, Smart App Control, reboot & hardware profile."""
+
+    expect_os_family: str = ""
+    expect_min_os_build: int | None = None
+    expect_architecture: str = ""
+    expect_smart_app_control_state: str = ""
+    expect_reboot_pending: bool | None = None
+    expect_safe_mode_boot: bool | None = None
+    expect_min_ram_gib: float | None = None
+    expect_min_logical_cpus: int | None = None
+
+
+@dataclass
+class ReadOsAndHardwareProfileOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    os_family: str = ""
+    os_version: str = ""
+    os_major: int = 0
+    os_minor: int = 0
+    os_build: int = 0
+    os_ubr: int = 0
+    os_display_version: str = ""
+    architecture: str = "unknown"
+    logical_cpu_count: int = 0
+    total_ram_gib: float = 0.0
+    firmware_type: str = "unknown"
+    boot_mode: str = "normal"
+    safe_mode_boot: bool = False
+    virtualization_firmware_enabled: bool = False
+    smart_app_control_state: str = "unknown"
+    smart_app_control_enforced: bool = False
+    reboot_pending: bool = False
+    windows_update_reboot_required: bool = False
+    cbs_reboot_pending: bool = False
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "os_family": self.os_family,
+            "os_version": self.os_version,
+            "os_major": self.os_major,
+            "os_minor": self.os_minor,
+            "os_build": self.os_build,
+            "os_ubr": self.os_ubr,
+            "os_display_version": self.os_display_version,
+            "architecture": self.architecture,
+            "logical_cpu_count": self.logical_cpu_count,
+            "total_ram_gib": self.total_ram_gib,
+            "firmware_type": self.firmware_type,
+            "boot_mode": self.boot_mode,
+            "safe_mode_boot": self.safe_mode_boot,
+            "virtualization_firmware_enabled": self.virtualization_firmware_enabled,
+            "smart_app_control_state": self.smart_app_control_state,
+            "smart_app_control_enforced": self.smart_app_control_enforced,
+            "reboot_pending": self.reboot_pending,
+            "windows_update_reboot_required": self.windows_update_reboot_required,
+            "cbs_reboot_pending": self.cbs_reboot_pending,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_OS_HW_ALLOWED = frozenset(
+    {
+        "kind",
+        "expect_os_family",
+        "expect_min_os_build",
+        "expect_architecture",
+        "expect_smart_app_control_state",
+        "expect_reboot_pending",
+        "expect_safe_mode_boot",
+        "expect_min_ram_gib",
+        "expect_min_logical_cpus",
+    }
+)
+
+
+def parse_read_os_and_hardware_profile_spec(
+    raw: dict[str, Any], *, index: int = 0
+) -> ReadOsAndHardwareProfileSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if raw.get("kind") != "read_os_and_hardware_profile":
+        raise ValueError(
+            f"Validation failed at '{prefix}.kind': expected 'read_os_and_hardware_profile'"
+        )
+    extra = sorted(set(raw.keys()) - _READ_OS_HW_ALLOWED)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    def _opt_enum(key: str, allowed: frozenset[str]) -> str:
+        v = raw.get(key)
+        if v is None or v == "":
+            return ""
+        if not isinstance(v, str) or v.strip().lower() not in allowed:
+            raise ValueError(
+                f"Validation failed at '{prefix}.{key}': must be one of {sorted(allowed)}"
+            )
+        return v.strip().lower()
+
+    exp_fam = _opt_enum("expect_os_family", _ALLOWED_OS_FAMILIES)
+    exp_arch = _opt_enum("expect_architecture", _ALLOWED_ARCHS)
+    exp_sac = _opt_enum("expect_smart_app_control_state", _ALLOWED_SAC_STATES)
+
+    min_build_raw = raw.get("expect_min_os_build")
+    if min_build_raw is not None:
+        if not isinstance(min_build_raw, int) or isinstance(min_build_raw, bool) or min_build_raw < 10240 or min_build_raw > 999999:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_min_os_build': integer in [10240, 999999] required"
+            )
+        min_build: int | None = int(min_build_raw)
+    else:
+        min_build = None
+
+    min_cpus_raw = raw.get("expect_min_logical_cpus")
+    if min_cpus_raw is not None:
+        if not isinstance(min_cpus_raw, int) or isinstance(min_cpus_raw, bool) or min_cpus_raw < 1 or min_cpus_raw > 1024:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_min_logical_cpus': integer in [1, 1024] required"
+            )
+        min_cpus: int | None = int(min_cpus_raw)
+    else:
+        min_cpus = None
+
+    min_ram_raw = raw.get("expect_min_ram_gib")
+    if min_ram_raw is not None:
+        if not isinstance(min_ram_raw, (int, float)) or isinstance(min_ram_raw, bool) or float(min_ram_raw) <= 0.0 or float(min_ram_raw) > 16384.0:
+            raise ValueError(
+                f"Validation failed at '{prefix}.expect_min_ram_gib': number in (0, 16384] required"
+            )
+        min_ram: float | None = float(min_ram_raw)
+    else:
+        min_ram = None
+
+    opt_bools: dict[str, bool | None] = {}
+    for bk in ("expect_reboot_pending", "expect_safe_mode_boot"):
+        bv = raw.get(bk)
+        if bv is not None and not isinstance(bv, bool):
+            raise ValueError(f"Validation failed at '{prefix}.{bk}': boolean required")
+        opt_bools[bk] = bv
+
+    return ReadOsAndHardwareProfileSpec(
+        expect_os_family=exp_fam,
+        expect_min_os_build=min_build,
+        expect_architecture=exp_arch,
+        expect_smart_app_control_state=exp_sac,
+        expect_reboot_pending=opt_bools["expect_reboot_pending"],
+        expect_safe_mode_boot=opt_bools["expect_safe_mode_boot"],
+        expect_min_ram_gib=min_ram,
+        expect_min_logical_cpus=min_cpus,
+    )
+
+
+def _default_native_os_and_hardware_profile() -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_os_and_hardware_profile
+
+        return read_win32_os_and_hardware_profile()
+    except Exception:
+        return None
+
+
+async def execute_read_os_and_hardware_profile(
+    spec: ReadOsAndHardwareProfileSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_oshw_fn: Callable[[], dict[str, Any] | None] | None = None,
+) -> ReadOsAndHardwareProfileOutcome:
+    """Zero-screenshot, zero-PII Windows OS kernel version, Smart App Control, reboot & hardware profile."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_os_and_hardware_profile: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadOsAndHardwareProfileOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_os_and_hardware_profile blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    reader = native_oshw_fn if native_oshw_fn is not None else _default_native_os_and_hardware_profile
+    raw = await asyncio.to_thread(reader)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="os_hardware_profile_unavailable",
+            reason=f"read_os_and_hardware_profile: OS/hardware API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    fam = str(raw.get("os_family") or "")
+    ver = str(raw.get("os_version") or "")
+    maj = int(raw.get("os_major") or 0)
+    mnr = int(raw.get("os_minor") or 0)
+    bld = int(raw.get("os_build") or 0)
+    ubr = int(raw.get("os_ubr") or 0)
+    dver = str(raw.get("os_display_version") or "")
+    arch = str(raw.get("architecture") or "unknown")
+    cpus = int(raw.get("logical_cpu_count") or 0)
+    ram = float(raw.get("total_ram_gib") or 0.0)
+    fw = str(raw.get("firmware_type") or "unknown")
+    bm = str(raw.get("boot_mode") or "normal")
+    sm = bool(raw.get("safe_mode_boot", False))
+    vfw = bool(raw.get("virtualization_firmware_enabled", False))
+    sac = str(raw.get("smart_app_control_state") or "unknown")
+    sac_enf = bool(raw.get("smart_app_control_enforced", sac == "enforced"))
+    reb = bool(raw.get("reboot_pending", False))
+    reb_wu = bool(raw.get("windows_update_reboot_required", False))
+    reb_cbs = bool(raw.get("cbs_reboot_pending", False))
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "os_family": fam,
+        "os_version": ver,
+        "os_major": maj,
+        "os_minor": mnr,
+        "os_build": bld,
+        "os_ubr": ubr,
+        "os_display_version": dver,
+        "architecture": arch,
+        "logical_cpu_count": cpus,
+        "total_ram_gib": ram,
+        "firmware_type": fw,
+        "boot_mode": bm,
+        "safe_mode_boot": sm,
+        "virtualization_firmware_enabled": vfw,
+        "smart_app_control_state": sac,
+        "smart_app_control_enforced": sac_enf,
+        "reboot_pending": reb,
+        "windows_update_reboot_required": reb_wu,
+        "cbs_reboot_pending": reb_cbs,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    if spec.expect_os_family and fam.lower() != spec.expect_os_family:
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="os_family_mismatch",
+            reason=f"read_os_and_hardware_profile expected os_family='{spec.expect_os_family}', got '{fam}' ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_min_os_build is not None and bld < spec.expect_min_os_build:
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="os_build_below_min",
+            reason=f"read_os_and_hardware_profile expected os_build >= {spec.expect_min_os_build}, got {bld} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_architecture and arch.lower() != spec.expect_architecture:
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="os_architecture_mismatch",
+            reason=f"read_os_and_hardware_profile expected architecture='{spec.expect_architecture}', got '{arch}' ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_smart_app_control_state and sac.lower() != spec.expect_smart_app_control_state:
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="smart_app_control_state_mismatch",
+            reason=f"read_os_and_hardware_profile expected smart_app_control_state='{spec.expect_smart_app_control_state}', got '{sac}' ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_reboot_pending is not None and reb != spec.expect_reboot_pending:
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="reboot_pending_mismatch",
+            reason=f"read_os_and_hardware_profile expected reboot_pending={spec.expect_reboot_pending}, got {reb} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_safe_mode_boot is not None and sm != spec.expect_safe_mode_boot:
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="safe_mode_boot_mismatch",
+            reason=f"read_os_and_hardware_profile expected safe_mode_boot={spec.expect_safe_mode_boot}, got {sm} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_min_ram_gib is not None and ram < spec.expect_min_ram_gib:
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="ram_below_min",
+            reason=f"read_os_and_hardware_profile expected total_ram_gib >= {spec.expect_min_ram_gib}, got {ram} ({elapsed:.2f} ms)",
+            **common,
+        )
+    if spec.expect_min_logical_cpus is not None and cpus < spec.expect_min_logical_cpus:
+        return ReadOsAndHardwareProfileOutcome(
+            ok=False,
+            status="assertion_failed",
+            error_code="logical_cpus_below_min",
+            reason=f"read_os_and_hardware_profile expected logical_cpu_count >= {spec.expect_min_logical_cpus}, got {cpus} ({elapsed:.2f} ms)",
+            **common,
+        )
+
+    return ReadOsAndHardwareProfileOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_os_and_hardware_profile: {fam} ({ver}, {dver}), {arch}, {cpus} CPUs, "
+            f"{ram} GiB, {fw}, sac={sac}, reboot_pending={reb} in {elapsed:.2f} ms"
+        ),
+        **common,
+    )

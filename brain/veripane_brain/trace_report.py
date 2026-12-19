@@ -68,6 +68,7 @@ _STEP_DURATION_KEYS = (
     "accessibility_settings_result",
     "display_hdr_nightlight_result",
     "windows_services_result",
+    "os_hardware_profile_result",
     "form_result",
     "window_list_result",
     "monitors_result",

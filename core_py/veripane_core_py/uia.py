@@ -5322,19 +5322,22 @@ class _MEMORYSTATUSEX(ctypes.Structure):
     ]
 
 
-def read_win32_system_metrics() -> dict[str, Any] | None:
-    """Sub-millisecond pure-`ctypes` Windows workstation/session health & idle metrics reader.
+_SYSMET_DLL_LOCK = threading.Lock()
+_SYSMET_DLLS: tuple[Any, Any, Any] | None = None
+_SYSMET_TLS = threading.local()
+_LII_SZ = ctypes.sizeof(_LASTINPUTINFO)
+_MEM_SZ = ctypes.sizeof(_MEMORYSTATUSEX)
 
-    Uses Microsoft-signed `user32.dll` and `kernel32.dll` (`GetLastInputInfo`, `GetTickCount64`,
-    `GetSystemPowerStatus`, `GlobalMemoryStatusEx`, `OpenInputDesktop` + `GetUserObjectInformationW`,
-    `GetSystemMetrics`, `GetDpiForSystem`) with zero screenshots and zero cursor movement.
-    """
-    if not IS_WINDOWS or user32 is None:
-        return None
-    try:
+
+def _get_sysmet_dlls() -> tuple[Any, Any, Any]:
+    global _SYSMET_DLLS
+    if _SYSMET_DLLS is not None:
+        return _SYSMET_DLLS
+    with _SYSMET_DLL_LOCK:
+        if _SYSMET_DLLS is not None:
+            return _SYSMET_DLLS
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-
         u32.GetLastInputInfo.argtypes = [ctypes.POINTER(_LASTINPUTINFO)]
         u32.GetLastInputInfo.restype = wintypes.BOOL
         k32.GetTickCount64.restype = ctypes.c_uint64
@@ -5356,20 +5359,62 @@ def read_win32_system_metrics() -> dict[str, Any] | None:
         u32.GetUserObjectInformationW.restype = wintypes.BOOL
         u32.GetSystemMetrics.argtypes = [ctypes.c_int]
         u32.GetSystemMetrics.restype = ctypes.c_int
+        get_dpi = getattr(u32, "GetDpiForSystem", None)
+        if get_dpi is not None:
+            get_dpi.restype = wintypes.UINT
+        _SYSMET_DLLS = (u32, k32, get_dpi)
+        return _SYSMET_DLLS
+
+
+def _get_sysmet_tls() -> tuple[Any, ...]:
+    buf = getattr(_SYSMET_TLS, "buf", None)
+    if buf is not None:
+        return buf
+    lii = _LASTINPUTINFO(cbSize=_LII_SZ)
+    sps = _SYSTEM_POWER_STATUS()
+    mem = _MEMORYSTATUSEX(dwLength=_MEM_SZ)
+    dbuf = ctypes.create_unicode_buffer(128)
+    needed = wintypes.DWORD(0)
+    buf = (
+        lii,
+        ctypes.byref(lii),
+        sps,
+        ctypes.byref(sps),
+        mem,
+        ctypes.byref(mem),
+        dbuf,
+        ctypes.sizeof(dbuf),
+        needed,
+        ctypes.byref(needed),
+    )
+    _SYSMET_TLS.buf = buf
+    return buf
+
+
+def read_win32_system_metrics() -> dict[str, Any] | None:
+    """Sub-millisecond pure-`ctypes` Windows workstation/session health & idle metrics reader.
+
+    Uses pre-bound Microsoft-signed `user32.dll` and `kernel32.dll` with TLS scratch buffers,
+    zero screenshots, and zero cursor movement.
+    """
+    if not IS_WINDOWS or user32 is None:
+        return None
+    try:
+        u32, k32, get_dpi = _get_sysmet_dlls()
+        lii, p_lii, sps, p_sps, mem, p_mem, dbuf, dbuf_sz, needed, p_needed = _get_sysmet_tls()
 
         tick64 = int(k32.GetTickCount64())
         uptime_sec = tick64 // 1000
-        lii = _LASTINPUTINFO(cbSize=ctypes.sizeof(_LASTINPUTINFO))
+        lii.cbSize = _LII_SZ
         idle_ms: int | None = None
-        if u32.GetLastInputInfo(ctypes.byref(lii)):
+        if u32.GetLastInputInfo(p_lii):
             idle_ms = int(((tick64 & 0xFFFFFFFF) - int(lii.dwTime)) & 0xFFFFFFFF)
 
-        sps = _SYSTEM_POWER_STATUS()
         on_ac_power: bool | None = None
         has_battery = False
         battery_percent: int | None = None
         power_saver_on = False
-        if k32.GetSystemPowerStatus(ctypes.byref(sps)):
+        if k32.GetSystemPowerStatus(p_sps):
             if sps.ACLineStatus == 1:
                 on_ac_power = True
             elif sps.ACLineStatus == 0:
@@ -5381,11 +5426,11 @@ def read_win32_system_metrics() -> dict[str, Any] | None:
                 battery_percent = bpct
             power_saver_on = bool(int(sps.SystemStatusFlag) & 1)
 
-        mem = _MEMORYSTATUSEX(dwLength=ctypes.sizeof(_MEMORYSTATUSEX))
+        mem.dwLength = _MEM_SZ
         mem_load = 0
         mem_total_mb = 0
         mem_avail_mb = 0
-        if k32.GlobalMemoryStatusEx(ctypes.byref(mem)):
+        if k32.GlobalMemoryStatusEx(p_mem):
             mem_load = int(mem.dwMemoryLoad)
             mem_total_mb = int(mem.ullTotalPhys // (1024 * 1024))
             mem_avail_mb = int(mem.ullAvailPhys // (1024 * 1024))
@@ -5395,32 +5440,29 @@ def read_win32_system_metrics() -> dict[str, Any] | None:
         hdesk = u32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
         if hdesk:
             try:
-                buf = ctypes.create_unicode_buffer(128)
-                needed = wintypes.DWORD(0)
-                # UOI_NAME = 2
-                if u32.GetUserObjectInformationW(hdesk, 2, buf, ctypes.sizeof(buf), ctypes.byref(needed)):
-                    desktop_name = buf.value
+                needed.value = 0
+                if u32.GetUserObjectInformationW(hdesk, 2, dbuf, dbuf_sz, p_needed):
+                    desktop_name = dbuf.value
                 is_desktop_locked = desktop_name.lower() != "default"
             finally:
                 u32.CloseDesktop(hdesk)
 
-        v_left = int(u32.GetSystemMetrics(76))    # SM_XVIRTUALSCREEN
-        v_top = int(u32.GetSystemMetrics(77))     # SM_YVIRTUALSCREEN
-        v_w = int(u32.GetSystemMetrics(78))       # SM_CXVIRTUALSCREEN
-        v_h = int(u32.GetSystemMetrics(79))       # SM_CYVIRTUALSCREEN
-        mon_cnt = int(u32.GetSystemMetrics(80))   # SM_CMONITORS
-        is_rdp = bool(u32.GetSystemMetrics(0x1000))  # SM_REMOTESESSION
+        get_sm = u32.GetSystemMetrics
+        v_left = int(get_sm(76))    # SM_XVIRTUALSCREEN
+        v_top = int(get_sm(77))     # SM_YVIRTUALSCREEN
+        v_w = int(get_sm(78))       # SM_CXVIRTUALSCREEN
+        v_h = int(get_sm(79))       # SM_CYVIRTUALSCREEN
+        mon_cnt = int(get_sm(80))   # SM_CMONITORS
+        is_rdp = bool(get_sm(0x1000))  # SM_REMOTESESSION
 
         primary_dpi = 96
-        try:
-            get_dpi = getattr(u32, "GetDpiForSystem", None)
-            if get_dpi is not None:
-                get_dpi.restype = wintypes.UINT
+        if get_dpi is not None:
+            try:
                 d = int(get_dpi() or 96)
                 if d >= 48:
                     primary_dpi = d
-        except Exception:
-            pass
+            except Exception:
+                pass
 
         return {
             "idle_ms": idle_ms,
@@ -10261,12 +10303,48 @@ class _APPBARDATA(ctypes.Structure):
     ]
 
 
+_THEME_DLL_LOCK = threading.Lock()
+_THEME_DLLS: tuple[Any, Any] | None = None
+_THEME_TLS = threading.local()
+_HC_SZ = ctypes.sizeof(_HIGHCONTRASTW)
+_ABD_SZ = ctypes.sizeof(_APPBARDATA)
+
+
+def _get_theme_dlls() -> tuple[Any, Any]:
+    global _THEME_DLLS
+    if _THEME_DLLS is not None:
+        return _THEME_DLLS
+    with _THEME_DLL_LOCK:
+        if _THEME_DLLS is not None:
+            return _THEME_DLLS
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
+        u32.SystemParametersInfoW.restype = wintypes.BOOL
+        sh32 = ctypes.WinDLL("shell32", use_last_error=True)
+        sh32.SHAppBarMessage.argtypes = [wintypes.DWORD, ctypes.POINTER(_APPBARDATA)]
+        sh32.SHAppBarMessage.restype = ctypes.c_size_t
+        _THEME_DLLS = (u32, sh32)
+        return _THEME_DLLS
+
+
+def _get_theme_tls() -> tuple[Any, Any, Any, Any, Any, Any]:
+    buf = getattr(_THEME_TLS, "buf", None)
+    if buf is not None:
+        return buf
+    hc = _HIGHCONTRASTW(cbSize=_HC_SZ)
+    anim_val = wintypes.BOOL(1)
+    abd = _APPBARDATA(cbSize=_ABD_SZ)
+    buf = (hc, ctypes.byref(hc), anim_val, ctypes.byref(anim_val), abd, ctypes.byref(abd))
+    _THEME_TLS.buf = buf
+    return buf
+
+
 def read_win32_display_theme() -> dict[str, Any] | None:
     """Zero-screenshot, zero-PII Windows display theme, accessibility & taskbar-state inspector.
 
-    Reads only UI rendering preferences via stdlib `winreg` + Microsoft-signed `user32.dll`
-    (`SystemParametersInfoW`) and `shell32.dll` (`SHAppBarMessage`). Never reads wallpaper
-    paths, `.theme` file paths, or user account identifiers.
+    Reads only UI rendering preferences via stdlib `winreg` + pre-bound Microsoft-signed
+    `user32.dll` (`SystemParametersInfoW`) and `shell32.dll` (`SHAppBarMessage`) with TLS scratch
+    buffers. Never reads wallpaper paths, `.theme` file paths, or user account identifiers.
     """
     if not IS_WINDOWS:
         return None
@@ -10310,22 +10388,14 @@ def read_win32_display_theme() -> dict[str, Any] | None:
         try:
             with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\DWM") as k:
                 try:
-                    # Windows stores DWM AccentColor in 0xAABBGGRR little-endian order
                     abgr, _ = winreg.QueryValueEx(k, "AccentColor")
                     abgr_i = int(abgr) & 0xFFFFFFFF
-                    r = abgr_i & 0xFF
-                    g = (abgr_i >> 8) & 0xFF
-                    b = (abgr_i >> 16) & 0xFF
-                    accent_hex = f"#{r:02X}{g:02X}{b:02X}"
+                    accent_hex = f"#{abgr_i & 0xFF:02X}{(abgr_i >> 8) & 0xFF:02X}{(abgr_i >> 16) & 0xFF:02X}"
                 except OSError:
                     try:
-                        # ColorizationColor is stored in 0xAARRGGBB order
                         argb, _ = winreg.QueryValueEx(k, "ColorizationColor")
                         argb_i = int(argb) & 0xFFFFFFFF
-                        r = (argb_i >> 16) & 0xFF
-                        g = (argb_i >> 8) & 0xFF
-                        b = argb_i & 0xFF
-                        accent_hex = f"#{r:02X}{g:02X}{b:02X}"
+                        accent_hex = f"#{(argb_i >> 16) & 0xFF:02X}{(argb_i >> 8) & 0xFF:02X}{argb_i & 0xFF:02X}"
                     except OSError:
                         pass
                 try:
@@ -10336,35 +10406,25 @@ def read_win32_display_theme() -> dict[str, Any] | None:
         except OSError:
             pass
 
+        u32, sh32 = _get_theme_dlls()
+        hc, p_hc, anim_val, p_anim, abd, p_abd = _get_theme_tls()
         high_contrast = False
         animations = True
         try:
-            u32 = ctypes.WinDLL("user32", use_last_error=True)
-            u32.SystemParametersInfoW.argtypes = [wintypes.UINT, wintypes.UINT, ctypes.c_void_p, wintypes.UINT]
-            u32.SystemParametersInfoW.restype = wintypes.BOOL
-
-            hc = _HIGHCONTRASTW()
-            hc.cbSize = ctypes.sizeof(_HIGHCONTRASTW)
-            # SPI_GETHIGHCONTRAST = 0x0042; HCF_HIGHCONTRASTON = 0x0001
-            if u32.SystemParametersInfoW(0x0042, hc.cbSize, ctypes.byref(hc), 0):
+            hc.cbSize = _HC_SZ
+            hc.dwFlags = 0
+            if u32.SystemParametersInfoW(0x0042, _HC_SZ, p_hc, 0):
                 high_contrast = bool(hc.dwFlags & 0x0001)
-
-            anim_val = wintypes.BOOL(1)
-            # SPI_GETCLIENTAREAANIMATION = 0x1042
-            if u32.SystemParametersInfoW(0x1042, 0, ctypes.byref(anim_val), 0):
+            anim_val.value = 1
+            if u32.SystemParametersInfoW(0x1042, 0, p_anim, 0):
                 animations = bool(anim_val.value)
         except Exception:
             pass
 
         taskbar_auto_hide = False
         try:
-            sh32 = ctypes.WinDLL("shell32", use_last_error=True)
-            sh32.SHAppBarMessage.argtypes = [wintypes.DWORD, ctypes.POINTER(_APPBARDATA)]
-            sh32.SHAppBarMessage.restype = ctypes.c_size_t
-            abd = _APPBARDATA()
-            abd.cbSize = ctypes.sizeof(_APPBARDATA)
-            # ABM_GETSTATE = 0x00000004; ABS_AUTOHIDE = 0x00000001
-            state = int(sh32.SHAppBarMessage(0x00000004, ctypes.byref(abd)))
+            abd.cbSize = _ABD_SZ
+            state = int(sh32.SHAppBarMessage(0x00000004, p_abd))
             taskbar_auto_hide = bool(state & 0x00000001)
         except Exception:
             pass
@@ -11137,16 +11197,18 @@ _PLATFORM_ROLE_NAMES: dict[int, str] = {
 }
 
 
-def read_win32_power_profile() -> dict[str, Any] | None:
-    """Zero-screenshot, zero-PII Windows power plan, AC/battery, platform role & uptime sentinel.
+_PWR_DLL_LOCK = threading.Lock()
+_PWR_DLLS: tuple[Any, Any] | None = None
+_PWR_TLS = threading.local()
 
-    Uses only Microsoft-signed `powrprof.dll` (`PowerGetActiveScheme` + `PowerDeterminePlatformRoleEx`)
-    and `kernel32.dll` (`GetSystemPowerStatus` + `GetTickCount64` + `LocalFree`). Never reads custom
-    user scheme names, raw scheme GUIDs, battery serials, or manufacturer metadata.
-    """
-    if not IS_WINDOWS:
-        return None
-    try:
+
+def _get_pwr_dlls() -> tuple[Any, Any]:
+    global _PWR_DLLS
+    if _PWR_DLLS is not None:
+        return _PWR_DLLS
+    with _PWR_DLL_LOCK:
+        if _PWR_DLLS is not None:
+            return _PWR_DLLS
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.GetSystemPowerStatus.argtypes = [ctypes.POINTER(_SYSTEM_POWER_STATUS_EX)]
         k32.GetSystemPowerStatus.restype = wintypes.BOOL
@@ -11154,9 +11216,47 @@ def read_win32_power_profile() -> dict[str, Any] | None:
         k32.GetTickCount64.restype = ctypes.c_uint64
         k32.LocalFree.argtypes = [ctypes.c_void_p]
         k32.LocalFree.restype = ctypes.c_void_p
+        pp: Any = None
+        try:
+            pp = ctypes.WinDLL("powrprof", use_last_error=True)
+            pp.PowerGetActiveScheme.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.POINTER(_POWER_GUID)),
+            ]
+            pp.PowerGetActiveScheme.restype = wintypes.DWORD
+            pp.PowerDeterminePlatformRoleEx.argtypes = [wintypes.ULONG]
+            pp.PowerDeterminePlatformRoleEx.restype = wintypes.ULONG
+        except Exception:
+            pp = None
+        _PWR_DLLS = (k32, pp)
+        return _PWR_DLLS
 
-        sps = _SYSTEM_POWER_STATUS_EX()
-        if not k32.GetSystemPowerStatus(ctypes.byref(sps)):
+
+def _get_pwr_tls() -> tuple[Any, Any, Any, Any]:
+    buf = getattr(_PWR_TLS, "buf", None)
+    if buf is not None:
+        return buf
+    sps = _SYSTEM_POWER_STATUS_EX()
+    pguid = ctypes.POINTER(_POWER_GUID)()
+    buf = (sps, ctypes.byref(sps), pguid, ctypes.byref(pguid))
+    _PWR_TLS.buf = buf
+    return buf
+
+
+def read_win32_power_profile() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows power plan, AC/battery, platform role & uptime sentinel.
+
+    Uses pre-bound Microsoft-signed `powrprof.dll` (`PowerGetActiveScheme` +
+    `PowerDeterminePlatformRoleEx`) and `kernel32.dll` (`GetSystemPowerStatus` + `GetTickCount64` +
+    `LocalFree`) with TLS scratch buffers. Never reads custom user scheme names, raw scheme GUIDs,
+    battery serials, or manufacturer metadata.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        k32, pp = _get_pwr_dlls()
+        sps, p_sps, pguid, p_pguid = _get_pwr_tls()
+        if not k32.GetSystemPowerStatus(p_sps):
             return None
 
         ac_raw = int(sps.ACLineStatus)
@@ -11175,30 +11275,22 @@ def read_win32_power_profile() -> dict[str, Any] | None:
 
         power_plan = "unknown"
         platform_role = "unknown"
-        try:
-            pp = ctypes.WinDLL("powrprof", use_last_error=True)
-            pp.PowerGetActiveScheme.argtypes = [
-                ctypes.c_void_p,
-                ctypes.POINTER(ctypes.POINTER(_POWER_GUID)),
-            ]
-            pp.PowerGetActiveScheme.restype = wintypes.DWORD
-            pp.PowerDeterminePlatformRoleEx.argtypes = [wintypes.ULONG]
-            pp.PowerDeterminePlatformRoleEx.restype = wintypes.ULONG
+        if pp is not None:
+            try:
+                ctypes.memset(p_pguid, 0, ctypes.sizeof(pguid))
+                if pp.PowerGetActiveScheme(None, p_pguid) == 0 and pguid:
+                    try:
+                        g = pguid.contents
+                        d4 = bytes(g.Data4)
+                        gstr = f"{g.Data1:08x}-{g.Data2:04x}-{g.Data3:04x}-{d4[:2].hex()}-{d4[2:].hex()}"
+                        power_plan = _KNOWN_POWER_SCHEMES.get(gstr, "custom")
+                    finally:
+                        k32.LocalFree(ctypes.cast(pguid, ctypes.c_void_p))
 
-            pguid = ctypes.POINTER(_POWER_GUID)()
-            if pp.PowerGetActiveScheme(None, ctypes.byref(pguid)) == 0 and pguid:
-                try:
-                    g = pguid.contents
-                    d4 = bytes(g.Data4)
-                    gstr = f"{g.Data1:08x}-{g.Data2:04x}-{g.Data3:04x}-{d4[:2].hex()}-{d4[2:].hex()}"
-                    power_plan = _KNOWN_POWER_SCHEMES.get(gstr, "custom")
-                finally:
-                    k32.LocalFree(ctypes.cast(pguid, ctypes.c_void_p))
-
-            role_id = int(pp.PowerDeterminePlatformRoleEx(2))  # POWER_PLATFORM_ROLE_V2
-            platform_role = _PLATFORM_ROLE_NAMES.get(role_id, "unknown")
-        except Exception:
-            pass
+                role_id = int(pp.PowerDeterminePlatformRoleEx(2))  # POWER_PLATFORM_ROLE_V2
+                platform_role = _PLATFORM_ROLE_NAMES.get(role_id, "unknown")
+            except Exception:
+                pass
 
         return {
             "power_plan": power_plan,
@@ -12007,52 +12099,85 @@ class _MOUSEKEYS(ctypes.Structure):
     ]
 
 
+_A11Y_TLS = threading.local()
+_SK_SZ = ctypes.sizeof(_STICKYKEYS)
+_FK_SZ = ctypes.sizeof(_FILTERKEYS)
+_TK_SZ = ctypes.sizeof(_TOGGLEKEYS)
+_MK_SZ = ctypes.sizeof(_MOUSEKEYS)
+
+
+def _get_a11y_tls() -> tuple[Any, ...]:
+    buf = getattr(_A11Y_TLS, "buf", None)
+    if buf is not None:
+        return buf
+    sk = _STICKYKEYS(cbSize=_SK_SZ)
+    fk = _FILTERKEYS(cbSize=_FK_SZ)
+    tk = _TOGGLEKEYS(cbSize=_TK_SZ)
+    mk = _MOUSEKEYS(cbSize=_MK_SZ)
+    hc = _HIGHCONTRASTW(cbSize=_HC_SZ)
+    sr = wintypes.BOOL(0)
+    ss = wintypes.BOOL(0)
+    cw = wintypes.DWORD(1)
+    anim = wintypes.BOOL(1)
+    buf = (
+        sk, ctypes.byref(sk),
+        fk, ctypes.byref(fk),
+        tk, ctypes.byref(tk),
+        mk, ctypes.byref(mk),
+        hc, ctypes.byref(hc),
+        sr, ctypes.byref(sr),
+        ss, ctypes.byref(ss),
+        cw, ctypes.byref(cw),
+        anim, ctypes.byref(anim),
+    )
+    _A11Y_TLS.buf = buf
+    return buf
+
+
 def read_win32_accessibility_settings() -> dict[str, Any] | None:
     """Zero-screenshot, zero-PII Windows accessibility, keyboard-assist & text-scale sentinel.
 
-    Uses only Microsoft-signed `user32.dll` (`SystemParametersInfoW`) and stdlib `winreg`
-    (`Accessibility\\TextScaleFactor`, `CursorSize`, `ScreenMagnifier\\RunningState`).
-    Exposes zero user account names, custom scheme paths, or screen-reader text buffers.
+    Uses pre-bound Microsoft-signed `user32.dll` (`SystemParametersInfoW`) with TLS scratch
+    buffers and stdlib `winreg` (`Accessibility\\TextScaleFactor`, `CursorSize`,
+    `ScreenMagnifier\\RunningState`). Exposes zero user account names, custom scheme paths, or
+    screen-reader text buffers.
     """
     if not IS_WINDOWS:
         return None
     try:
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        u32.SystemParametersInfoW.argtypes = [
-            wintypes.UINT,
-            wintypes.UINT,
-            ctypes.c_void_p,
-            wintypes.UINT,
-        ]
-        u32.SystemParametersInfoW.restype = wintypes.BOOL
+        u32, _ = _get_theme_dlls()
         spi = u32.SystemParametersInfoW
+        (
+            sk, p_sk, fk, p_fk, tk, p_tk, mk, p_mk, hc, p_hc,
+            sr, p_sr, ss, p_ss, cw, p_cw, anim, p_anim,
+        ) = _get_a11y_tls()
 
-        sk = _STICKYKEYS(cbSize=ctypes.sizeof(_STICKYKEYS))
-        sticky_on = bool(spi(0x003A, sk.cbSize, ctypes.byref(sk), 0) and (sk.dwFlags & 0x01))
+        sk.cbSize = _SK_SZ; sk.dwFlags = 0
+        sticky_on = bool(spi(0x003A, _SK_SZ, p_sk, 0) and (sk.dwFlags & 0x01))
 
-        fk = _FILTERKEYS(cbSize=ctypes.sizeof(_FILTERKEYS))
-        filter_on = bool(spi(0x0032, fk.cbSize, ctypes.byref(fk), 0) and (fk.dwFlags & 0x01))
+        fk.cbSize = _FK_SZ; fk.dwFlags = 0
+        filter_on = bool(spi(0x0032, _FK_SZ, p_fk, 0) and (fk.dwFlags & 0x01))
 
-        tk = _TOGGLEKEYS(cbSize=ctypes.sizeof(_TOGGLEKEYS))
-        toggle_on = bool(spi(0x0034, tk.cbSize, ctypes.byref(tk), 0) and (tk.dwFlags & 0x01))
+        tk.cbSize = _TK_SZ; tk.dwFlags = 0
+        toggle_on = bool(spi(0x0034, _TK_SZ, p_tk, 0) and (tk.dwFlags & 0x01))
 
-        mk = _MOUSEKEYS(cbSize=ctypes.sizeof(_MOUSEKEYS))
-        mouse_on = bool(spi(0x0036, mk.cbSize, ctypes.byref(mk), 0) and (mk.dwFlags & 0x01))
+        mk.cbSize = _MK_SZ; mk.dwFlags = 0
+        mouse_on = bool(spi(0x0036, _MK_SZ, p_mk, 0) and (mk.dwFlags & 0x01))
 
-        hc = _HIGHCONTRASTW(cbSize=ctypes.sizeof(_HIGHCONTRASTW))
-        hc_on = bool(spi(0x0042, hc.cbSize, ctypes.byref(hc), 0) and (hc.dwFlags & 0x01))
+        hc.cbSize = _HC_SZ; hc.dwFlags = 0
+        hc_on = bool(spi(0x0042, _HC_SZ, p_hc, 0) and (hc.dwFlags & 0x01))
 
-        sr = wintypes.BOOL(0)
-        screen_reader = bool(spi(0x0046, 0, ctypes.byref(sr), 0) and sr.value)
+        sr.value = 0
+        screen_reader = bool(spi(0x0046, 0, p_sr, 0) and sr.value)
 
-        ss = wintypes.BOOL(0)
-        show_sounds = bool(spi(0x0038, 0, ctypes.byref(ss), 0) and ss.value)
+        ss.value = 0
+        show_sounds = bool(spi(0x0038, 0, p_ss, 0) and ss.value)
 
-        cw = wintypes.DWORD(1)
-        caret_w = int(cw.value) if spi(0x2006, 0, ctypes.byref(cw), 0) else 1
+        cw.value = 1
+        caret_w = int(cw.value) if spi(0x2006, 0, p_cw, 0) else 1
 
-        anim = wintypes.BOOL(1)
-        reduced_motion = bool(spi(0x1042, 0, ctypes.byref(anim), 0) and not anim.value)
+        anim.value = 1
+        reduced_motion = bool(spi(0x1042, 0, p_anim, 0) and not anim.value)
 
         text_scale = 100
         cursor_size = 1
@@ -12605,4 +12730,210 @@ def read_win32_windows_services(
         }
     except Exception as exc:
         logger.debug("read_win32_windows_services failed: %s", exc)
+        return None
+
+
+class _RTL_OSVERSIONINFOEXW(ctypes.Structure):
+    _fields_ = [
+        ("dwOSVersionInfoSize", wintypes.DWORD),
+        ("dwMajorVersion", wintypes.DWORD),
+        ("dwMinorVersion", wintypes.DWORD),
+        ("dwBuildNumber", wintypes.DWORD),
+        ("dwPlatformId", wintypes.DWORD),
+        ("szCSDVersion", ctypes.c_wchar * 128),
+        ("wServicePackMajor", wintypes.WORD),
+        ("wServicePackMinor", wintypes.WORD),
+        ("wSuiteMask", wintypes.WORD),
+        ("wProductType", ctypes.c_ubyte),
+        ("wReserved", ctypes.c_ubyte),
+    ]
+
+
+class _NATIVE_SYSTEM_INFO(ctypes.Structure):
+    _fields_ = [
+        ("wProcessorArchitecture", wintypes.WORD),
+        ("wReserved", wintypes.WORD),
+        ("dwPageSize", wintypes.DWORD),
+        ("lpMinimumApplicationAddress", ctypes.c_void_p),
+        ("lpMaximumApplicationAddress", ctypes.c_void_p),
+        ("dwActiveProcessorMask", ctypes.c_size_t),
+        ("dwNumberOfProcessors", wintypes.DWORD),
+        ("dwProcessorType", wintypes.DWORD),
+        ("dwAllocationGranularity", wintypes.DWORD),
+        ("wProcessorLevel", wintypes.WORD),
+        ("wProcessorRevision", wintypes.WORD),
+    ]
+
+
+_OSHW_ARCH_NAMES: dict[int, str] = {
+    0: "x86",
+    5: "arm",
+    9: "x64",
+    12: "arm64",
+}
+_OSHW_FW_NAMES: dict[int, str] = {
+    1: "bios",
+    2: "uefi",
+}
+_OSHW_BOOT_NAMES: dict[int, str] = {
+    0: "normal",
+    1: "safe_mode",
+    2: "safe_mode_network",
+}
+_OSHW_SAC_NAMES: dict[int, str] = {
+    0: "off",
+    1: "enforced",
+    2: "evaluation",
+}
+_OSHW_DLL_LOCK = threading.Lock()
+_OSHW_DLLS: tuple[Any, Any, Any] | None = None
+
+
+def _get_oshw_dlls() -> tuple[Any, Any, Any]:
+    global _OSHW_DLLS
+    if _OSHW_DLLS is not None:
+        return _OSHW_DLLS
+    with _OSHW_DLL_LOCK:
+        if _OSHW_DLLS is not None:
+            return _OSHW_DLLS
+        nt = ctypes.WinDLL("ntdll", use_last_error=True)
+        nt.RtlGetVersion.argtypes = [ctypes.POINTER(_RTL_OSVERSIONINFOEXW)]
+        nt.RtlGetVersion.restype = ctypes.c_long
+        k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+        k32.GetNativeSystemInfo.argtypes = [ctypes.POINTER(_NATIVE_SYSTEM_INFO)]
+        k32.GetNativeSystemInfo.restype = None
+        k32.GetFirmwareType.argtypes = [ctypes.POINTER(ctypes.c_int)]
+        k32.GetFirmwareType.restype = wintypes.BOOL
+        k32.GetPhysicallyInstalledSystemMemory.argtypes = [ctypes.POINTER(ctypes.c_uint64)]
+        k32.GetPhysicallyInstalledSystemMemory.restype = wintypes.BOOL
+        k32.IsProcessorFeaturePresent.argtypes = [wintypes.DWORD]
+        k32.IsProcessorFeaturePresent.restype = wintypes.BOOL
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetSystemMetrics.argtypes = [ctypes.c_int]
+        u32.GetSystemMetrics.restype = ctypes.c_int
+        _OSHW_DLLS = (nt, k32, u32)
+        return _OSHW_DLLS
+
+
+def read_win32_os_and_hardware_profile() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows OS kernel version, Smart App Control, reboot & hardware profile.
+
+    Uses only Microsoft-signed `ntdll.dll` (`RtlGetVersion`), `kernel32.dll` (`GetNativeSystemInfo`,
+    `GetFirmwareType`, `GetPhysicallyInstalledSystemMemory`, `IsProcessorFeaturePresent`),
+    `user32.dll` (`GetSystemMetrics(SM_CLEANBOOT)`), and stdlib `winreg`. Never reads hostname,
+    username, SID, motherboard/BIOS serial, product key, MAC address, or disk serial numbers.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        nt, k32, u32 = _get_oshw_dlls()
+
+        ovi = _RTL_OSVERSIONINFOEXW(dwOSVersionInfoSize=ctypes.sizeof(_RTL_OSVERSIONINFOEXW))
+        if int(nt.RtlGetVersion(ctypes.byref(ovi))) != 0:
+            return None
+        maj = int(ovi.dwMajorVersion)
+        minor = int(ovi.dwMinorVersion)
+        build = int(ovi.dwBuildNumber)
+        if maj == 10 and build >= 22000:
+            os_family = "windows_11"
+        elif maj == 10:
+            os_family = "windows_10"
+        elif maj > 10:
+            os_family = f"windows_{maj}"
+        else:
+            os_family = "windows_legacy"
+
+        nsi = _NATIVE_SYSTEM_INFO()
+        k32.GetNativeSystemInfo(ctypes.byref(nsi))
+        arch = _OSHW_ARCH_NAMES.get(int(nsi.wProcessorArchitecture), "unknown")
+        logical_cpus = max(1, int(nsi.dwNumberOfProcessors or 1))
+
+        fw = ctypes.c_int(0)
+        fw_type = _OSHW_FW_NAMES.get(int(fw.value), "unknown") if k32.GetFirmwareType(ctypes.byref(fw)) else "unknown"
+
+        ram_kb = ctypes.c_uint64(0)
+        if k32.GetPhysicallyInstalledSystemMemory(ctypes.byref(ram_kb)) and ram_kb.value > 0:
+            total_ram_gib = round(float(ram_kb.value) / (1024.0 * 1024.0), 2)
+        else:
+            total_ram_gib = 0.0
+
+        clean_boot = int(u32.GetSystemMetrics(67))  # SM_CLEANBOOT
+        boot_mode = _OSHW_BOOT_NAMES.get(clean_boot, "normal")
+        safe_mode = clean_boot != 0
+        virt_fw = bool(k32.IsProcessorFeaturePresent(21))  # PF_VIRT_FIRMWARE_ENABLED
+
+        ubr = 0
+        display_ver = ""
+        sac_state = "unknown"
+        reboot_wu = False
+        reboot_cbs = False
+        try:
+            import winreg
+
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+                ) as k:
+                    try:
+                        ubr = max(0, int(winreg.QueryValueEx(k, "UBR")[0]))
+                    except OSError:
+                        pass
+                    try:
+                        dv = str(winreg.QueryValueEx(k, "DisplayVersion")[0]).strip()
+                        if dv and len(dv) <= 24:
+                            display_ver = dv
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE, r"SYSTEM\CurrentControlSet\Control\CI\Policy"
+                ) as k:
+                    sac_raw = int(winreg.QueryValueEx(k, "VerifiedAndReputablePolicyState")[0])
+                    sac_state = _OSHW_SAC_NAMES.get(sac_raw, "unknown")
+            except OSError:
+                pass
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\WindowsUpdate\Auto Update\RebootRequired",
+                ):
+                    reboot_wu = True
+            except OSError:
+                pass
+            try:
+                with winreg.OpenKey(
+                    winreg.HKEY_LOCAL_MACHINE,
+                    r"SOFTWARE\Microsoft\Windows\CurrentVersion\Component Based Servicing\RebootPending",
+                ):
+                    reboot_cbs = True
+            except OSError:
+                pass
+        except Exception:
+            pass
+
+        return {
+            "os_family": os_family,
+            "os_version": f"{maj}.{minor}.{build}.{ubr}" if ubr else f"{maj}.{minor}.{build}",
+            "os_major": maj,
+            "os_minor": minor,
+            "os_build": build,
+            "os_ubr": ubr,
+            "os_display_version": display_ver,
+            "architecture": arch,
+            "logical_cpu_count": logical_cpus,
+            "total_ram_gib": total_ram_gib,
+            "firmware_type": fw_type,
+            "boot_mode": boot_mode,
+            "safe_mode_boot": safe_mode,
+            "virtualization_firmware_enabled": virt_fw,
+            "smart_app_control_state": sac_state,
+            "smart_app_control_enforced": sac_state == "enforced",
+            "reboot_pending": bool(reboot_wu or reboot_cbs),
+            "windows_update_reboot_required": reboot_wu,
+            "cbs_reboot_pending": reboot_cbs,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_os_and_hardware_profile failed: %s", exc)
         return None
