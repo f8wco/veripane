@@ -4988,12 +4988,33 @@ _BUSY_CURSOR_SHAPES = frozenset({"wait", "appstarting"})
 _STD_CURSOR_MAP: dict[int, str] | None = None
 
 
+_CUR_U32_LOCK = threading.Lock()
+_CUR_U32: Any = None
+_CUR_TLS = threading.local()
+_CI_SZ = ctypes.sizeof(_CURSORINFO)
+
+
+def _get_cur_u32() -> Any:
+    global _CUR_U32
+    if _CUR_U32 is not None:
+        return _CUR_U32
+    with _CUR_U32_LOCK:
+        if _CUR_U32 is not None:
+            return _CUR_U32
+        u32 = ctypes.WinDLL("user32", use_last_error=True)
+        u32.GetCursorInfo.argtypes = [ctypes.POINTER(_CURSORINFO)]
+        u32.GetCursorInfo.restype = wintypes.BOOL
+        u32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
+        u32.LoadCursorW.restype = wintypes.HANDLE
+        _CUR_U32 = u32
+        return u32
+
+
 def read_win32_cursor_state(monitor: MonitorInfo | None = None) -> dict[str, Any] | None:
     """Sub-millisecond pure-`ctypes` `user32.GetCursorInfo` reader (zero screenshots, zero cursor movement).
 
-    Returns exact physical & normalized cursor position, visibility/suppression flags, and semantic
-    system cursor shape (`arrow`, `ibeam`, `wait`, `appstarting`, `hand`, `cross`, `size*`, `no`, `help`, `custom`)
-    plus convenience flags (`is_busy`, `is_clickable`, `is_text_input`, `is_resize`).
+    Uses pre-bound `user32.dll` and TLS `_CURSORINFO` buffer to return exact physical & normalized
+    cursor position, visibility/suppression flags, and semantic system cursor shape.
     """
     global _STD_CURSOR_MAP
     if not IS_WINDOWS or user32 is None:
@@ -5001,12 +5022,8 @@ def read_win32_cursor_state(monitor: MonitorInfo | None = None) -> dict[str, Any
     try:
         from veripane_core_py.dpi import query_monitors
 
-        u32 = ctypes.WinDLL("user32", use_last_error=True)
-        u32.GetCursorInfo.argtypes = [ctypes.POINTER(_CURSORINFO)]
-        u32.GetCursorInfo.restype = wintypes.BOOL
+        u32 = _get_cur_u32()
         if _STD_CURSOR_MAP is None:
-            u32.LoadCursorW.argtypes = [wintypes.HINSTANCE, ctypes.c_void_p]
-            u32.LoadCursorW.restype = wintypes.HANDLE
             cmap: dict[int, str] = {}
             for idc_id, sname in _STANDARD_CURSORS:
                 h_std = int(u32.LoadCursorW(None, ctypes.c_void_p(idc_id)) or 0)
@@ -5014,9 +5031,14 @@ def read_win32_cursor_state(monitor: MonitorInfo | None = None) -> dict[str, Any
                     cmap[h_std] = sname
             _STD_CURSOR_MAP = cmap
 
-        ci = _CURSORINFO()
-        ci.cbSize = ctypes.sizeof(_CURSORINFO)
-        if not u32.GetCursorInfo(ctypes.byref(ci)):
+        tbuf = getattr(_CUR_TLS, "ci", None)
+        if tbuf is None:
+            ci = _CURSORINFO(cbSize=_CI_SZ)
+            tbuf = (ci, ctypes.byref(ci))
+            _CUR_TLS.ci = tbuf
+        ci, p_ci = tbuf
+        ci.cbSize = _CI_SZ
+        if not u32.GetCursorInfo(p_ci):
             return None
 
         flags = int(ci.flags)
@@ -6389,22 +6411,21 @@ _STD_CLIPBOARD_FORMATS: dict[int, str] = {
 }
 
 
-def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
-    """Sub-millisecond zero-raw-text Windows clipboard metadata reader (pure `ctypes`).
+_CLIP_DLL_LOCK = threading.Lock()
+_CLIP_DLLS: tuple[Any, Any, Any] | None = None
+_CLIP_TLS = threading.local()
 
-    Uses Microsoft-signed `user32.dll`, `kernel32.dll`, and `shell32.dll` (Smart App Control safe).
-    Never reads or returns raw clipboard text into Python strings: text length is computed in C
-    via `kernel32.lstrlenW`, DIB image dimensions come only from the 16-byte `BITMAPINFOHEADER`
-    prefix, and file drops report `DragQueryFileW` count/paths (sanitized downstream by `brain`).
-    """
-    if not IS_WINDOWS or user32 is None or kernel32 is None:
-        return None
-    try:
-        import struct
 
+def _get_clip_dlls() -> tuple[Any, Any, Any]:
+    global _CLIP_DLLS
+    if _CLIP_DLLS is not None:
+        return _CLIP_DLLS
+    with _CLIP_DLL_LOCK:
+        if _CLIP_DLLS is not None:
+            return _CLIP_DLLS
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
-
+        s32 = ctypes.WinDLL("shell32", use_last_error=True)
         u32.GetClipboardSequenceNumber.argtypes = []
         u32.GetClipboardSequenceNumber.restype = wintypes.DWORD
         u32.GetClipboardOwner.argtypes = []
@@ -6419,7 +6440,6 @@ def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
         u32.IsClipboardFormatAvailable.restype = wintypes.BOOL
         u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
         u32.GetWindowThreadProcessId.restype = wintypes.DWORD
-
         k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
         k32.OpenProcess.restype = wintypes.HANDLE
         k32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -6435,6 +6455,38 @@ def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
         k32.GlobalSize.restype = ctypes.c_size_t
         k32.lstrlenW.argtypes = [ctypes.c_void_p]
         k32.lstrlenW.restype = ctypes.c_int
+        s32.DragQueryFileW.argtypes = [wintypes.HANDLE, wintypes.UINT, wintypes.LPWSTR, wintypes.UINT]
+        s32.DragQueryFileW.restype = wintypes.UINT
+        _CLIP_DLLS = (u32, k32, s32)
+        return _CLIP_DLLS
+
+
+def _get_clip_tls() -> tuple[Any, Any, Any, Any, Any, Any, Any]:
+    buf = getattr(_CLIP_TLS, "buf", None)
+    if buf is not None:
+        return buf
+    pid_dw = wintypes.DWORD(0)
+    pbuf = ctypes.create_unicode_buffer(520)
+    plen = wintypes.DWORD(520)
+    name_buf = ctypes.create_unicode_buffer(128)
+    fbuf = ctypes.create_unicode_buffer(520)
+    buf = (pid_dw, ctypes.byref(pid_dw), pbuf, plen, ctypes.byref(plen), name_buf, fbuf)
+    _CLIP_TLS.buf = buf
+    return buf
+
+
+def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
+    """Sub-millisecond zero-raw-text Windows clipboard metadata reader (pure `ctypes`).
+
+    Uses pre-bound Microsoft-signed `user32.dll`, `kernel32.dll`, and `shell32.dll` with TLS
+    scratch buffers (Smart App Control safe). Never reads or returns raw clipboard text into
+    Python strings.
+    """
+    if not IS_WINDOWS or user32 is None or kernel32 is None:
+        return None
+    try:
+        u32, k32, s32 = _get_clip_dlls()
+        pid_dw, p_pid, pbuf, plen, p_plen, name_buf, fbuf = _get_clip_tls()
 
         seq = int(u32.GetClipboardSequenceNumber())
         owner_hwnd = int(u32.GetClipboardOwner() or 0)
@@ -6442,17 +6494,16 @@ def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
         owner_process_name = ""
         owner_window_title = ""
         if owner_hwnd:
-            pid_dw = wintypes.DWORD(0)
-            u32.GetWindowThreadProcessId(wintypes.HWND(owner_hwnd), ctypes.byref(pid_dw))
+            pid_dw.value = 0
+            u32.GetWindowThreadProcessId(wintypes.HWND(owner_hwnd), p_pid)
             owner_pid = int(pid_dw.value)
             owner_window_title = _get_window_text(owner_hwnd)
             if owner_pid:
                 hproc = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, owner_pid)
                 if hproc:
                     try:
-                        pbuf = ctypes.create_unicode_buffer(520)
-                        plen = wintypes.DWORD(520)
-                        if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, ctypes.byref(plen)):
+                        plen.value = 520
+                        if k32.QueryFullProcessImageNameW(hproc, 0, pbuf, p_plen):
                             exe_full = pbuf.value
                             if exe_full:
                                 owner_process_name = exe_full.rsplit("\\", 1)[-1]
@@ -6480,9 +6531,10 @@ def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
             if _open_clipboard_retry():
                 try:
                     fmt = 0
-                    name_buf = ctypes.create_unicode_buffer(128)
+                    enum_fmt = u32.EnumClipboardFormats
+                    get_fn = u32.GetClipboardFormatNameW
                     for _ in range(64):
-                        fmt = int(u32.EnumClipboardFormats(fmt))
+                        fmt = int(enum_fmt(fmt))
                         if fmt == 0:
                             break
                         format_ids.append(fmt)
@@ -6490,7 +6542,7 @@ def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
                         if std_name is not None:
                             format_names.append(std_name)
                         else:
-                            nlen = int(u32.GetClipboardFormatNameW(fmt, name_buf, 128))
+                            nlen = int(get_fn(fmt, name_buf, 128))
                             format_names.append(name_buf.value if nlen > 0 else f"CF_{fmt}")
 
                     fmt_set = set(format_ids)
@@ -6542,18 +6594,9 @@ def read_win32_clipboard_meta(max_files: int = 20) -> dict[str, Any] | None:
                     if 15 in fmt_set:
                         h_drop = user32.GetClipboardData(15)
                         if h_drop:
-                            s32 = ctypes.WinDLL("shell32", use_last_error=True)
-                            s32.DragQueryFileW.argtypes = [
-                                wintypes.HANDLE,
-                                wintypes.UINT,
-                                wintypes.LPWSTR,
-                                wintypes.UINT,
-                            ]
-                            s32.DragQueryFileW.restype = wintypes.UINT
                             total_f = int(s32.DragQueryFileW(h_drop, 0xFFFFFFFF, None, 0))
                             file_count = max(0, total_f)
                             cap = max(0, min(int(max_files), 100))
-                            fbuf = ctypes.create_unicode_buffer(520)
                             for i in range(min(file_count, cap)):
                                 flen = int(s32.DragQueryFileW(h_drop, i, fbuf, 520))
                                 if flen > 0:
@@ -10473,19 +10516,18 @@ class _TIME_ZONE_INFORMATION(ctypes.Structure):
     ]
 
 
-def read_win32_system_locale() -> dict[str, Any] | None:
-    """Zero-screenshot, zero-PII Windows UI language, regional format, timezone & clock inspector.
+_LOC_K32_LOCK = threading.Lock()
+_LOC_K32: Any = None
+_LOC_TLS = threading.local()
 
-    Uses only Microsoft-signed `kernel32.dll` (`GetUserDefaultLocaleName`,
-    `GetSystemDefaultLocaleName`, `GetUserDefaultUILanguage`, `LCIDToLocaleName`,
-    `GetLocaleInfoEx`, `GetTimeZoneInformation`) + stdlib `datetime`. Never reads usernames,
-    computer names, GPS/location, or IP addresses.
-    """
-    if not IS_WINDOWS:
-        return None
-    try:
-        import datetime as _dt
 
+def _get_loc_k32() -> Any:
+    global _LOC_K32
+    if _LOC_K32 is not None:
+        return _LOC_K32
+    with _LOC_K32_LOCK:
+        if _LOC_K32 is not None:
+            return _LOC_K32
         k32 = ctypes.WinDLL("kernel32", use_last_error=True)
         k32.GetUserDefaultLocaleName.argtypes = [ctypes.c_wchar_p, ctypes.c_int]
         k32.GetUserDefaultLocaleName.restype = ctypes.c_int
@@ -10499,33 +10541,45 @@ def read_win32_system_locale() -> dict[str, Any] | None:
         k32.GetLocaleInfoEx.restype = ctypes.c_int
         k32.GetTimeZoneInformation.argtypes = [ctypes.POINTER(_TIME_ZONE_INFORMATION)]
         k32.GetTimeZoneInformation.restype = wintypes.DWORD
+        _LOC_K32 = k32
+        return k32
 
-        buf = ctypes.create_unicode_buffer(85)
+
+def read_win32_system_locale() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-PII Windows UI language, regional format, timezone & clock inspector.
+
+    Uses pre-bound Microsoft-signed `kernel32.dll` with TLS scratch buffers + stdlib `datetime`.
+    Never reads usernames, computer names, GPS/location, or IP addresses.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        import datetime as _dt
+
+        k32 = _get_loc_k32()
+        st = getattr(_LOC_TLS, "buf", None)
+        if st is None:
+            buf = ctypes.create_unicode_buffer(85)
+            tzi = _TIME_ZONE_INFORMATION()
+            st = (buf, tzi, ctypes.byref(tzi))
+            _LOC_TLS.buf = st
+        buf, tzi, p_tzi = st
+
         user_locale = buf.value if k32.GetUserDefaultLocaleName(buf, 85) > 0 else ""
-
-        buf2 = ctypes.create_unicode_buffer(85)
-        system_locale = buf2.value if k32.GetSystemDefaultLocaleName(buf2, 85) > 0 else ""
-
+        system_locale = buf.value if k32.GetSystemDefaultLocaleName(buf, 85) > 0 else ""
         ui_lang_id = int(k32.GetUserDefaultUILanguage())
-        buf3 = ctypes.create_unicode_buffer(85)
-        ui_language = buf3.value if k32.LCIDToLocaleName(ui_lang_id, buf3, 85, 0) > 0 else user_locale
+        ui_language = buf.value if k32.LCIDToLocaleName(ui_lang_id, buf, 85, 0) > 0 else user_locale
 
-        def _loc_info(lctype: int) -> str:
-            b = ctypes.create_unicode_buffer(64)
-            n = int(k32.GetLocaleInfoEx(None, lctype, b, 64))
-            return b.value if n > 0 else ""
-
-        short_date_fmt = _loc_info(0x0000001F)  # LOCALE_SSHORTDATE
-        short_time_fmt = _loc_info(0x00000079)  # LOCALE_SSHORTTIME
-        decimal_sep = _loc_info(0x0000000E) or "."  # LOCALE_SDECIMAL
-        list_sep = _loc_info(0x0000000C) or ","  # LOCALE_SLIST
+        get_li = k32.GetLocaleInfoEx
+        short_date_fmt = buf.value if get_li(None, 0x0000001F, buf, 85) > 0 else ""
+        short_time_fmt = buf.value if get_li(None, 0x00000079, buf, 85) > 0 else ""
+        decimal_sep = (buf.value if get_li(None, 0x0000000E, buf, 85) > 0 else "") or "."
+        list_sep = (buf.value if get_li(None, 0x0000000C, buf, 85) > 0 else "") or ","
         is_24h = "H" in short_time_fmt
 
-        tzi = _TIME_ZONE_INFORMATION()
-        tz_state = int(k32.GetTimeZoneInformation(ctypes.byref(tzi)))
+        tz_state = int(k32.GetTimeZoneInformation(p_tzi))
         is_dst = tz_state == 2  # TIME_ZONE_ID_DAYLIGHT
         active_bias = int(tzi.DaylightBias) if is_dst else int(tzi.StandardBias)
-        # Windows Bias = UTC - Local (in minutes), so UTC offset = -(Bias + active_bias)
         utc_offset_min = -(int(tzi.Bias) + active_bias)
         tz_name = (tzi.DaylightName if is_dst and tzi.DaylightName else tzi.StandardName) or ""
 
@@ -10559,16 +10613,19 @@ class _RAWINPUTDEVICELIST(ctypes.Structure):
     ]
 
 
-def read_win32_input_devices() -> dict[str, Any] | None:
-    """Zero-screenshot, zero-serial Windows input hardware capability & RawInput count inspector.
+_INP_U32_LOCK = threading.Lock()
+_INP_U32: Any = None
+_INP_TLS = threading.local()
+_RAWINPUT_SZ = ctypes.sizeof(_RAWINPUTDEVICELIST)
 
-    Uses only Microsoft-signed `user32.dll` (`GetSystemMetrics` + `GetRawInputDeviceList`).
-    Never calls `GetRawInputDeviceInfoW`, so USB VID/PID, HID device paths, Bluetooth MACs,
-    and hardware serial numbers are never read or exposed.
-    """
-    if not IS_WINDOWS:
-        return None
-    try:
+
+def _get_inp_u32() -> Any:
+    global _INP_U32
+    if _INP_U32 is not None:
+        return _INP_U32
+    with _INP_U32_LOCK:
+        if _INP_U32 is not None:
+            return _INP_U32
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         u32.GetSystemMetrics.argtypes = [ctypes.c_int]
         u32.GetSystemMetrics.restype = ctypes.c_int
@@ -10578,40 +10635,65 @@ def read_win32_input_devices() -> dict[str, Any] | None:
             wintypes.UINT,
         ]
         u32.GetRawInputDeviceList.restype = wintypes.UINT
+        _INP_U32 = u32
+        return u32
 
-        mouse_present = bool(u32.GetSystemMetrics(19))  # SM_MOUSEPRESENT
-        mouse_swapped = bool(u32.GetSystemMetrics(23))  # SM_SWAPBUTTON
-        mouse_buttons = max(0, int(u32.GetSystemMetrics(43)))  # SM_CMOUSEBUTTONS
-        mouse_wheel = bool(u32.GetSystemMetrics(75))  # SM_MOUSEWHEELPRESENT
-        mouse_hwheel = bool(u32.GetSystemMetrics(91))  # SM_MOUSEHORIZONTALWHEELPRESENT
-        dig_flags = int(u32.GetSystemMetrics(94))  # SM_DIGITIZER
-        touch_supported = bool(dig_flags & 0x03)  # NID_INTEGRATED_TOUCH | NID_EXTERNAL_TOUCH
-        pen_supported = bool(dig_flags & 0x0C)  # NID_INTEGRATED_PEN | NID_EXTERNAL_PEN
-        multi_touch = bool(touch_supported and (dig_flags & 0x40))  # NID_MULTI_INPUT
-        max_touches = max(0, int(u32.GetSystemMetrics(95))) if touch_supported else 0  # SM_MAXIMUMTOUCHES
-        slate_val = int(u32.GetSystemMetrics(0x2003))  # SM_CONVERTIBLESLATEMODE (0 = slate/tablet)
+
+def read_win32_input_devices() -> dict[str, Any] | None:
+    """Zero-screenshot, zero-serial Windows input hardware capability & RawInput count inspector.
+
+    Uses pre-bound Microsoft-signed `user32.dll` (`GetSystemMetrics` + single-call TLS
+    `GetRawInputDeviceList`, auto-growing only when > 128 raw devices exist). Never calls
+    `GetRawInputDeviceInfoW`.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        u32 = _get_inp_u32()
+        get_sm = u32.GetSystemMetrics
+        mouse_present = bool(get_sm(19))  # SM_MOUSEPRESENT
+        mouse_swapped = bool(get_sm(23))  # SM_SWAPBUTTON
+        mouse_buttons = max(0, int(get_sm(43)))  # SM_CMOUSEBUTTONS
+        mouse_wheel = bool(get_sm(75))  # SM_MOUSEWHEELPRESENT
+        mouse_hwheel = bool(get_sm(91))  # SM_MOUSEHORIZONTALWHEELPRESENT
+        dig_flags = int(get_sm(94))  # SM_DIGITIZER
+        touch_supported = bool(dig_flags & 0x03)
+        pen_supported = bool(dig_flags & 0x0C)
+        multi_touch = bool(touch_supported and (dig_flags & 0x40))
+        max_touches = max(0, int(get_sm(95))) if touch_supported else 0
+        slate_val = int(get_sm(0x2003))
         is_tablet_slate = bool(touch_supported and slate_val == 0)
+
+        st = getattr(_INP_TLS, "buf", None)
+        if st is None:
+            arr = (_RAWINPUTDEVICELIST * 128)()
+            cnt = wintypes.UINT(128)
+            st = (arr, ctypes.byref(arr), 128, cnt, ctypes.byref(cnt))
+            _INP_TLS.buf = st
+        arr, p_arr, cap, cnt, p_cnt = st
 
         raw_mice = 0
         raw_kbds = 0
         raw_hids = 0
-        num_devs = wintypes.UINT(0)
-        cb_size = ctypes.sizeof(_RAWINPUTDEVICELIST)
-        rc0 = u32.GetRawInputDeviceList(None, ctypes.byref(num_devs), cb_size)
-        if rc0 != 0xFFFFFFFF and num_devs.value > 0:
-            n_cap = min(int(num_devs.value) + 16, 1024)
-            arr = (_RAWINPUTDEVICELIST * n_cap)()
-            cnt = wintypes.UINT(n_cap)
-            n_got = int(u32.GetRawInputDeviceList(ctypes.byref(arr), ctypes.byref(cnt), cb_size))
-            if n_got != 0xFFFFFFFF and n_got >= 0:
-                for i in range(min(n_got, n_cap)):
-                    dt = int(arr[i].dwType)
-                    if dt == 0:  # RIM_TYPEMOUSE
-                        raw_mice += 1
-                    elif dt == 1:  # RIM_TYPEKEYBOARD
-                        raw_kbds += 1
-                    elif dt == 2:  # RIM_TYPEHID
-                        raw_hids += 1
+        cnt.value = cap
+        n_got = int(u32.GetRawInputDeviceList(p_arr, p_cnt, _RAWINPUT_SZ))
+        if n_got == 0xFFFFFFFF and cnt.value > cap:
+            new_cap = min(int(cnt.value) + 16, 1024)
+            arr = (_RAWINPUTDEVICELIST * new_cap)()
+            p_arr = ctypes.byref(arr)
+            cap = new_cap
+            _INP_TLS.buf = (arr, p_arr, cap, cnt, p_cnt)
+            cnt.value = cap
+            n_got = int(u32.GetRawInputDeviceList(p_arr, p_cnt, _RAWINPUT_SZ))
+        if n_got != 0xFFFFFFFF and n_got > 0:
+            for i in range(min(n_got, cap)):
+                dt = arr[i].dwType
+                if dt == 0:
+                    raw_mice += 1
+                elif dt == 1:
+                    raw_kbds += 1
+                elif dt == 2:
+                    raw_hids += 1
 
         return {
             "mouse_present": mouse_present,
@@ -10685,19 +10767,31 @@ _ORIENTATION_CODE_MAP: dict[int, tuple[str, int]] = {
     2: ("landscape_flipped", 180),
     3: ("portrait_flipped", 270),
 }
+_ORIENT_U32_LOCK = threading.Lock()
+_ORIENT_U32: Any = None
+_ORIENT_TLS = threading.local()
+_MI_SZ = ctypes.sizeof(_MONITORINFOEXW)
+_DM_SZ = ctypes.sizeof(_DEVMODEW_DISPLAY)
+_ENUM_CUR_SETTINGS = wintypes.DWORD(0xFFFFFFFF)
+if IS_WINDOWS:
+    _MON_ENUM_PROC_T = ctypes.WINFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(wintypes.RECT),
+        wintypes.LPARAM,
+    )
+else:
+    _MON_ENUM_PROC_T = None
 
 
-def read_win32_screen_orientation(*, max_monitors: int = 16) -> dict[str, Any] | None:
-    """Zero-screenshot, zero-EDID/serial Windows display refresh-rate, orientation & RDP sentinel.
-
-    Uses only Microsoft-signed `user32.dll` (`EnumDisplayMonitors` + `GetMonitorInfoW` +
-    `EnumDisplaySettingsExW` + `GetSystemMetrics`). Never queries `EnumDisplayDevicesW`
-    device IDs, EDID blocks, GPU PCI IDs, or monitor hardware serial numbers, and strips
-    raw `szDevice` names in favor of clean sequential monitor indices.
-    """
-    if not IS_WINDOWS:
-        return None
-    try:
+def _get_orient_u32() -> Any:
+    global _ORIENT_U32
+    if _ORIENT_U32 is not None:
+        return _ORIENT_U32
+    with _ORIENT_U32_LOCK:
+        if _ORIENT_U32 is not None:
+            return _ORIENT_U32
         u32 = ctypes.WinDLL("user32", use_last_error=True)
         u32.GetSystemMetrics.argtypes = [ctypes.c_int]
         u32.GetSystemMetrics.restype = ctypes.c_int
@@ -10710,35 +10804,48 @@ def read_win32_screen_orientation(*, max_monitors: int = 16) -> dict[str, Any] |
             wintypes.DWORD,
         ]
         u32.EnumDisplaySettingsExW.restype = wintypes.BOOL
-
-        mon_enum_proc = ctypes.WINFUNCTYPE(
-            wintypes.BOOL,
-            wintypes.HMONITOR,
-            wintypes.HDC,
-            ctypes.POINTER(wintypes.RECT),
-            wintypes.LPARAM,
-        )
         u32.EnumDisplayMonitors.argtypes = [
             wintypes.HDC,
             ctypes.POINTER(wintypes.RECT),
-            mon_enum_proc,
+            _MON_ENUM_PROC_T,
             wintypes.LPARAM,
         ]
         u32.EnumDisplayMonitors.restype = wintypes.BOOL
+        _ORIENT_U32 = u32
+        return u32
+
+
+def read_win32_screen_orientation(*, max_monitors: int = 16) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-EDID/serial Windows display refresh-rate, orientation & RDP sentinel.
+
+    Uses pre-bound Microsoft-signed `user32.dll` (`EnumDisplayMonitors` + `GetMonitorInfoW` +
+    `EnumDisplaySettingsExW` + `GetSystemMetrics`) with TLS scratch structs. Never queries EDID
+    blocks, GPU PCI IDs, or monitor hardware serial numbers.
+    """
+    if not IS_WINDOWS or _MON_ENUM_PROC_T is None:
+        return None
+    try:
+        u32 = _get_orient_u32()
+        st = getattr(_ORIENT_TLS, "buf", None)
+        if st is None:
+            mi = _MONITORINFOEXW(cbSize=_MI_SZ)
+            dm = _DEVMODEW_DISPLAY(dmSize=_DM_SZ)
+            st = (mi, ctypes.byref(mi), dm, ctypes.byref(dm))
+            _ORIENT_TLS.buf = st
+        mi, p_mi, dm, p_dm = st
 
         limit = max(1, min(32, int(max_monitors)))
         raw_monitors: list[dict[str, Any]] = []
-        enum_current_settings = wintypes.DWORD(0xFFFFFFFF)  # ENUM_CURRENT_SETTINGS = -1
+        get_mi = u32.GetMonitorInfoW
+        enum_ds = u32.EnumDisplaySettingsExW
 
-        @mon_enum_proc
         def _on_monitor(hmon: Any, _hdc: Any, _rc: Any, _lp: int) -> bool:
             if len(raw_monitors) >= limit:
                 return False
-            mi = _MONITORINFOEXW()
-            mi.cbSize = ctypes.sizeof(_MONITORINFOEXW)
-            if not u32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+            mi.cbSize = _MI_SZ
+            if not get_mi(hmon, p_mi):
                 return True
-            is_primary = bool(mi.dwFlags & 0x00000001)  # MONITORINFOF_PRIMARY
+            is_primary = bool(mi.dwFlags & 0x00000001)
             left_px = int(mi.rcMonitor.left)
             top_px = int(mi.rcMonitor.top)
             width_px = max(0, int(mi.rcMonitor.right) - left_px)
@@ -10748,10 +10855,9 @@ def read_win32_screen_orientation(*, max_monitors: int = 16) -> dict[str, Any] |
             orient_name = "portrait" if height_px > width_px else "landscape"
             orient_deg = 90 if height_px > width_px else 0
 
-            dm = _DEVMODEW_DISPLAY()
-            dm.dmSize = ctypes.sizeof(_DEVMODEW_DISPLAY)
+            dm.dmSize = _DM_SZ
             dev_name = mi.szDevice if mi.szDevice else None
-            if u32.EnumDisplaySettingsExW(dev_name, enum_current_settings, ctypes.byref(dm), 0):
+            if enum_ds(dev_name, _ENUM_CUR_SETTINGS, p_dm, 0):
                 if dm.dmPelsWidth > 0:
                     width_px = int(dm.dmPelsWidth)
                 if dm.dmPelsHeight > 0:
@@ -10778,13 +10884,11 @@ def read_win32_screen_orientation(*, max_monitors: int = 16) -> dict[str, Any] |
             )
             return True
 
-        u32.EnumDisplayMonitors(None, None, _on_monitor, 0)
+        u32.EnumDisplayMonitors(None, None, _MON_ENUM_PROC_T(_on_monitor), 0)
 
-        # Fallback to primary EnumDisplaySettingsExW(None, ...) if EnumDisplayMonitors returned empty
         if not raw_monitors:
-            dm = _DEVMODEW_DISPLAY()
-            dm.dmSize = ctypes.sizeof(_DEVMODEW_DISPLAY)
-            if u32.EnumDisplaySettingsExW(None, enum_current_settings, ctypes.byref(dm), 0):
+            dm.dmSize = _DM_SZ
+            if enum_ds(None, _ENUM_CUR_SETTINGS, p_dm, 0):
                 w0 = int(dm.dmPelsWidth)
                 h0 = int(dm.dmPelsHeight)
                 oname, odeg = _ORIENTATION_CODE_MAP.get(
@@ -12936,4 +13040,141 @@ def read_win32_os_and_hardware_profile() -> dict[str, Any] | None:
         }
     except Exception as exc:
         logger.debug("read_win32_os_and_hardware_profile failed: %s", exc)
+        return None
+
+
+CURATED_DEFAULT_APP_TARGETS: tuple[tuple[str, str], ...] = (
+    ("http", "protocol"),
+    ("https", "protocol"),
+    ("mailto", "protocol"),
+    (".txt", "extension"),
+    (".pdf", "extension"),
+    (".html", "extension"),
+    (".png", "extension"),
+    (".jpg", "extension"),
+    (".csv", "extension"),
+    (".json", "extension"),
+    (".xlsx", "extension"),
+    (".docx", "extension"),
+    (".zip", "extension"),
+)
+CURATED_DEFAULT_APP_CANONICAL: dict[str, tuple[str, str]] = {
+    t.lower(): (t, kind) for t, kind in CURATED_DEFAULT_APP_TARGETS
+}
+_DEFAPP_SHL_LOCK = threading.Lock()
+_DEFAPP_SHL: Any = None
+_DEFAPP_TLS = threading.local()
+
+
+def _get_defapp_shl() -> Any:
+    global _DEFAPP_SHL
+    if _DEFAPP_SHL is not None:
+        return _DEFAPP_SHL
+    with _DEFAPP_SHL_LOCK:
+        if _DEFAPP_SHL is not None:
+            return _DEFAPP_SHL
+        shl = ctypes.WinDLL("shlwapi", use_last_error=True)
+        shl.AssocQueryStringW.argtypes = [
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            wintypes.LPWSTR,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        shl.AssocQueryStringW.restype = ctypes.c_long
+        _DEFAPP_SHL = shl
+        return shl
+
+
+def _sanitize_friendly_app_name(raw: str) -> str:
+    """Strips any drive/directory path components so zero user-profile or filesystem paths leak."""
+    s = str(raw or "").strip().strip('"').strip("'")
+    if not s:
+        return ""
+    if "\\" in s or "/" in s or ":" in s:
+        s = s.replace("/", "\\").rsplit("\\", 1)[-1]
+    return s[:120]
+
+
+def read_win32_default_apps(*, targets: tuple[str, ...] | None = None) -> dict[str, Any] | None:
+    """Zero-screenshot, zero-path Windows default protocol & file-extension handler sentinel.
+
+    Uses only Microsoft-signed `shlwapi.dll` (`AssocQueryStringW` for `ASSOCSTR_FRIENDLYAPPNAME`
+    and `ASSOCSTR_PROGID`) restricted strictly to `CURATED_DEFAULT_APP_TARGETS` (13 standard
+    desktop protocols/extensions). Never returns executable full paths, user-profile directories,
+    or custom command-line templates.
+    """
+    if not IS_WINDOWS:
+        return None
+    try:
+        if targets:
+            work: list[tuple[str, str]] = []
+            seen: set[str] = set()
+            for raw_t in targets:
+                info = CURATED_DEFAULT_APP_CANONICAL.get(str(raw_t).strip().lower())
+                if info is not None and info[0] not in seen:
+                    seen.add(info[0])
+                    work.append(info)
+            if not work:
+                return None
+        else:
+            work = list(CURATED_DEFAULT_APP_TARGETS)
+
+        shl = _get_defapp_shl()
+        st = getattr(_DEFAPP_TLS, "buf", None)
+        if st is None:
+            buf = ctypes.create_unicode_buffer(256)
+            sz = wintypes.DWORD(256)
+            st = (buf, sz, ctypes.byref(sz))
+            _DEFAPP_TLS.buf = st
+        buf, sz, p_sz = st
+        q_str = shl.AssocQueryStringW
+
+        entries: list[dict[str, Any]] = []
+        by_target: dict[str, dict[str, Any]] = {}
+        handled_cnt = 0
+        unhandled_cnt = 0
+        for tgt, tkind in work:
+            sz.value = 256
+            hr_app = int(q_str(0, 4, tgt, None, buf, p_sz))  # ASSOCSTR_FRIENDLYAPPNAME = 4
+            app_name = _sanitize_friendly_app_name(buf.value) if hr_app == 0 else ""
+
+            sz.value = 256
+            hr_pid = int(q_str(0, 20, tgt, None, buf, p_sz))  # ASSOCSTR_PROGID = 20
+            prog_id = str(buf.value or "").strip()[:100] if hr_pid == 0 else ""
+
+            open_with = (not prog_id) or (prog_id.lower() in ("unknown", "undecided"))
+            has_handler = bool(app_name) and (not open_with)
+            if has_handler:
+                handled_cnt += 1
+            else:
+                unhandled_cnt += 1
+            rec = {
+                "target": tgt,
+                "target_kind": tkind,
+                "app_name": app_name if has_handler else "",
+                "prog_id": prog_id if has_handler else "Unknown",
+                "has_handler": has_handler,
+                "open_with_picker": open_with,
+            }
+            entries.append(rec)
+            by_target[tgt] = rec
+
+        def _app_for(k: str) -> str:
+            r = by_target.get(k)
+            return str(r["app_name"]) if (r and r["has_handler"]) else ""
+
+        return {
+            "checked_count": len(entries),
+            "handled_count": handled_cnt,
+            "unhandled_count": unhandled_cnt,
+            "default_browser": _app_for("https") or _app_for("http"),
+            "default_email_client": _app_for("mailto"),
+            "default_pdf_viewer": _app_for(".pdf"),
+            "default_text_editor": _app_for(".txt"),
+            "associations": entries,
+        }
+    except Exception as exc:
+        logger.debug("read_win32_default_apps failed: %s", exc)
         return None

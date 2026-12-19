@@ -858,16 +858,24 @@ class CrossAppOrchestrator:
         proc = subprocess.Popen(["notepad.exe", str(temp_file)])
         hwnd = None
         try:
-            deadline = time.perf_counter() + 5.0
+            launch_t0 = time.perf_counter()
+            deadline = launch_t0 + 5.0
             while time.perf_counter() < deadline:
                 if self.ipc.emergency_stop:
                     return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason="EMERGENCY_STOP triggered during Notepad launch")
                 by_title = w32["find_visible_windows"](title_substr=temp_file.stem)
                 all_np = w32["find_visible_windows"](process_name="Notepad.exe")
                 new_np = [h for h in all_np if h not in existing_np]
-                wins = by_title or new_np or all_np
-                if wins:
-                    hwnd = wins[0]
+                # On Windows 11 Tabbed Notepad, when a prior window is still open (`existing_np`),
+                # never hijack the old/closing tab before the new tab mounts `temp_file.stem`!
+                if by_title:
+                    hwnd = by_title[0]
+                    break
+                if new_np:
+                    hwnd = new_np[0]
+                    break
+                if all_np and (not existing_np or (time.perf_counter() - launch_t0) >= 1.5):
+                    hwnd = all_np[0]
                     break
                 await asyncio.sleep(0.020)
 
@@ -929,13 +937,14 @@ class CrossAppOrchestrator:
                         await self.ipc.execute_action(KeyPressAction(key="backspace"))
                         await asyncio.sleep(0.025)
 
-                    if w32["write_clipboard_text"](content):
+                    if attempt == 1 and w32["write_clipboard_text"](content):
                         res_paste = await self.ipc.execute_action(HotkeyAction(keys=["ctrl", "v"]))
-                        await asyncio.sleep(0.050 if attempt == 1 else 0.065)
+                        await asyncio.sleep(0.050)
                         if res_paste.blocked_by_emergency_stop:
                             return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason=res_paste.message)
                     else:
                         res_type = await self.ipc.execute_action(TypeTextAction(text=content))
+                        await asyncio.sleep(0.045)
                         if res_type.blocked_by_emergency_stop:
                             return SubTaskOutcome("notepad_write", spec.raw_goal, False, "aborted", round((time.perf_counter() - t0) * 1000.0, 1), status="aborted", blocked_reason=res_type.message)
 

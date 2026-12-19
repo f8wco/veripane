@@ -11942,3 +11942,285 @@ async def execute_read_os_and_hardware_profile(
         ),
         **common,
     )
+
+
+# ---------------------------------------------------------------------------
+# 66th Zero-Coordinate Semantic Primitive: `kind: "read_default_apps"`
+# ---------------------------------------------------------------------------
+
+_CURATED_DEFAULT_APP_TARGETS: dict[str, str] = {
+    "http": "http",
+    "https": "https",
+    "mailto": "mailto",
+    ".txt": ".txt",
+    ".pdf": ".pdf",
+    ".html": ".html",
+    ".png": ".png",
+    ".jpg": ".jpg",
+    ".csv": ".csv",
+    ".json": ".json",
+    ".xlsx": ".xlsx",
+    ".docx": ".docx",
+    ".zip": ".zip",
+}
+
+
+@dataclass(frozen=True)
+class ReadDefaultAppsSpec:
+    """Zero-screenshot, zero-path Windows default protocol & file-extension handler sentinel."""
+
+    targets: tuple[str, ...] = ()
+    expect_browser_contains: str = ""
+    expect_pdf_viewer_contains: str = ""
+    expect_text_editor_contains: str = ""
+    expect_handled: tuple[str, ...] = ()
+
+
+@dataclass
+class ReadDefaultAppsOutcome:
+    ok: bool
+    status: str  # ok | assertion_failed | unavailable | denied | blocked_by_emergency_stop
+    checked_count: int = 0
+    handled_count: int = 0
+    unhandled_count: int = 0
+    default_browser: str = ""
+    default_email_client: str = ""
+    default_pdf_viewer: str = ""
+    default_text_editor: str = ""
+    associations: list[dict[str, Any]] = field(default_factory=list)
+    redacted: bool = False
+    error_code: str = ""
+    tier: str = ""
+    rule_id: str = ""
+    reason: str = ""
+    elapsed_ms: float = 0.0
+    blocked_by_emergency_stop: bool = False
+    last_uia: Any = None
+
+    def to_public_dict(self) -> dict[str, Any]:
+        return {
+            "ok": self.ok,
+            "status": self.status,
+            "checked_count": self.checked_count,
+            "handled_count": self.handled_count,
+            "unhandled_count": self.unhandled_count,
+            "default_browser": self.default_browser,
+            "default_email_client": self.default_email_client,
+            "default_pdf_viewer": self.default_pdf_viewer,
+            "default_text_editor": self.default_text_editor,
+            "associations": self.associations,
+            "redacted": self.redacted,
+            "error_code": self.error_code,
+            "tier": self.tier,
+            "rule_id": self.rule_id,
+            "reason": self.reason,
+            "elapsed_ms": self.elapsed_ms,
+        }
+
+
+_READ_DEFAULT_APPS_ALLOWED = frozenset(
+    {
+        "kind",
+        "targets",
+        "expect_browser_contains",
+        "expect_pdf_viewer_contains",
+        "expect_text_editor_contains",
+        "expect_handled",
+    }
+)
+
+
+def _parse_curated_default_targets(raw_val: Any, *, field_path: str) -> tuple[str, ...]:
+    if raw_val is None:
+        return ()
+    if not isinstance(raw_val, list) or len(raw_val) > 13:
+        raise ValueError(f"Validation failed at '{field_path}': list of up to 13 curated targets required")
+    out: list[str] = []
+    seen: set[str] = set()
+    for i, item in enumerate(raw_val):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"Validation failed at '{field_path}[{i}]': non-empty string required")
+        canon = _CURATED_DEFAULT_APP_TARGETS.get(item.strip().lower())
+        if canon is None:
+            raise ValueError(
+                f"Validation failed at '{field_path}[{i}]': target '{item}' is not in the curated 13-target standard desktop whitelist"
+            )
+        if canon not in seen:
+            seen.add(canon)
+            out.append(canon)
+    return tuple(out)
+
+
+def parse_read_default_apps_spec(raw: dict[str, Any], *, index: int = 0) -> ReadDefaultAppsSpec:
+    prefix = f"actions[{index}]"
+    if not isinstance(raw, dict):
+        raise ValueError(f"Validation failed at '{prefix}': action must be an object")
+    if raw.get("kind") != "read_default_apps":
+        raise ValueError(f"Validation failed at '{prefix}.kind': expected 'read_default_apps'")
+    extra = sorted(set(raw.keys()) - _READ_DEFAULT_APPS_ALLOWED)
+    if extra:
+        raise ValueError(f"Validation failed at '{prefix}.{extra[0]}': unknown field '{extra[0]}'")
+
+    tgts = _parse_curated_default_targets(raw.get("targets"), field_path=f"{prefix}.targets")
+    exp_h = _parse_curated_default_targets(raw.get("expect_handled"), field_path=f"{prefix}.expect_handled")
+
+    opt_strs: dict[str, str] = {}
+    for sk in ("expect_browser_contains", "expect_pdf_viewer_contains", "expect_text_editor_contains"):
+        sv = raw.get(sk, "")
+        if sv is None:
+            sv = ""
+        if not isinstance(sv, str) or len(sv) > 120:
+            raise ValueError(f"Validation failed at '{prefix}.{sk}': string <= 120 chars required")
+        opt_strs[sk] = sv.strip()
+
+    return ReadDefaultAppsSpec(
+        targets=tgts,
+        expect_browser_contains=opt_strs["expect_browser_contains"],
+        expect_pdf_viewer_contains=opt_strs["expect_pdf_viewer_contains"],
+        expect_text_editor_contains=opt_strs["expect_text_editor_contains"],
+        expect_handled=exp_h,
+    )
+
+
+def _default_native_default_apps(*, targets: tuple[str, ...] | None = None) -> dict[str, Any] | None:
+    try:
+        from veripane_core_py.uia import read_win32_default_apps
+
+        return read_win32_default_apps(targets=targets)
+    except Exception:
+        return None
+
+
+async def execute_read_default_apps(
+    spec: ReadDefaultAppsSpec,
+    *,
+    ipc: Any,
+    gatekeeper: PreActionGatekeeper,
+    is_emergency_stopped: Callable[[], bool],
+    native_defapps_fn: Callable[..., dict[str, Any] | None] | None = None,
+) -> ReadDefaultAppsOutcome:
+    """Zero-screenshot, zero-path Windows default protocol & file-extension handler sentinel."""
+    t0 = time.perf_counter()
+
+    def _ms() -> float:
+        return round((time.perf_counter() - t0) * 1000.0, 2)
+
+    if is_emergency_stopped():
+        return ReadDefaultAppsOutcome(
+            ok=False,
+            status="blocked_by_emergency_stop",
+            error_code="emergency_stop_active",
+            reason="Blocked read_default_apps: EMERGENCY_STOP is active",
+            elapsed_ms=_ms(),
+            blocked_by_emergency_stop=True,
+        )
+
+    uia0 = await ipc.request_uia(max_elements=0)
+    fg = uia0.foreground if uia0 is not None else None
+
+    if fg is not None:
+        never_dec = gatekeeper._check_never_touch(
+            action=ClickAction(x=500, y=500),
+            foreground=fg,
+            matched_uia=None,
+            target_text="",
+            screen_uia=None,
+        )
+        if never_dec is not None and never_dec.verdict == GateVerdict.DENY:
+            return ReadDefaultAppsOutcome(
+                ok=False,
+                status="denied",
+                redacted=True,
+                error_code=never_dec.rule_id or "tier3_redacted",
+                tier=never_dec.tier.value,
+                rule_id=never_dec.rule_id,
+                reason=f"read_default_apps blocked by Tier-3 privacy policy: {never_dec.reason}",
+                elapsed_ms=_ms(),
+                last_uia=uia0,
+            )
+
+    req_set: list[str] | None = None
+    if spec.targets:
+        merged: list[str] = list(spec.targets)
+        for t in spec.expect_handled:
+            if t not in merged:
+                merged.append(t)
+        if spec.expect_browser_contains and "https" not in merged:
+            merged.append("https")
+        if spec.expect_pdf_viewer_contains and ".pdf" not in merged:
+            merged.append(".pdf")
+        if spec.expect_text_editor_contains and ".txt" not in merged:
+            merged.append(".txt")
+        req_set = merged
+
+    reader = native_defapps_fn if native_defapps_fn is not None else _default_native_default_apps
+    raw = await asyncio.to_thread(reader, targets=tuple(req_set) if req_set else None)
+    if not isinstance(raw, dict):
+        elapsed = _ms()
+        return ReadDefaultAppsOutcome(
+            ok=False,
+            status="unavailable",
+            error_code="default_apps_unavailable",
+            reason=f"read_default_apps: AssocQueryStringW API unavailable ({elapsed:.2f} ms)",
+            elapsed_ms=elapsed,
+            last_uia=uia0,
+        )
+
+    assocs = list(raw.get("associations") or [])
+    by_t = {str(a.get("target", "")): a for a in assocs if isinstance(a, dict)}
+    chk_cnt = int(raw.get("checked_count", len(assocs)))
+    h_cnt = int(raw.get("handled_count", sum(1 for a in assocs if isinstance(a, dict) and a.get("has_handler"))))
+    u_cnt = int(raw.get("unhandled_count", chk_cnt - h_cnt))
+    browser = str(raw.get("default_browser") or "")
+    email = str(raw.get("default_email_client") or "")
+    pdf_v = str(raw.get("default_pdf_viewer") or "")
+    txt_e = str(raw.get("default_text_editor") or "")
+    elapsed = _ms()
+
+    common: dict[str, Any] = {
+        "checked_count": chk_cnt,
+        "handled_count": h_cnt,
+        "unhandled_count": u_cnt,
+        "default_browser": browser,
+        "default_email_client": email,
+        "default_pdf_viewer": pdf_v,
+        "default_text_editor": txt_e,
+        "associations": assocs,
+        "elapsed_ms": elapsed,
+        "last_uia": uia0,
+    }
+
+    for exp_sub, got_val, fname, err_code in (
+        (spec.expect_browser_contains, browser, "default_browser", "default_browser_mismatch"),
+        (spec.expect_pdf_viewer_contains, pdf_v, "default_pdf_viewer", "default_pdf_viewer_mismatch"),
+        (spec.expect_text_editor_contains, txt_e, "default_text_editor", "default_text_editor_mismatch"),
+    ):
+        if exp_sub and exp_sub.lower() not in got_val.lower():
+            return ReadDefaultAppsOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code=err_code,
+                reason=f"read_default_apps expected {fname} containing '{exp_sub}', got '{got_val}' ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    for req_t in spec.expect_handled:
+        rec = by_t.get(req_t)
+        if not (isinstance(rec, dict) and rec.get("has_handler")):
+            return ReadDefaultAppsOutcome(
+                ok=False,
+                status="assertion_failed",
+                error_code="default_app_target_unhandled",
+                reason=f"read_default_apps expected target '{req_t}' to have a default handler, but it is unassigned ({elapsed:.2f} ms)",
+                **common,
+            )
+
+    return ReadDefaultAppsOutcome(
+        ok=True,
+        status="ok",
+        reason=(
+            f"read_default_apps: {h_cnt}/{chk_cnt} handled "
+            f"(browser='{browser}', pdf='{pdf_v}', txt='{txt_e}') in {elapsed:.2f} ms"
+        ),
+        **common,
+    )
